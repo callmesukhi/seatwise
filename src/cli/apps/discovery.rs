@@ -32,7 +32,7 @@ const COMMON: &[Task] = &[
     (
         "13",
         "Prepare, import or fetch activity evidence",
-        "Roster templates, API reads, :formats, :collector or :verify a saved CSV",
+        "Roster templates, API reads, :formats, :collector, :verify a saved CSV or :use a first inventory",
     ),
     (
         "2",
@@ -1102,6 +1102,99 @@ mod tests {
                 serde_json::from_slice(&fs::read("incoming/records.json").unwrap()).unwrap();
             assert_eq!(saved["summary"]["audited"], 1);
             assert!(!saved.to_string().contains('@'));
+        });
+    }
+
+    #[test]
+    fn first_import_needs_consent_then_works_in_the_same_portfolio_session() {
+        use std::{fs, path::Path};
+
+        super::super::reader::tests::reader_workspace("first-import", || {
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            let settings = include_str!("../../../examples/connector.toml")
+                .replace("\r\n", "\n")
+                .replace(
+                    "csv = \"joined.csv\"\nas_of = \"2026-01-31\"\n",
+                    "# No inventory yet\n",
+                )
+                .replace("examples/connector.grants.csv", "incoming/grants.csv");
+            let path = "seatwise.d/team.toml";
+            let csv = Path::new("seatwise.d/inventory.team.2026-01-31.csv");
+            fs::write(path, &settings).unwrap();
+            fs::write(
+                "roster.csv",
+                include_bytes!("../../../examples/connector.roster.csv"),
+            )
+            .unwrap();
+            fs::write(
+                "report.csv",
+                include_bytes!("../../../examples/connector.signals.csv"),
+            )
+            .unwrap();
+            let run = |answers: &str| -> Result<String> {
+                let mut input = answers.as_bytes();
+                let mut output = Vec::new();
+                super::super::home(
+                    &mut Terminal {
+                        input: Some(&mut input),
+                        out: &mut output,
+                        color: false,
+                    },
+                    Path::new("seatwise.toml"),
+                )?;
+                assert!(input.is_empty());
+                Ok(String::from_utf8(output).unwrap())
+            };
+            let import = "2\nroster.csv\nreport.csv\n2026-01-31\n120\n:use\n";
+            assert!(run(&format!("13\nteam\n{import}y\n\n")).is_err());
+            assert!(!csv.exists());
+            fs::write(
+                "incoming/grants.csv",
+                include_bytes!("../../../examples/connector.grants.csv"),
+            )
+            .unwrap();
+            let screen = run(&format!("13\nteam\n{import}\n3\n\n")).unwrap();
+            assert!(
+                screen.contains("assignments: 4") && screen.contains("Portfolio audit not started")
+            );
+            assert!(screen.contains("Cancelled. No files or settings changed."));
+            assert_eq!(fs::read_to_string(path).unwrap(), settings);
+            assert_eq!(fs::read_dir("seatwise.d").unwrap().count(), 1);
+            fs::write(
+                "seatwise.d/other.toml",
+                "version=1\napplication='custom'\nworkspace='other'\n\
+                 csv='./seatwise.d/inventory.team.2026-01-31.csv'\nas_of='2026-01-31'\n[policy]",
+            )
+            .unwrap();
+            let conflict = run(&format!("13\nteam\n{import}y\n\n")).unwrap_err();
+            assert!(
+                conflict
+                    .to_string()
+                    .contains("configured on another profile")
+            );
+            assert!(!csv.exists());
+            fs::remove_file("seatwise.d/other.toml").unwrap();
+            let screen = run(&format!(
+                "team\n:prepare\n{import}y\n3\n13\nteam\n{import}\n\n"
+            ))
+            .unwrap();
+            assert!(screen.contains("Saved first inventory for team"));
+            assert!(screen.contains("subscriptions: 1 | audited assignments: 4"));
+            assert!(screen.contains("isn't available") && !screen.contains('@'));
+            let saved = load("team").unwrap();
+            assert_eq!(saved.csv.as_deref(), Some(csv));
+            assert_eq!(saved.as_of.as_deref(), Some("2026-01-31"));
+            let backup = fs::read_dir("seatwise.d")
+                .unwrap()
+                .map(|f| f.unwrap().path())
+                .find(|p| p.extension().is_some_and(|ext| ext == "bak"))
+                .unwrap();
+            assert_eq!(fs::read_to_string(backup).unwrap(), settings);
+            let verified = run("13\nteam\n2\nroster.csv\nreport.csv\n2026-01-31\n120\n\
+                :verify\nseatwise.d/inventory.team.2026-01-31.csv\n\n")
+            .unwrap();
+            assert!(verified.contains("Exact CSV match: 4 assignments"));
         });
     }
 

@@ -3215,6 +3215,7 @@ fn guided_jetbrains(ui: &mut Terminal<'_>) -> Result<()> {
 
 enum ImportTarget<'a> {
     File(&'a Path),
+    FirstInventory,
     Check,
     Verify(&'a Path),
     Audit,
@@ -3259,7 +3260,10 @@ fn import(
         return Err("choose an output for the collector template".into());
     }
     let read = |path: &Path, kind: &str| -> Result<Vec<u8>> {
-        if matches!(target, ImportTarget::Verify(..)) {
+        if matches!(
+            target,
+            ImportTarget::Verify(..) | ImportTarget::FirstInventory
+        ) {
             super::managed::read_artifact(path, kind, 64)
         } else {
             fs::read(path).map_err(|_| format!("cannot read {kind}").into())
@@ -3301,6 +3305,18 @@ fn import(
             let current = load(profile)?;
             let csv = prepare(&current)?;
             audit_joined(ui, &current, &csv, *as_of)?.into()
+        }
+        ImportTarget::FirstInventory => {
+            let current = load(profile)?;
+            let csv = prepare(&current)?;
+            wizard::first_inventory(ui, profile, &current, kind, &csv, *as_of, || {
+                if prepare(&current)? != csv {
+                    return Err(
+                        "import changed since preview; check the original files again".into(),
+                    );
+                }
+                Ok(())
+            })?
         }
         ImportTarget::File(path) => {
             let csv = prepare(&load(profile)?)?;
@@ -3536,6 +3552,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                     "No mapped profiles. Connect one with task 1 or audit a Figma People CSV with task 2.",
                 )? {
                     guided_import(ui, key)?;
+                    entries = profiles()?;
                 }
             }
             "14" => handoff::guided_portfolio(ui)?,
@@ -3564,6 +3581,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                     audit_profile(ui, None, export, ReportDetails::FollowUps, None)?;
                 } else {
                     guided_audit(ui, key, export, ReportDetails::FollowUps)?;
+                    entries = profiles()?;
                 }
             }
             "12" => {
@@ -3612,6 +3630,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                     None
                 };
                 guided_audit(ui, key, export, ReportDetails::Records)?;
+                entries = profiles()?;
             }
         }
     }
@@ -3881,6 +3900,9 @@ fn prompt_inventory_output(
         choices.extend([(":check", "validate"), (":verify", "match a saved CSV")]);
     }
     choices.push((":audit", "show totals without saving"));
+    if profile.inventory_source().is_none() {
+        choices.push((":use", "preview and save as this profile's first inventory"));
+    }
     if profile.inbox.is_some() {
         if crate::people::fresh_export(as_of, crate::people::today()) {
             choices.push((":deliver", "publish to the saved inbox"));
@@ -4210,6 +4232,7 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
             ImportTarget::Verify(&saved)
         }
         ":audit" => ImportTarget::Audit,
+        ":use" => ImportTarget::FirstInventory,
         ":deliver" => {
             if !ui.confirm(
                 "Publish this private inventory for scheduled audits?",

@@ -18,6 +18,7 @@ use crate::people::today;
 pub(super) enum Destination<'a> {
     Check,
     Audit,
+    FirstInventory,
     Inbox,
     File(&'a Path),
 }
@@ -125,6 +126,11 @@ impl<'a> Reader<'a> {
     ) -> Result<()> {
         let adapter = self.adapter()?;
         check_date(&adapter, as_of)?;
+        let kind = if matches!(reference, Some(Report::GoogleLicenses { .. })) {
+            SourceKind::Native(NativeReport::GoogleWorkspace)
+        } else {
+            SourceKind::Api
+        };
         let mut sources = vec![roster];
         if let Some(Report::Require(path, _) | Report::GoogleLicenses { path, .. }) = reference {
             sources.push(path);
@@ -139,6 +145,10 @@ impl<'a> Reader<'a> {
                 if !out.extension().is_some_and(|s| s == "csv") || out.try_exists()? {
                     return Err("use a new .csv output path".into());
                 }
+                None
+            }
+            Destination::FirstInventory => {
+                super::wizard::first_inventory_path(self.key, self.profile, kind, as_of)?;
                 None
             }
             Destination::Check | Destination::Audit => None,
@@ -266,6 +276,19 @@ impl<'a> Reader<'a> {
             return Ok(());
         }
         recheck(&super::load(self.key).map_err(|_| "cannot recheck profile after fetch")?)?;
+        if matches!(destination, Destination::FirstInventory) {
+            let message = super::wizard::first_inventory(
+                ui,
+                self.key,
+                self.profile,
+                kind,
+                &csv,
+                as_of,
+                || recheck(&super::load(self.key)?),
+            )?;
+            writeln!(ui.out, "{message}")?;
+            return Ok(());
+        }
         let Destination::File(out) = destination else {
             let message = super::audit_joined(ui, self.profile, &csv, as_of)?;
             writeln!(ui.out, "{message}")?;
@@ -414,6 +437,7 @@ impl<'a> Reader<'a> {
         };
         let destination = match out.as_str() {
             ":audit" => Destination::Audit,
+            ":use" => Destination::FirstInventory,
             ":deliver" => {
                 writeln!(
                     ui.out,
@@ -1102,6 +1126,100 @@ pub(super) mod tests {
             let screen = String::from_utf8(screen).unwrap();
             assert!(
                 screen.contains("2 audited") && !screen.contains('@') && !screen.contains("C123")
+            );
+
+            fs::write("seatwise.d/field.toml", second).unwrap();
+            fs::write(
+                "seatwise.d/office.toml",
+                settings.replace("inbox='incoming'\n", ""),
+            )
+            .unwrap();
+            let first = super::super::load("office").unwrap();
+            let reader = Reader::new("office", &first).unwrap();
+            let mut answers = &b"yes\n"[..];
+            let mut ui = Terminal {
+                input: Some(&mut answers),
+                out: &mut Vec::new(),
+                color: false,
+            };
+            let err = reader
+                .fetch_with(
+                    &mut ui,
+                    roster,
+                    day,
+                    Destination::FirstInventory,
+                    None,
+                    || panic!("a login-only read cannot supply multiple Workspace editions"),
+                )
+                .unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("multiple editions require a google-workspace")
+            );
+            reader
+                .fetch_with(
+                    &mut ui,
+                    roster,
+                    day,
+                    Destination::FirstInventory,
+                    reference,
+                    || connect(200),
+                )
+                .unwrap();
+            let saved = super::super::load("office").unwrap();
+            assert_eq!(fs::read(saved.csv.unwrap()).unwrap(), csv);
+        });
+    }
+
+    #[test]
+    fn first_reader_inventory_requires_a_separate_save_and_rechecks_evidence_without_refetching() {
+        reader_workspace("first-reader", || {
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            let settings = Path::new("seatwise.d/dev.toml");
+            let roster = Path::new("incoming/roster.csv");
+            fs::write(settings, COPILOT).unwrap();
+            fs::write(roster, ROSTER).unwrap();
+            let profile = super::super::load("dev").unwrap();
+            let day = today();
+            let reader = Reader::new("dev", &profile).unwrap();
+            let requests = crate::figma::mock::Requests::default();
+            let csv = Path::new("seatwise.d").join(format!("inventory.dev.{day}.csv"));
+            let fetch = |answers: &str| -> Result<()> {
+                let mut input = answers.as_bytes();
+                reader.fetch_with(
+                    &mut Terminal {
+                        input: Some(&mut input),
+                        out: &mut Vec::new(),
+                        color: false,
+                    },
+                    roster,
+                    day,
+                    Destination::FirstInventory,
+                    None,
+                    || copilot_read(day, &requests),
+                )
+            };
+            fetch("\n").unwrap();
+            assert!(!csv.exists());
+            assert_eq!(fs::read_to_string(settings).unwrap(), COPILOT);
+            fs::write(&csv, "existing").unwrap();
+            assert!(fetch("y\n").is_err());
+            assert_eq!(fs::read_to_string(&csv).unwrap(), "existing");
+            fs::remove_file(&csv).unwrap();
+            let stage = settings.with_extension("toml.tmp");
+            fs::write(&stage, "busy").unwrap();
+            assert!(fetch("y\n").is_err());
+            assert!(!csv.exists());
+            assert_eq!(fs::read_to_string(settings).unwrap(), COPILOT);
+            fs::remove_file(stage).unwrap();
+            fetch("yes\n").unwrap();
+            assert_eq!(requests.lock().unwrap().len(), 3);
+            assert_eq!(super::super::load("dev").unwrap().csv.as_ref(), Some(&csv));
+            assert!(
+                fs::read_to_string(csv)
+                    .unwrap()
+                    .contains("last_copilot_activity")
             );
         });
     }

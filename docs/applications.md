@@ -14,7 +14,7 @@ After setup the home screen shows common audit and reporting tasks. Type `?` for
 
 At the inventory prompt, enter a complete CSV path and its actual UTC export date, type `:inbox` to [receive recurring deliveries](#deliver-an-inventory), or press Enter to choose later. For mapped apps, enter `?` to inspect the columns and date requirements of each eligible source without selecting one. To switch sources after setup, use **10** then setting **1**. Skipping the prompt while editing preserves the previous source.
 
-If you skipped inventory during setup, use the **profile key** printed by `app add`, not the vendor name. For example, `seatwise app check sales` lists the requirements for `sales`. Choose **13**, enter `sales`, then **5** for a blank roster. A starter CSV contains only headers. Fill every assignment, including protected users. For a complete mapped inventory, run `seatwise audit --app sales inventory.csv --as-of YYYY-MM-DD` with the real filename and UTC date. For a roster that needs a separate report, use **13** to combine them first.
+If you skipped inventory during setup, use the **profile key** printed by `app add`, not the vendor name. For example, `seatwise app check sales` lists the requirements for `sales`. Choose **13**, enter `sales`, then **5** for a blank roster. A starter CSV contains only headers. Fill every assignment, including protected users. For a complete mapped inventory, run `seatwise audit --app sales inventory.csv --as-of YYYY-MM-DD` with the real filename and UTC date. For a roster that needs a separate report, use **13** to combine them first. Choose [**`:use`**](#save-the-first-inventory) to preview the result and set up portfolio audits without retyping the date.
 
 ### Find a saved subscription
 
@@ -2183,6 +2183,7 @@ For **any completed file report**, choose one destination per import:
 | `--check-only` or `:check` | Check the join and count assignments offline. Does not check independent grants, linked subscriptions, scheduling freshness or costs. |
 | `--verify FILE` or `:verify` | Run the same checks and [match an existing inventory byte for byte](#verify-a-saved-import). No writes. |
 | `--audit` or `:audit` | Run the single-profile audit offline, including configured grant checks, linked add-ons and applicable pricing. Show totals without individual details or a saved file. Shared agreements still require a portfolio audit for pricing. |
+| `:use` (guided only) | [Preview and save the first inventory](#save-the-first-inventory) for a profile without a CSV or inbox. |
 | `--out FILE` | Save a new private joined CSV for separate audits, review or history. |
 | `--deliver` or `:deliver` | Validate and [publish to the saved inbox](#deliver-an-inventory) for recurring audits. |
 
@@ -2195,6 +2196,16 @@ Expect one downgrade proposal and one review. `period` is the shortest continuou
 The `signals-v1` header has nine fixed columns in the order shown, followed by `policy.signals` in order, then the distinct `premium_activity` and `bundled_activity` names sorted together alphabetically. Leave a tier-specific column blank where that rule doesn't apply. Every assignment needs a stable `user_id` with a one-to-one email mapping. Repeat the ID for multiple licenses. Where configured, `account` must match the profile and roster exactly; otherwise leave it empty. Use one record per ID and license. Report order doesn't matter. Unknown, omitted, duplicated or conflicting assignments, insufficient periods and malformed dates reject the import. The joined file retains roster order, protections, ownership and assignment dates. Re-import after changing signal columns. These checks don't authenticate the collector or establish whether the roster is complete.
 
 Keep the joined CSV intact. During an audit Seatwise rechecks the scope markers and appended signal order against the selected format. It also rechecks required IDs, license types and independent signal headers for applicable native reports. ChatGPT message and Notion page dates must fall inside the imported range; a last-seen snapshot such as Jira can predate the coverage window. These checks catch accidental edits, not forged evidence. Re-import from trusted sources after a schema change.
+
+### Save the first inventory
+
+In **13**, choose `:use` instead of an output filename for a completed import or an optional activity fetch. Seatwise shows the single-profile audit totals, the date and the proposed location, `seatwise.d/inventory.PROFILE.YYYY-MM-DD.csv`. Confirm the complete population independently. Enter declines the save. Live readers first ask for separate permission to contact the vendor; declining the save cannot undo a read.
+
+On confirmation Seatwise rebuilds file imports from the original inputs (each at most 64 MiB) or rechecks local reader inputs without fetching again. It rechecks audit evidence, creates the private CSV, backs up the original profile (including comments) and saves the path and UTC date. If a file already exists, verify it separately. To switch an existing source use **10**, setting **1**.
+
+For multiple Google Workspace or Microsoft 365 editions on one account, use the native format listed by `:setup`. The individual Google Directory lookup with local Licensing pages also produces a native inventory. A regular login fetch is not enough. Check for overlapping users and matching dates in the portfolio audit.
+
+Choose **3** to audit all configured subscriptions. The saved CSV is a fixed snapshot, not a recurring delivery. Check the new settings and dates before scheduling. A historical export can be audited but cannot satisfy a fresh-delivery requirement.
 
 ### Verify a saved import
 

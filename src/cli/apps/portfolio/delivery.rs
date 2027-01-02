@@ -117,18 +117,8 @@ pub(in crate::cli::apps) fn destination(
                 return Err("each subscription needs a separate inbox".into());
             }
         }
-        if let Some(path) = p.csv.as_ref().filter(|path| {
-            path.file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.eq_ignore_ascii_case(&filename))
-        }) {
-            let parent = path
-                .parent()
-                .filter(|d| !d.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
-            if parent.canonicalize()? == inbox {
-                return Err("delivery would supply another profile's saved CSV".into());
-            }
+        if reserves_csv(p, &inbox, &filename)? {
+            return Err("delivery would supply another profile's saved CSV".into());
         }
     }
     match inbox.join(STAGE).symlink_metadata() {
@@ -142,6 +132,25 @@ pub(in crate::cli::apps) fn destination(
     }
     check_latest(&inbox, as_of, date)?;
     Ok((profile, inbox))
+}
+
+pub(in crate::cli::apps) fn reserves_csv(
+    p: &Profile,
+    directory: &Path,
+    name: &str,
+) -> Result<bool> {
+    let Some(path) = p.csv.as_ref().filter(|path| {
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case(name))
+    }) else {
+        return Ok(false);
+    };
+    let parent = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok(parent.canonicalize()? == directory)
 }
 
 fn check_latest(inbox: &Path, as_of: Date, now: Date) -> Result<()> {

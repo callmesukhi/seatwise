@@ -1426,6 +1426,114 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn first_inventory_path(
+    key: &str,
+    profile: &Profile,
+    kind: super::SourceKind,
+    date: jiff::civil::Date,
+) -> Result<PathBuf> {
+    if profile.policy.is_none() || profile.inventory_source().is_some() {
+        return Err("the profile must be mapped and have no saved inventory or inbox".into());
+    }
+    let settings = super::path(key)?;
+    let root = Path::new(super::ROOT);
+    if !root.symlink_metadata()?.is_dir() || !settings.symlink_metadata()?.is_file() {
+        return Err("use a regular profile in a private seatwise.d directory, not links".into());
+    }
+    let name = format!("inventory.{key}.{date}.csv");
+    let path = root.join(&name);
+    if path.try_exists()? || path.is_symlink() {
+        return Err(
+            "first inventory file already exists; verify it or choose another output".into(),
+        );
+    }
+    let directory = root.canonicalize()?;
+    let mut subscriptions = crate::apps::contracts::agreement::SubscriptionIndex::default();
+    for (other_key, other) in super::profiles()? {
+        if other_key == key {
+            super::check_collection_profile(Some(profile), &other)?;
+        }
+        if super::portfolio::delivery::reserves_csv(&other, &directory, &name)? {
+            return Err("first inventory path is already configured on another profile".into());
+        }
+        if other.application == profile.application {
+            subscriptions.include_profile(
+                other.scope(),
+                other.policy.as_ref(),
+                other.contract.as_ref(),
+            )?;
+        }
+    }
+    if let Some(required) = subscriptions.required_import(profile.scope())? {
+        if kind != super::SourceKind::Native(required) {
+            return Err(format!(
+                "multiple editions require a {} inventory; see :setup",
+                required.key()
+            )
+            .into());
+        }
+    }
+    Ok(path)
+}
+
+pub(super) fn first_inventory(
+    ui: &mut Terminal<'_>,
+    key: &str,
+    selected: &Profile,
+    kind: super::SourceKind,
+    bytes: &[u8],
+    date: jiff::civil::Date,
+    recheck: impl FnOnce() -> Result<()>,
+) -> Result<String> {
+    let csv = first_inventory_path(key, selected, kind, date)?;
+    let settings = super::path(key)?;
+    let original = fs::read_to_string(&settings)?;
+    let mut profile = super::parse_profile(key, &original)?;
+    super::check_collection_profile(Some(selected), &profile)?;
+    profile.csv = Some(csv.clone());
+    profile.as_of = Some(date.to_string());
+    profile.validate()?;
+    profile.check_mapped_headers(bytes)?;
+    let updated = toml::to_string_pretty(&profile)?;
+    let preview = super::audit_summary(ui, &profile, bytes, date)?.1.id;
+    writeln!(
+        ui.out,
+        "Save the complete private inventory to {} for {key} ({date} UTC). This is a fixed CSV, not a daily inbox. Original formatting and comments stay in the backup.",
+        csv.display()
+    )?;
+    if !ui.confirm(
+        "Create the CSV, back up the profile and use this inventory for audits?",
+        false,
+    )? {
+        return Ok("Cancelled. No files or settings changed.".into());
+    }
+    recheck()?;
+    first_inventory_path(key, selected, kind, date)?;
+    if fs::read_to_string(&settings)? != original {
+        return Err("settings changed since preview; start the import again".into());
+    }
+    let current = super::evaluate_bytes(
+        &profile,
+        bytes,
+        date,
+        &mut super::portfolio::Coverage::default(),
+    )?;
+    if preview != current.id {
+        return Err("audit evidence changed since preview; review the source again".into());
+    }
+    // Leave no new inventory behind if the guarded profile update fails.
+    let backup = write_private_file(&csv, "first inventory", |mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        backup_and_save(&settings, &original, Some(&updated))
+    })?;
+    Ok(format!(
+        "Saved first inventory for {key}. Original profile: {}. Use 3 for a portfolio audit. Recheck settings and freshness before scheduling. No licenses changed.",
+        backup.display()
+    ))
+}
+
 /// Keep a private copy of the exact original, including when retiring an agreement.
 pub(super) fn backup_and_save(
     path: &Path,
