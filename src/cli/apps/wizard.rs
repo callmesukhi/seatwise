@@ -1263,16 +1263,20 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 }
                 let can_collect = !clear && setting == "18";
                 let mut report = ui.prompt(if can_collect {
-                    "Complete same-day IdP report JSON (:new to collect later, Enter to cancel):"
+                    "Same-day IdP report JSON, :inbox for dated reports or :new to collect later (Enter to cancel):"
                 } else {
-                    "Complete same-day IdP report JSON (Enter to cancel):"
+                    "Same-day IdP report JSON or :inbox for dated reports (Enter to cancel):"
                 })?;
                 if report == ":new" {
                     if !can_collect {
                         return Err("supply a complete report for a replacement or group check".into());
                     }
                     first_report = true;
-                    report = ui.prompt("New private .json path for the first report (Enter to cancel):")?;
+                    report = ui.prompt("New private .json path or :inbox for dated reports (Enter to cancel):")?;
+                }
+                let dated = report == ":inbox";
+                if dated {
+                    report = ui.prompt("Private directory for assignments-YYYY-MM-DD.json, one per UTC inventory date (Enter to cancel):")?;
                 }
                 if report.is_empty() {
                     return Ok(());
@@ -1280,7 +1284,8 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 *check = Some(DirectoryCheck {
                     map: map.into(),
                     map_sha256,
-                    report: report.into(),
+                    report: (!dated).then(|| PathBuf::from(&report)),
+                    report_inbox: dated.then(|| PathBuf::from(report)),
                 });
                 profile.validate()?;
                 if first_report {
@@ -1319,6 +1324,12 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         "Re-audit before review. Original formatting and comments will remain only in the backup."
     )?;
     if ui.confirm("Back up and replace this profile?", false)? {
+        if matches!(setting.as_str(), "18" | "19")
+            && !first_report
+            && profile.requires_directory_check()
+        {
+            super::portfolio::check_directory(&profile)?;
+        }
         let reader = first_report
             .then(|| super::directory_reader::check_first_report(&profile))
             .transpose()?;

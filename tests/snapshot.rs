@@ -234,6 +234,29 @@ fn entra_group_export_matches_two_pages_by_object_id_instead_of_roster_order() {
     let counts = check(report).unwrap();
     assert!(counts.reconciled());
     assert_eq!(counts.matched, 2);
+    let guarded = format!(
+        "{}\n[group_check]\nmap='map.toml'\nreport_inbox='evidence'\n\
+        map_sha256='62439b717bdf21f3417888c4c3c3bde60d45a4eb14657964525934605c24fd71'",
+        std::str::from_utf8(profile).unwrap()
+    );
+    let saved = Workspace::from_files([
+        ("seatwise.d/studio.toml", guarded.as_bytes()),
+        ("people.csv", people.as_slice()),
+        ("groups.csv", groups.as_slice()),
+        ("members.csv", members.as_slice()),
+        ("map.toml", map.as_slice()),
+        ("evidence/assignments-2026-12-20.json", report.as_bytes()),
+        ("evidence/assignments-2026-12-21.json", b"incomplete"),
+    ])
+    .unwrap();
+    let run_date = "2026-12-21".parse().unwrap();
+    assert!(
+        saved
+            .compare_saved_groups("studio", run_date)
+            .unwrap()
+            .reconciled()
+    );
+    saved.scheduled(run_date).unwrap();
     let changed = report.replace(
         "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
         "ffffffff-ffff-ffff-ffff-ffffffffffff",

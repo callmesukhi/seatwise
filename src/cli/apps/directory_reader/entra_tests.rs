@@ -105,7 +105,8 @@ fn first_report_setup_pins_the_map_without_claiming_or_replacing_evidence() {
         let reader = Reader::open("art", Provider::Entra).unwrap();
         let check = reader.profile.direct_check.as_ref().unwrap();
         assert_eq!(check.map_sha256, pin);
-        assert_eq!(check.report, Path::new("incoming/first.json"));
+        let output = check.report.as_deref().unwrap();
+        assert_eq!(output, Path::new("incoming/first.json"));
         let mut input = &b"art\n3\n1\n:saved\n\n"[..];
         let mut screen = Vec::new();
         let mut ui = Terminal {
@@ -114,25 +115,111 @@ fn first_report_setup_pins_the_map_without_claiming_or_replacing_evidence() {
             color: false,
         };
         guided(&mut ui, Provider::Entra).unwrap();
-        assert!(!check.report.exists());
+        assert!(!output.exists());
         reader
-            .collect_with(&mut ui, 1, &check.report, || {
-                let replies = [
-                    org(),
-                    app(),
-                    response(200, json!({"value":[grant()]})),
-                    app(),
-                ];
-                Ok((
-                    agent(HOST, "Bearer sample", replies, &Requests::default()),
-                    zeroize::Zeroizing::new("sample".into()),
-                ))
-            })
+            .collect_with(
+                &mut ui,
+                1,
+                Destination::saved(&reader.profile).unwrap(),
+                || {
+                    let replies = [
+                        org(),
+                        app(),
+                        response(200, json!({"value":[grant()]})),
+                        app(),
+                    ];
+                    Ok((
+                        agent(HOST, "Bearer sample", replies, &Requests::default()),
+                        zeroize::Zeroizing::new("sample".into()),
+                    ))
+                },
+            )
             .unwrap();
         let screen = String::from_utf8(screen).unwrap();
         assert!(screen.contains("incoming/first.json") && screen.contains("Cancelled."));
-        assert!(check_output(&check.report).is_err());
+        assert!(check_output(output).is_err());
         assert_eq!(fs::read_to_string("exists.json").unwrap(), "original");
+    });
+}
+
+#[test]
+fn dated_provider_delivery_rechecks_the_destination_and_retains_earlier_files() {
+    reader_workspace("entra-daily", || {
+        fs::create_dir("seatwise.d").unwrap();
+        fs::create_dir("incoming").unwrap();
+        fs::write("map.toml", MAP).unwrap();
+        let settings = "seatwise.d/art.toml";
+        let original = profile(MAP);
+        fs::write(settings, original.split_once("[direct_check]").unwrap().0).unwrap();
+        let pin = crate::hex_digest(Sha256::digest(MAP));
+        let answers =
+            format!("18\nmap.toml\n{pin}\n:new\n:inbox\nincoming\ny\nart\n3\n1\n:saved\n\n");
+        let mut input = answers.as_bytes();
+        let mut screen = Vec::new();
+        let mut ui = Terminal {
+            input: Some(&mut input),
+            out: &mut screen,
+            color: false,
+        };
+        crate::cli::apps::wizard::edit(&mut ui, "art").unwrap();
+        guided(&mut ui, Provider::Entra).unwrap();
+        assert_eq!(fs::read_dir("incoming").unwrap().count(), 0);
+        let reader = Reader::open("art", Provider::Entra).unwrap();
+        let saved = || Destination::saved(&reader.profile).unwrap();
+        let day = today();
+        let path = PathBuf::from(format!("incoming/assignments-{day}.json"));
+        let stage = path.with_extension("tmp");
+        let older = inbox_path(&reader.profile, day.yesterday().unwrap()).unwrap();
+        fs::write(&older, "earlier").unwrap();
+        let blocked = || panic!("unexpected credential read");
+        let wrong_day =
+            Destination::Inbox(inbox_path(&reader.profile, day.tomorrow().unwrap()).unwrap());
+        assert!(reader.collect_with(&mut ui, 1, wrong_day, blocked).is_err());
+        fs::write(&stage, "busy").unwrap();
+        assert!(reader.collect_with(&mut ui, 1, saved(), blocked).is_err());
+        assert_eq!(fs::read_to_string(&stage).unwrap(), "busy");
+        fs::remove_file(&stage).unwrap();
+        let connect = || {
+            let replies = [
+                org(),
+                app(),
+                response(200, json!({"value":[grant()]})),
+                app(),
+            ];
+            Ok((
+                agent(HOST, "Bearer sample", replies, &Requests::default()),
+                zeroize::Zeroizing::new("sample".into()),
+            ))
+        };
+        assert!(
+            reader
+                .collect_with(&mut ui, 1, saved(), || {
+                    fs::write(&path, "late").unwrap();
+                    connect()
+                })
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "late");
+        fs::remove_file(&path).unwrap();
+        reader.collect_with(&mut ui, 1, saved(), connect).unwrap();
+        assert!(reader.collect_with(&mut ui, 1, saved(), blocked).is_err());
+        let report = fs::read(&path).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&report).unwrap()["as_of"],
+            day.to_string()
+        );
+        let output = String::from_utf8(screen).unwrap();
+        assert!(
+            output.contains("Cancelled.") && output.contains(&format!("assignments-{day}.json"))
+        );
+        assert!(output.contains(&crate::hex_digest(Sha256::digest(&report))));
+        assert_eq!(fs::read_to_string(older).unwrap(), "earlier");
+        assert!(!stage.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
     });
 }
 
@@ -179,7 +266,7 @@ fn verifies_tenant_then_saves_only_complete_incoming_grants() {
             ))
         };
         reader
-            .collect_with(&mut ui, 1, path, || {
+            .collect_with(&mut ui, 1, Destination::File(path), || {
                 fs::write("map.toml", format!("{MAP}\n")).unwrap();
                 connect()
             })
@@ -187,7 +274,9 @@ fn verifies_tenant_then_saves_only_complete_incoming_grants() {
         assert!(!path.exists());
         fs::write("map.toml", MAP).unwrap();
         requests.lock().unwrap().clear();
-        reader.collect_with(&mut ui, 1, path, connect).unwrap();
+        reader
+            .collect_with(&mut ui, 1, Destination::File(path), connect)
+            .unwrap();
         let log = requests.lock().unwrap();
         assert_eq!(log.len(), 5);
         assert!(

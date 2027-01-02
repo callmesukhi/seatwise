@@ -217,9 +217,9 @@ pub enum AppCommand {
     CompareConnector(Box<CompareConnector>),
     /// Check a signals-v2 request or response without a profile or full roster.
     CheckCollector(Box<CheckCollector>),
-    /// Collect direct Okta app users with okta.apps.read. Only --out contacts Okta.
+    /// Collect direct Okta app users with okta.apps.read. Only --out or --deliver contacts Okta.
     OktaUsers(directory_reader::Options),
-    /// Collect direct Entra app roles with Graph read access. Only --out contacts Graph.
+    /// Collect direct Entra app roles with Graph read access. Only --out or --deliver contacts Graph.
     EntraRoles(directory_reader::Options),
     /// Compare a mapped inventory with independent grant evidence. Exit 3 for unresolved assignments.
     Ownership {
@@ -2043,6 +2043,11 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             profile.sources()
         })
         .transpose()?;
+    let dated_reports = profile
+        .direct_check
+        .as_ref()
+        .or(profile.group_check.as_ref())
+        .is_some_and(|c| c.report_inbox.is_some());
     if json {
         let policy = profile.policy.as_ref();
         let windows = policy.map(Policy::windows);
@@ -2076,6 +2081,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         }
         if profile.group_check.is_some() {
             report["group_check"] = json!(true);
+        }
+        if dated_reports {
+            report["report_inbox"] = json!(true);
         }
         if let Some(terms) = &shared {
             report["agreement_members"] = json!(terms.members.len());
@@ -2142,6 +2150,12 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 ui.out,
                 "  {:?} group check required: reviewed map and same-day group report. Run `app ownership {key} --saved-groups` for counts.",
                 p.owner
+            )?;
+        }
+        if dated_reports {
+            writeln!(
+                ui.out,
+                "  Report inbox: assignments-YYYY-MM-DD.json for the inventory date (UTC)."
             )?;
         }
         if profile.grants.as_ref().is_some_and(GrantSource::bound) {
@@ -4164,14 +4178,14 @@ fn ownership(
     let mut inventory = fs::File::open(path).map_err(|_| "cannot open assignment CSV")?;
     let show_records = match check {
         grants::Check::SavedDirect => {
-            let counts = profile.compare_saved_direct(&grants, inventory, |path, limit| {
-                exports.dependency(path, Some(limit), None)
+            let counts = profile.compare_saved_direct(&grants, inventory, |path, kind| {
+                exports.dependency(path, Some(kind), None)
             })?;
             return grants::Comparison::from(counts).show(ui, &profile, date, json);
         }
         grants::Check::SavedGroups => {
-            let counts = profile.compare_saved_groups(&grants, inventory, |path, limit| {
-                exports.dependency(path, Some(limit), None)
+            let counts = profile.compare_saved_groups(&grants, inventory, |path, kind| {
+                exports.dependency(path, Some(kind), None)
             })?;
             return grants::Comparison::from(counts).show(ui, &profile, date, json);
         }

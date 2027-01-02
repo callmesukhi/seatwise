@@ -288,6 +288,8 @@ def check_directory_reader(directory, run, command, other, key, private):
         raise SystemExit(f"Expected offline {command} preflight")
     run("app", other, *preflight[2:], expected=1)
     run(*preflight, "--out", "unexpected-users.json", expected=2)
+    run(*preflight, "--deliver", expected=2)
+    run("app", command, key, "--deliver", "--expect-count", "2", expected=1)
     run(*preflight[:-1], "0", expected=1)
     mapping = directory / f"{key}-map.toml"
     reviewed = mapping.read_bytes()
@@ -423,6 +425,18 @@ def check_okta_groups(directory, run, guide):
     saved = ("app", "ownership", "desk", "--saved-groups", "--json")
     if run(*saved) != output:
         raise SystemExit("Saved and explicit Okta group comparisons disagree")
+    inbox = directory / "desk-daily"
+    inbox.mkdir()
+    profile = directory / "seatwise.d/desk.toml"
+    profile.write_text(profile.read_text(encoding="ascii").replace(
+        f'report="{path.name}"', f'report_inbox="{inbox.name}"'
+    ), encoding="ascii")
+    (inbox / "assignments-2000-01-01.json").write_bytes(path.read_bytes())
+    run(*saved, expected=1)
+    path = path.rename(inbox / f"assignments-{today}.json")
+    args = (*args[:-2], str(path.relative_to(directory)), "--json")
+    if run(*saved) != output:
+        raise SystemExit("The dated group report must match the same inventory day")
     check_provider_routing(directory, run, today, path)
     report = json.loads(path.read_bytes())
     first, second = report["users"]["pages"][0]["value"]
@@ -502,7 +516,7 @@ def check_provider_routing(directory, run, today, saved):
     run(*command, *proof, "--export", route.name, expected=2)
     run(*checked, *proof[:2], expected=2)
     run(*checked, *proof[2:], expected=2)
-    run(*checked, "--before-provider", saved.name, "--before-provider-sha256",
+    run(*checked, "--before-provider", str(saved.relative_to(directory)), "--before-provider-sha256",
         hashlib.sha256(saved.read_bytes()).hexdigest(), expected=1)
     first, second = report["users"]["pages"][0]["value"]
     first["externalId"], second["externalId"] = second["externalId"], first["externalId"]

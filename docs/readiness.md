@@ -112,6 +112,8 @@ For [direct Okta app users](applications.md#compare-direct-okta-app-users), swap
 
 For both direct readers, use setting **18** with `:new` before the first report exists. Change the mapping or create the destination while the editor waits for confirmation. Neither case should replace the profile. With an unchanged map and new destination, save the requirement, check it offline and decline the guided `:saved` read. Expect no credentials or output, blocked audits and no scheduled forecast until matching evidence arrives.
 
+For [daily provider reports](applications.md#keep-provider-reports-by-inventory-date), retain two days and advance the inventory and grants under the same settings pin. Remove the selected report or swap dates inside it. Expect no forecast, even with another valid file present. With intercepted reads only, test a busy staging file, an occupied destination and a changed inbox. Confirm `--deliver` never replaces evidence and yesterday's bytes remain unchanged.
+
 For [Okta collection](applications.md#collect-direct-okta-app-users), with intercepted responses only, change the app update time, filter a continuation or repeat the tier key. Each must stop collection. A matching read must save only the minimized fields and never replace an existing file.
 
 For [Okta assignment groups](applications.md#compare-okta-assignment-groups), repeat the account swap with `--okta-groups` and `--saved-groups`. Check that the scheduled audit stops. Restore the account links, then change both the group and app user profile for a protected person. Expect one tier difference. Changing only one profile, overlapping memberships, an admin role, a second app, Group Push or a rule must fail without counts.

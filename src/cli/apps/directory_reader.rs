@@ -1,19 +1,21 @@
 //! A separate OAuth credential and explicit read, never part of ownership checks.
 
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use jiff::civil::Date;
 use sha2::{Digest, Sha256};
 
 use super::{Profile, Result, Terminal, check_collection_profile, load, write_private_file};
 use crate::apps::evidence::Owner;
-use crate::apps::grants::{EntraReader, OktaReader, check_reader_count};
-use crate::cli::{credential::Credential, managed};
+use crate::apps::grants::{DirectoryCheck, EntraReader, OktaReader, check_reader_count};
+use crate::cli::{activity::trusted_inbox, credential::Credential, managed};
 use crate::people::today;
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
-#[command(group(clap::ArgGroup::new("operation").required(true).args(["login", "logout", "check_only", "out"])))]
+#[command(group(clap::ArgGroup::new("operation").required(true).args(["login", "logout", "check_only", "out", "deliver"])))]
 pub struct Options {
     /// Mapped profile with the matching directory owner and a reviewed [direct_check] map.
     profile: String,
@@ -29,6 +31,9 @@ pub struct Options {
     /// Read all direct assignments and save a new private v1 JSON file.
     #[arg(long, requires = "expect_count")]
     out: Option<PathBuf>,
+    /// Read direct assignments into today's new UTC file in the configured report_inbox.
+    #[arg(long, requires = "expect_count")]
+    deliver: bool,
     /// Independently confirmed total app users including protected people (1 to 50000).
     #[arg(long, conflicts_with_all = ["login", "logout"])]
     expect_count: Option<usize>,
@@ -64,13 +69,24 @@ impl Options {
             self.logout,
             self.check_only,
             &self.out,
+            self.deliver,
             self.expect_count,
         ) {
-            (true, false, false, None, None) => reader.login(ui),
-            (false, true, false, None, None) => reader.credential.forget(ui),
-            (false, false, true, None, Some(count)) => preflight(ui, provider, count),
-            (false, false, false, Some(out), Some(count)) => reader.collect(ui, count, out),
-            _ => Err("choose --login, --logout, or --check-only/--out with --expect-count".into()),
+            (true, false, false, None, false, None) => reader.login(ui),
+            (false, true, false, None, false, None) => reader.credential.forget(ui),
+            (false, false, true, None, false, Some(count)) => preflight(ui, provider, count),
+            (false, false, false, Some(out), false, Some(count)) => {
+                reader.collect(ui, count, Destination::File(out))
+            }
+            (false, false, false, None, true, Some(count)) => reader.collect(
+                ui,
+                count,
+                Destination::Inbox(inbox_path(&reader.profile, today())?),
+            ),
+            _ => Err(
+                "choose --login, --logout, or --check-only/--out/--deliver with --expect-count"
+                    .into(),
+            ),
         }
     }
 }
@@ -109,17 +125,117 @@ fn check_output(out: &Path) -> Result<()> {
     Ok(())
 }
 
+fn direct_check(profile: &Profile) -> Result<&DirectoryCheck> {
+    profile.direct_check.as_ref().ok_or_else(|| {
+        "configure a pinned direct_check with `seatwise app edit PROFILE` setting 18".into()
+    })
+}
+
+fn inbox_path(profile: &Profile, day: Date) -> Result<PathBuf> {
+    let check = direct_check(profile)?;
+    let inbox = check
+        .report_inbox
+        .as_ref()
+        .ok_or("configure report_inbox in direct_check before using --deliver")?;
+    let dir = trusted_inbox(inbox)?.canonicalize()?;
+    if check.map.canonicalize()?.starts_with(&dir)
+        || profile
+            .inbox
+            .as_ref()
+            .is_some_and(|inventory| inventory.canonicalize().is_ok_and(|path| path == dir))
+    {
+        return Err("use a private report inbox separate from the map and inventory inbox".into());
+    }
+    let path = check.report_path(day)?;
+    Ok(dir.join(path.file_name().ok_or("missing report filename")?))
+}
+
+enum Destination<'a> {
+    File(&'a Path),
+    Inbox(PathBuf),
+}
+
+impl<'a> Destination<'a> {
+    fn saved(profile: &'a Profile) -> Result<Self> {
+        match direct_check(profile)?.report.as_deref() {
+            Some(path) => Ok(Self::File(path)),
+            None => Ok(Self::Inbox(inbox_path(profile, today())?)),
+        }
+    }
+
+    fn check(&self, profile: &Profile, day: Date) -> Result<&Path> {
+        match self {
+            Self::File(path) => {
+                check_output(path)?;
+                if let Some(dir) = &direct_check(profile)?.report_inbox {
+                    let parent = path
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or(Path::new("."));
+                    if dir.try_exists()? && dir.canonicalize()? == parent.canonicalize()? {
+                        return Err("use --deliver for the report inbox or choose a separate --out directory".into());
+                    }
+                }
+                Ok(path)
+            }
+            Self::Inbox(path) => {
+                if *path != inbox_path(profile, day)? {
+                    return Err(
+                        "report inbox or UTC day changed; check the destination again".into(),
+                    );
+                }
+                if path.try_exists()? || path.is_symlink() {
+                    return Err("today's provider report already exists; use --out with a separate file for another read".into());
+                }
+                let stage = path.with_extension("tmp");
+                if stage.try_exists()? || stage.is_symlink() {
+                    return Err("provider report delivery in progress or interrupted; inspect the staging file".into());
+                }
+                Ok(path)
+            }
+        }
+    }
+
+    fn publish(
+        &self,
+        profile: &Profile,
+        day: Date,
+        provider: Provider,
+        report: &[u8],
+    ) -> Result<()> {
+        let path = self.check(profile, day)?;
+        let save = |mut file: fs::File| -> Result<()> {
+            file.write_all(report)?;
+            file.sync_all()?;
+            Ok(())
+        };
+        if matches!(self, Self::File(_)) {
+            return write_private_file(path, provider.report(), save);
+        }
+        // Only expose the dated file once the entire report is durable.
+        let stage = path.with_extension("tmp");
+        write_private_file(&stage, "provider report staging", |file| {
+            save(file)?;
+            if today() != day || path != inbox_path(profile, day)? {
+                return Err("report inbox or UTC day changed during delivery".into());
+            }
+            fs::hard_link(&stage, path)
+                .map_err(|e| format!("cannot deliver without overwriting: {e}"))?;
+            Ok(())
+        })?;
+        fs::remove_file(stage)
+            .map_err(|e| format!("report delivered, but cannot remove staging file: {e}"))?;
+        Ok(())
+    }
+}
+
 pub(super) fn check_first_report(profile: &Profile) -> Result<&'static str> {
     let (provider, command) = match profile.policy.as_ref().map(|p| p.owner) {
         Some(Owner::Entra) => (Provider::Entra, ":entra-read"),
         Some(Owner::Okta) => (Provider::Okta, ":okta-read"),
         _ => return Err("choose a supported directory owner first".into()),
     };
-    let check = profile
-        .direct_check
-        .as_ref()
-        .ok_or("missing direct_check")?;
-    check_output(&check.report)?;
+    Destination::saved(profile)?.check(profile, today())?;
     Reader::prepare(profile, provider)?;
     Ok(command)
 }
@@ -137,10 +253,7 @@ impl<'a> Reader<'a> {
     }
 
     fn prepare(profile: &Profile, provider: Provider) -> Result<(Source, Credential)> {
-        let check = profile
-            .direct_check
-            .as_ref()
-            .ok_or("configure a pinned direct_check with `seatwise app edit PROFILE` setting 18")?;
+        let check = direct_check(profile)?;
         let map = managed::read_artifact(&check.map, "directory assignment map", 1)?;
         Ok(match provider {
             Provider::Okta => {
@@ -173,7 +286,7 @@ impl<'a> Reader<'a> {
         )
     }
 
-    fn collect(&self, ui: &mut Terminal<'_>, count: usize, out: &Path) -> Result<()> {
+    fn collect(&self, ui: &mut Terminal<'_>, count: usize, out: Destination<'_>) -> Result<()> {
         self.collect_with(ui, count, out, || {
             Ok((crate::http::agent(), self.credential.read()?))
         })
@@ -183,12 +296,12 @@ impl<'a> Reader<'a> {
         &self,
         ui: &mut Terminal<'_>,
         count: usize,
-        out: &Path,
+        out: Destination<'_>,
         connect: impl FnOnce() -> Result<(ureq::Agent, zeroize::Zeroizing<String>)>,
     ) -> Result<()> {
         check_reader_count(count)?;
-        check_output(out)?;
         let day = today();
+        out.check(&self.profile, day)?;
         let (provider, report) = {
             let (agent, token) = connect()?;
             match &self.source {
@@ -204,11 +317,7 @@ impl<'a> Reader<'a> {
         if today() != day {
             return Err("UTC date changed during directory collection; report not saved".into());
         }
-        write_private_file(out, provider.report(), |mut file| {
-            file.write_all(&report)?;
-            file.sync_all()?;
-            Ok(())
-        })?;
+        out.publish(&current.profile, day, provider, &report)?;
         writeln!(
             ui.out,
             "Saved {count} direct {} for {day} UTC. Compare independently with `seatwise app ownership`.\nSHA-256: {}",
@@ -244,28 +353,22 @@ pub(super) fn guided(ui: &mut Terminal<'_>, provider: Provider) -> Result<()> {
             let count = count.parse().map_err(|_| "expected a whole user count")?;
             preflight(ui, provider, count)?;
             if choice == "3" {
-                let path = ui.prompt("New private .json path (:saved for the configured first report, Enter to cancel):")?;
+                let path = ui.prompt("New private .json path (:saved for the configured file or today's report inbox delivery, Enter to cancel):")?;
                 if path.is_empty() {
                     return Ok(());
                 }
                 let out = if path == ":saved" {
-                    reader
-                        .profile
-                        .direct_check
-                        .as_ref()
-                        .ok_or("missing direct_check")?
-                        .report
-                        .as_path()
+                    Destination::saved(&reader.profile)?
                 } else {
-                    Path::new(&path)
+                    Destination::File(Path::new(&path))
                 };
-                check_output(out)?;
+                let target = out.check(&reader.profile, today())?;
                 if ui.confirm(
                     &format!(
                         "Read all {} from {} into {} now?",
                         provider.report(),
                         reader.credential.account,
-                        out.to_string_lossy().escape_debug()
+                        target.to_string_lossy().escape_debug()
                     ),
                     false,
                 )? {
@@ -334,6 +437,78 @@ mod okta_tests {
     }
 
     #[test]
+    fn okta_delivery_requires_the_same_private_inbox_after_collection() {
+        reader_workspace("okta-daily", || {
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            fs::write("map.toml", MAP).unwrap();
+            let settings = profile().replace("report='original.json'", "report_inbox='incoming'");
+            fs::write("seatwise.d/desk.toml", &settings).unwrap();
+            let reader = Reader::open("desk", Provider::Okta).unwrap();
+            let mut screen = Vec::new();
+            let mut ui = Terminal {
+                input: None,
+                out: &mut screen,
+                color: false,
+            };
+            let saved = || Destination::saved(&reader.profile).unwrap();
+            let connect = || {
+                let replies = [
+                    app(),
+                    response(200, json!([user("One", "Professional")])),
+                    app(),
+                ];
+                Ok((
+                    agent(DOMAIN, "Bearer sample", replies, &Requests::default()),
+                    zeroize::Zeroizing::new("sample".into()),
+                ))
+            };
+            let target = inbox_path(&reader.profile, today()).unwrap();
+            assert!(
+                reader
+                    .collect_with(&mut ui, 1, Destination::File(&target), || panic!(
+                        "read credential"
+                    ))
+                    .is_err()
+            );
+            #[cfg(unix)]
+            {
+                assert!(
+                    reader
+                        .collect_with(&mut ui, 1, saved(), || {
+                            fs::rename("incoming", "original").unwrap();
+                            std::os::unix::fs::symlink("original", "incoming").unwrap();
+                            connect()
+                        })
+                        .is_err()
+                );
+                assert!(!target.exists());
+                fs::remove_file("incoming").unwrap();
+                fs::rename("original", "incoming").unwrap();
+            }
+            assert!(
+                reader
+                    .collect_with(&mut ui, 1, saved(), || {
+                        fs::write(
+                            "seatwise.d/desk.toml",
+                            settings.replace("incoming", "other"),
+                        )
+                        .unwrap();
+                        connect()
+                    })
+                    .is_err()
+            );
+            assert!(!target.exists());
+            fs::write("seatwise.d/desk.toml", settings).unwrap();
+            reader.collect_with(&mut ui, 1, saved(), connect).unwrap();
+            let report: Value = serde_json::from_slice(&fs::read(target).unwrap()).unwrap();
+            assert_eq!(report["kind"], "okta_app_users");
+            assert_eq!(report["as_of"], today().to_string());
+            assert_eq!(report["total"], 1);
+        });
+    }
+
+    #[test]
     fn saves_only_direct_report_fields_and_refuses_drift_or_overwrite() {
         reader_workspace("okta-users", || {
             fs::create_dir("seatwise.d").unwrap();
@@ -365,17 +540,22 @@ mod okta_tests {
             for count in [0, 50001] {
                 assert!(
                     reader
-                        .collect_with(&mut ui, count, path, || panic!("read credential"))
+                        .collect_with(&mut ui, count, Destination::File(path), || panic!(
+                            "read credential"
+                        ))
                         .is_err()
                 );
             }
             reader
-                .collect_with(&mut ui, 2, Path::new("missing/test.json"), || {
-                    panic!("read credential")
-                })
+                .collect_with(
+                    &mut ui,
+                    2,
+                    Destination::File(Path::new("missing/test.json")),
+                    || panic!("read credential"),
+                )
                 .unwrap_err();
             reader
-                .collect_with(&mut ui, 2, path, || {
+                .collect_with(&mut ui, 2, Destination::File(path), || {
                     fs::write("map.toml", format!("{MAP}\n")).unwrap();
                     connect()
                 })
@@ -383,7 +563,7 @@ mod okta_tests {
             assert!(!path.exists());
             fs::write("map.toml", MAP).unwrap();
             reader
-                .collect_with(&mut ui, 2, path, || {
+                .collect_with(&mut ui, 2, Destination::File(path), || {
                     fs::write(
                         "seatwise.d/desk.toml",
                         profile().replace("original.json", "other.json"),
@@ -395,10 +575,14 @@ mod okta_tests {
             assert!(!path.exists());
             fs::write("seatwise.d/desk.toml", profile()).unwrap();
             requests.lock().unwrap().clear();
-            reader.collect_with(&mut ui, 2, path, connect).unwrap();
+            reader
+                .collect_with(&mut ui, 2, Destination::File(path), connect)
+                .unwrap();
             assert!(
                 reader
-                    .collect_with(&mut ui, 2, path, || panic!("read credential"))
+                    .collect_with(&mut ui, 2, Destination::File(path), || panic!(
+                        "read credential"
+                    ))
                     .is_err()
             );
             let log = requests.lock().unwrap();

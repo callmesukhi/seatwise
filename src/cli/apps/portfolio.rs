@@ -720,7 +720,7 @@ pub(super) fn ownership_all(
                 .map(|input| (input.as_of, input.bytes))
                 .map_err(|_| "check the saved dated inventory or fresh inbox delivery")
         },
-        |path, limit| exports.dependency(path, limit, None),
+        |path, kind| exports.dependency(path, kind, None),
     )?;
     let matched = report.mapped_reconciled();
     if json {

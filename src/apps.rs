@@ -1594,7 +1594,12 @@ impl Profile {
                     "direct_check or group_check requires an eligible account, license rules, directory exports and an Okta or Entra owner",
                 );
             }
-            (Some(check), None) | (None, Some(check)) => check.validate()?,
+            (Some(check), None) | (None, Some(check)) => {
+                check.validate()?;
+                if check.report_inbox.is_some() && check.report_inbox == self.inbox {
+                    return Err("use separate inboxes for inventory and provider reports");
+                }
+            }
             (None, None) => {}
         }
         if self.account.is_none() && self.grants.as_ref().is_some_and(grants::Source::bound) {

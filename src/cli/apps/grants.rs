@@ -14,8 +14,9 @@ use sha2::{Digest, Sha256};
 use super::{Profile, ROOT, Result, Terminal, path, profile_keys};
 use crate::apps::evidence::Owner;
 use crate::apps::grants::{
-    Authorities, DirectComparison, EntraGroupComparison, EntraRoles, GrantRecord, Grants,
-    GroupComparison, OktaGroupComparison, OktaUsers, Ownership, OwnershipRecords, Source, schema,
+    Authorities, DirectComparison, DirectoryFile, EntraGroupComparison, EntraRoles, GrantRecord,
+    Grants, GroupComparison, OktaGroupComparison, OktaUsers, Ownership, OwnershipRecords, Source,
+    schema,
 };
 use crate::apps::portfolio::document::ReviewId;
 
@@ -325,26 +326,39 @@ impl Exports {
         inventory: &[u8],
         mut digest: Option<&mut ReviewId>,
     ) -> Result<()> {
-        Ok(profile.require_directory(grants, inventory, |path, limit| {
-            self.dependency(path, Some(limit), digest.as_deref_mut())
+        Ok(profile.require_directory(grants, inventory, |path, kind| {
+            self.dependency(path, Some(kind), digest.as_deref_mut())
         })?)
     }
 
     pub(super) fn dependency(
         &mut self,
         path: &Path,
-        limit_mib: Option<u64>,
+        kind: Option<DirectoryFile>,
         digest: Option<&mut ReviewId>,
     ) -> std::result::Result<Vec<u8>, &'static str> {
-        let input = match limit_mib {
-            Some(limit) => crate::cli::managed::read_artifact(
-                path,
-                "directory assignment evidence",
-                limit,
-            )
-            .map_err(
-                |_| "check directory assignment evidence (map up to 1 MiB, report up to 16 MiB)",
-            )?,
+        let input = match kind {
+            Some(kind) => {
+                let limit = match kind {
+                    DirectoryFile::Map => 1,
+                    DirectoryFile::Report => 16,
+                    DirectoryFile::DatedReport => {
+                        let dir = path.parent().ok_or("missing report inbox")?;
+                        if crate::cli::activity::trusted_inbox(dir).is_err()
+                            || !path.symlink_metadata().is_ok_and(|m| m.is_file())
+                        {
+                            return Err(
+                                "expected a regular assignments-YYYY-MM-DD.json in the trusted report inbox for the inventory date",
+                            );
+                        }
+                        16
+                    }
+                };
+                crate::cli::managed::read_artifact(path, "directory assignment evidence", limit)
+                    .map_err(|_| {
+                        "check directory assignment evidence (map up to 1 MiB, report up to 16 MiB)"
+                    })?
+            }
             None => fs::read(path).map_err(|_| "cannot read assignment dependency export")?,
         };
         let hash: [u8; 32] = Sha256::digest(&input).into();

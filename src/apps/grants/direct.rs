@@ -18,7 +18,17 @@ use crate::apps::{Profile, collector::identities};
 pub(crate) struct DirectoryCheck {
     pub map: PathBuf,
     pub map_sha256: String,
-    pub report: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_inbox: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DirectoryFile {
+    Map,
+    Report,
+    DatedReport,
 }
 
 /// Aggregate results for a profile's required direct assignment evidence.
@@ -143,14 +153,33 @@ impl DirectoryCheck {
     }
 
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        let path = match (&self.report, &self.report_inbox) {
+            (Some(file), None) => file,
+            (None, Some(dir)) => {
+                if dir.file_name().is_none() || self.map.starts_with(dir) {
+                    return Err("use a dedicated report_inbox separate from the reviewed map");
+                }
+                dir
+            }
+            _ => return Err("choose exactly one of report or report_inbox"),
+        };
         if !crate::valid_pin(&self.map_sha256)
             || self.map.as_os_str().is_empty()
-            || self.report.as_os_str().is_empty()
-            || self.map == self.report
+            || path.as_os_str().is_empty()
+            || self.map == *path
         {
             return Err("use separate directory map and report paths and a lowercase map_sha256");
         }
         Ok(())
+    }
+
+    // The application inventory selects the day, never the latest provider file.
+    pub(crate) fn report_path(&self, day: Date) -> Result<PathBuf, &'static str> {
+        match (&self.report, &self.report_inbox) {
+            (Some(file), None) => Ok(file.clone()),
+            (None, Some(dir)) => Ok(dir.join(format!("assignments-{day}.json"))),
+            _ => Err("choose exactly one of report or report_inbox"),
+        }
     }
 
     pub(crate) fn check_map(&self, bytes: &[u8]) -> Result<(), &'static str> {
@@ -165,11 +194,17 @@ impl DirectoryCheck {
 
     fn inputs<B: AsRef<[u8]>>(
         &self,
-        mut read: impl FnMut(&Path, u64) -> Result<B, &'static str>,
+        day: Date,
+        mut read: impl FnMut(&Path, DirectoryFile) -> Result<B, &'static str>,
     ) -> Result<(B, B), &'static str> {
-        let map = read(&self.map, 1)?;
+        let map = read(&self.map, DirectoryFile::Map)?;
         self.check_map(map.as_ref())?;
-        Ok((map, read(&self.report, 16)?))
+        let kind = if self.report_inbox.is_some() {
+            DirectoryFile::DatedReport
+        } else {
+            DirectoryFile::Report
+        };
+        Ok((map, read(&self.report_path(day)?, kind)?))
     }
 }
 
@@ -202,7 +237,7 @@ impl Profile {
         &self,
         grants: &Grants,
         inventory: &[u8],
-        read: impl FnMut(&Path, u64) -> Result<B, &'static str>,
+        read: impl FnMut(&Path, DirectoryFile) -> Result<B, &'static str>,
     ) -> Result<(), &'static str> {
         if self.direct_check.is_some() {
             if !self
@@ -229,12 +264,12 @@ impl Profile {
         &self,
         grants: &Grants,
         inventory: impl Read,
-        read: impl FnMut(&Path, u64) -> Result<B, &'static str>,
+        read: impl FnMut(&Path, DirectoryFile) -> Result<B, &'static str>,
     ) -> Result<DirectComparison, &'static str> {
         let check = self.direct_check.as_ref().ok_or(
             "no saved direct IdP check; configure it with `seatwise app edit PROFILE` setting 18",
         )?;
-        let (map, report) = check.inputs(read)?;
+        let (map, report) = check.inputs(grants.date, read)?;
         self.compare_direct_report(grants, inventory, map.as_ref(), report.as_ref())
     }
 
@@ -261,12 +296,12 @@ impl Profile {
         &self,
         grants: &Grants,
         inventory: impl Read,
-        read: impl FnMut(&Path, u64) -> Result<B, &'static str>,
+        read: impl FnMut(&Path, DirectoryFile) -> Result<B, &'static str>,
     ) -> Result<GroupComparison, &'static str> {
         let check = self.group_check.as_ref().ok_or(
             "no saved group check; configure it with `seatwise app edit PROFILE` setting 19",
         )?;
-        let (map, report) = check.inputs(read)?;
+        let (map, report) = check.inputs(grants.date, read)?;
         self.compare_group_report(grants, inventory, map.as_ref(), report.as_ref())
     }
 

@@ -10483,6 +10483,135 @@ fn saved_okta_check_blocks_swapped_links_and_binds_reviews_but_not_future_delive
 }
 
 #[test]
+fn dated_provider_reports_follow_the_inventory_not_the_clock_or_newest_file() {
+    use seatwise::apps::portfolio::{Schedule, SchedulePins};
+
+    let today = jiff::civil::date(2026, 12, 21);
+    let [people, roles, members] = directory_csvs(ENTRA_EXAMPLE);
+    let map = documented_block("Save `art-map.toml`", "```toml");
+    let original = documented_block(ENTRA_EXAMPLE, "```toml");
+    let profile = format!(
+        "{original}\n[direct_check]\nmap='map.toml'\nmap_sha256='{}'\nreport_inbox='daily'",
+        digest(map)
+    );
+    let yesterday = documented_block(ENTRA_EXAMPLE, "```json");
+    let advance = |text: &str| text.replace("2026-12-20", "2026-12-21");
+    let current = advance(yesterday);
+    let changed = current.replace("grant-B", "grant-new");
+    let mut files = [
+        ("seatwise.d/art.toml", profile.as_str()),
+        ("art.csv", people),
+        ("art-roles.csv", roles),
+        ("art-members.csv", members),
+        ("map.toml", map),
+        ("daily/assignments-2026-12-20.json", yesterday),
+        ("daily/assignments-2026-12-21.json", &changed),
+    ];
+    let capture = SchedulePins {
+        settings: Some(None),
+        ..Default::default()
+    };
+    let first = workspace(&files).unwrap();
+    assert!(
+        first
+            .compare_saved_direct("art", today)
+            .unwrap()
+            .reconciled()
+    );
+    let pin = first
+        .check_schedule_with_pins(today, Schedule::default(), capture)
+        .unwrap()
+        .settings_pin
+        .unwrap();
+    let expected = SchedulePins {
+        settings: Some(pin.as_str()),
+        ..Default::default()
+    };
+    let (next, assignments, users) = (advance(&profile), advance(roles), advance(members));
+    files[0].1 = &next;
+    files[2].1 = &assignments;
+    files[3].1 = &users;
+    let missing = workspace(&files[..6]).unwrap();
+    assert!(missing.scheduled(today).is_err());
+    let drift = workspace(&files).unwrap();
+    assert!(
+        !drift
+            .compare_saved_direct("art", today)
+            .unwrap()
+            .reconciled()
+    );
+    assert!(drift.ownership(today).is_err());
+    assert!(
+        drift
+            .check_schedule_with_pins(today, Schedule::default(), capture)
+            .unwrap()
+            .settings_pin
+            .is_none()
+    );
+    files[6].1 = yesterday;
+    assert!(workspace(&files).unwrap().audit(today).is_err());
+    files[6].1 = &current;
+    let ready = workspace(&files).unwrap();
+    ready
+        .run_schedule_with_pins(today, Schedule::default(), expected)
+        .unwrap();
+    assert!(ready.ownership(today).unwrap().mapped_reconciled());
+    let audit = ready.records_audit(today, "art").unwrap();
+    files[5].1 = "damaged prior report";
+    assert_eq!(
+        workspace(&files)
+            .unwrap()
+            .records_audit(today, "art")
+            .unwrap(),
+        audit
+    );
+    let formatted = format!("{current}\n");
+    files[6].1 = &formatted;
+    assert_ne!(
+        workspace(&files)
+            .unwrap()
+            .records_audit(today, "art")
+            .unwrap(),
+        audit
+    );
+    files[6].1 = &current;
+    let relocated = next.replace("'daily'", "'elsewhere'");
+    files[0].1 = &relocated;
+    files[6].0 = "elsewhere/assignments-2026-12-21.json";
+    let redirected = workspace(&files).unwrap();
+    assert!(redirected.scheduled(today).is_ok());
+    assert!(
+        redirected
+            .run_schedule_with_pins(today, Schedule::default(), expected)
+            .is_err()
+    );
+    files[6].0 = "daily/assignments-2026-12-21.json";
+    let moved = next.replace(
+        "report_inbox='daily'",
+        "report='daily/assignments-2026-12-21.json'",
+    );
+    files[0].1 = &moved;
+    let fixed = workspace(&files).unwrap();
+    assert!(fixed.scheduled(today).is_ok());
+    assert!(
+        fixed
+            .run_schedule_with_pins(today, Schedule::default(), expected)
+            .is_err()
+    );
+    for invalid in [
+        format!("{profile}\nreport='report.json'"),
+        profile.replace("report_inbox='daily'", ""),
+        profile.replace("'daily'", "''"),
+        profile.replace("map='map.toml'", "map='daily/map.toml'"),
+        profile
+            .replace("csv = \"art.csv\"", "inbox='daily'")
+            .replace("as_of = \"2026-12-20\"", ""),
+    ] {
+        assert!(workspace(&[("seatwise.d/art.toml", &invalid)]).is_err());
+    }
+}
+
+#[test]
 fn saved_entra_check_requires_the_reviewed_map_and_same_day_protected_grants() {
     use seatwise::apps::grants::DirectComparison;
 

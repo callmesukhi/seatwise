@@ -14,10 +14,10 @@ use super::{
     hex_digest, load, prompt_artifacts, read_artifact, rebuild_entry, source, today,
     verification_entries, write_private_file,
 };
-use crate::apps::middleware;
 pub(super) use crate::apps::verification::snapshot::Entry;
 use crate::apps::verification::snapshot::{DecisionBinding, DirectoryMode, encode, parse_worklist};
 use crate::apps::verification::{Baseline, GroupOverlap, Snapshot as PinnedSnapshot};
+use crate::apps::{grants::DirectoryFile, middleware};
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct DirectoryInputs {
@@ -104,13 +104,15 @@ impl ProviderInputs {
             |check| {
                 if fresh
                     == check
-                        .report
+                        .report_path(day)?
                         .canonicalize()
                         .map_err(|_| "cannot locate the original provider report")?
                 {
                     return Err("collect a separate provider report after snapshot capture");
                 }
-                coverage.grants.dependency(&check.map, Some(1), None)
+                coverage
+                    .grants
+                    .dependency(&check.map, Some(DirectoryFile::Map), None)
             },
         )?;
         Ok(true)

@@ -820,7 +820,7 @@ seatwise app entra-roles art --logout
 
 `--login` stores the token unverified in the OS credential manager for this tenant and service principal, separate from Figma and activity readers. Forget it with `--logout` before removing the profile or changing tenants or apps. This does not revoke access upstream.
 
-Only `--out` or a confirmed guided read contacts Graph. GET requests first confirm the tenant, then check the enabled, assignment-required app and its complete user-only role set before and after listing `appRoleAssignedTo`. The reader follows same-collection skip-token links, including after empty pages. It rejects redirects, filters, duplicate grants, missing deletion status, mixed assignment types, mismatched totals, changes to the reviewed settings and UTC rollover. Limits: 1 to 50,000 assignments, 1,000 pages, 10 MiB per response and 16 MiB for the saved report.
+Only `--out`, [`--deliver`](#keep-provider-reports-by-inventory-date) or a confirmed guided read contacts Graph. GET requests first confirm the tenant, then check the enabled, assignment-required app and its complete user-only role set before and after listing `appRoleAssignedTo`. The reader follows same-collection skip-token links, including after empty pages. It rejects redirects, filters, duplicate grants, missing deletion status, mixed assignment types, mismatched totals, changes to the reviewed settings and UTC rollover. Limits: 1 to 50,000 assignments, 1,000 pages, 10 MiB per response and 16 MiB for the saved report.
 
 Choose a new `.json` path in a private directory. Retain the printed SHA-256 separately for [routing](#recheck-okta-or-entra-before-routing) or [replay](#replay-independent-provider-reports). The report contains IDs and role values, not display names, credentials or continuation URLs. Counts and role checks do not guarantee an atomic or current snapshot. Allow for replication delays and compare against independent, same-day inventory and grant evidence. Collection alone never confirms a downgrade.
 
@@ -911,7 +911,7 @@ map_sha256 = "REPLACE_WITH_REVIEWED_DIGEST"
 report = "art-groups.json"
 ```
 
-Keep the reviewed map separate from daily deliveries. Calculate its digest over the exact approved bytes, for example with `shasum -a 256 art-map.toml`. Replace the report for each inventory date. Use **either** `group_check` **or** [direct_check](#require-direct-idp-evidence-for-audits), never both. `app check art --json` shows `group_check: true` without paths or pins; it checks settings, not report contents.
+Keep the reviewed map separate from daily deliveries. Calculate its digest over the exact approved bytes, for example with `shasum -a 256 art-map.toml`. Replace the report for each inventory date or [keep reports by day](#keep-provider-reports-by-inventory-date). Use **either** `group_check` **or** [direct_check](#require-direct-idp-evidence-for-audits), never both. `app check art --json` shows `group_check: true` without paths or pins; it checks settings, not report contents.
 
 Missing, stale, incomplete or disagreeing evidence blocks ownership checks, inbox delivery, audits and reviews, including a base license that depends on this add-on. `app check --all` exits 3 and withholds new pins. Scheduled audits save no forecast. To diagnose the saved files, choose **20** then `:saved-groups` or run:
 
@@ -1016,7 +1016,7 @@ seatwise app okta-users desk --logout
 
 `--check-only` checks local settings and count limits, not permissions or live assignments. Use a short-lived [org authorization server OAuth token](https://developer.okta.com/docs/guides/implement-oauth-for-okta/main/) with only `okta.apps.read` and read access to the entire app. `--login` saves it unverified through a hidden prompt in the OS credential manager, separate from Figma and activity credentials. Profiles for the same org and app instance share this entry. Use `--logout` before changing the map or removing the profile. This forgets the local token, not the upstream grant.
 
-Only `--out` (or the confirmed guided read) contacts Okta. It checks the active app ID and `lastUpdated` before and after the unfiltered user list. It follows only same-collection `next` links with an opaque `after` cursor and optional `limit=500`, without redirects. Limits: 1 to 50,000 users, 100 nonempty pages, 500 users per page, 10 MiB per response and 16 MiB for the report. A changed count, app update, invalid assignment, changed settings or UTC rollover stops collection. There are no membership or profile writes.
+Only `--out`, [`--deliver`](#keep-provider-reports-by-inventory-date) or a confirmed guided read contacts Okta. It checks the active app ID and `lastUpdated` before and after the unfiltered user list. It follows only same-collection `next` links with an opaque `after` cursor and optional `limit=500`, without redirects. Limits: 1 to 50,000 users, 100 nonempty pages, 500 users per page, 10 MiB per response and 16 MiB for the report. A changed count, app update, invalid assignment, changed settings or UTC rollover stops collection. There are no membership or profile writes.
 
 Use a new `.json` file in a private directory. The report contains the org, app, linked IDs, statuses and mapped tier, not full profiles, credentials or pagination links. Keep its printed SHA-256 separately for [routing](#recheck-okta-or-entra-before-routing) or [replay](#replay-independent-provider-reports). The digest detects byte changes, not provenance. Pagination is not an atomic snapshot. A matching count cannot prove that all the right users were visible. Compare independently with the same day's inventory and grants before using the file for an audit.
 
@@ -1104,7 +1104,7 @@ map_sha256 = "REPLACE_WITH_REVIEWED_DIGEST"
 report = "desk-users.json"
 ```
 
-For `art`, use `art-map.toml`, its own digest and `art-graph.json`. Replace the report at the configured path for each new inventory day. The report and directory exports must match the inventory's UTC date. `app check PROFILE --json` reports `direct_check: true` without revealing paths or pins; it does not check file contents.
+For `art`, use `art-map.toml`, its own digest and `art-graph.json`. Replace the report at the configured path for each new inventory day or [keep reports by day](#keep-provider-reports-by-inventory-date). The report and directory exports must match the inventory's UTC date. `app check PROFILE --json` reports `direct_check: true` without revealing paths or pins; it does not check file contents.
 
 Ordinary ownership checks, audits, reviews and worklist reconstruction now require agreement. A base license audit checks required evidence for each linked add-on even when you select only the base profile. Missing, stale, malformed or disagreeing evidence stops the operation (exit 1). `app check --all` instead reports invalid evidence and exits 3 without issuing new pins. A failed scheduled audit produces no forecast.
 
@@ -1117,6 +1117,27 @@ seatwise app ownership desk --saved-direct --json
 If an inbox delivery failed, add `--csv complete.csv --as-of YYYY-MM-DD` to compare the completed inventory outside the inbox, not the previous delivery. This does not publish the CSV. Use `--okta-users MAP REPORT` or `--entra-roles MAP REPORT` **instead** to diagnose a replacement report with the same pinned map. The comparisons exit 0 for agreement, 3 for discrepancies, or 1 for missing or invalid evidence. They never change settings.
 
 Even formatting changes to the map require a new pin. The exact map and report bytes bind each review, so retain both with the original CSVs. A new report requires a new review but does not itself change the [scheduled settings pin](#check-scheduled-settings). Use that pin to detect removal or replacement of the requirement. Importing a CSV alone does not check the provider. [Inbox delivery](#deliver-an-inventory) checks the required evidence **before** publishing. These checks are offline and a match never authorizes a change.
+
+### Keep provider reports by inventory date
+
+To retain earlier Okta or Entra reports, replace `report` with `report_inbox` in **either** `[direct_check]` or `[group_check]`. Keep the reviewed map and its digest. For example, in the `desk` direct check:
+
+```toml
+[direct_check]
+map = "desk-map.toml"
+map_sha256 = "REPLACE_WITH_REVIEWED_DIGEST"
+report_inbox = "desk-evidence"
+```
+
+Create a private directory for this profile, separate from the map and inventory inbox. In `app edit PROFILE`, choose **18** (direct) or **19** (groups) and enter `:inbox` at the report prompt. Supply the directory, not a filename. Existing checks and groups require matching evidence. To prepare the **first direct** report before collection, enter `:new` then `:inbox`. `app check PROFILE --json` shows `report_inbox: true` without the path.
+
+An inventory dated `2026-12-20` requires `desk-evidence/assignments-2026-12-20.json`, even if a newer report is present. Seatwise never substitutes another date. The directory and report must not be symlinks. A missing file, a non-regular file, the wrong date inside the JSON or a mismatch with the pinned map or grants blocks the audit.
+
+1. Collect the provider evidence **before** delivering the inventory. For groups, supply the complete independently collected group report. For direct assignments, use the matching authorized reader with an independently confirmed count, for example `seatwise app okta-users desk --deliver --expect-count 2` or `seatwise app entra-roles art --deliver --expect-count 2`. Task **20**, reader choice **3**, then `:saved` targets the same file.
+2. The reader writes **today's UTC report only**. It syncs a private `assignments-YYYY-MM-DD.tmp` and publishes the complete JSON without replacing an existing report. Use a filesystem that supports hard links. If a staging file remains, check for an active or interrupted delivery before removing it. Never rename a current report to cover a missed day.
+3. Supply independent assignment and membership CSVs for the same date, then [deliver the inventory](#deliver-an-inventory) or set the dated CSV. Check `app ownership PROFILE --saved-direct` or `--saved-groups`, then `app check --all` before scheduling. These checks and scheduled audits stay offline.
+
+Changing the configured directory changes the settings pin. Adding a daily file does not. Only the selected report's exact bytes enter that day's review. Retain the map, inventory, grants, reports and separate digests privately according to your retention policy. A filename or digest does not prove provenance. For [pre-change routing](#recheck-okta-or-entra-before-routing), collect a **separate fresh** report after snapshot capture. For direct assignments, use `--out fresh.json` outside the inbox.
 
 ### Nested directory groups
 

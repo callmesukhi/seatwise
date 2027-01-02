@@ -9705,6 +9705,23 @@ fn saved_directory_diagnostics_require_one_profile_and_no_other_comparison() {
 }
 
 #[test]
+fn dated_provider_delivery_requires_an_explicit_count_and_exclusive_operation() {
+    for command in ["okta-users", "entra-roles"] {
+        for args in [
+            &[][..],
+            &["--out", "file.json", "--expect-count", "2"],
+            &["--check-only", "--expect-count", "2"],
+            &["--login"],
+            &["--logout"],
+        ] {
+            let mut input = vec!["app", command, "desk", "--deliver"];
+            input.extend_from_slice(args);
+            assert_eq!(seatwise(&input).status.code(), Some(2), "{input:?}");
+        }
+    }
+}
+
+#[test]
 fn linked_direct_evidence_binds_base_reviews_and_blocks_incomplete_schedules() {
     check_linked_okta_evidence(false);
 }
@@ -9909,6 +9926,57 @@ fn check_linked_okta_evidence(group: bool) {
     assert_eq!(result["counts"]["unexpected"], 1);
     assert_eq!(result["reconciled"], false);
     assert_eq!(fs::read_dir(&inbox).unwrap().count(), 0);
+
+    let daily = dir.0.join("daily");
+    fs::create_dir(&daily).unwrap();
+    let file = daily.join(format!("assignments-{day}.json"));
+    fs::write(
+        dir.0.join("seatwise.d/desk.toml"),
+        addon
+            .replace("report='users.json'", "report_inbox='daily'")
+            .replace(
+                &format!("csv='desk.csv'\nas_of='{day}'"),
+                "inbox='incoming'",
+            ),
+    )
+    .unwrap();
+    let check = run(&["app", "check", "desk", "--json"]);
+    assert!(check.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&check.stdout).unwrap()["report_inbox"],
+        true
+    );
+    assert!(!text(&check.stdout).contains("daily"));
+    let deliver = || {
+        run(&[
+            "app", "deliver", "desk", "--csv", "desk.csv", "--as-of", &day,
+        ])
+    };
+    fs::write(daily.join("assignments-2000-01-01.json"), &original).unwrap();
+    assert!(!deliver().status.success());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("assignments-2000-01-01.json", &file).unwrap();
+        assert!(!deliver().status.success());
+        fs::remove_file(&file).unwrap();
+    }
+    fs::write(&file, &original).unwrap();
+    #[cfg(unix)]
+    {
+        fs::rename(&daily, dir.0.join("archive")).unwrap();
+        std::os::unix::fs::symlink("archive", &daily).unwrap();
+        assert!(!deliver().status.success());
+        fs::remove_file(&daily).unwrap();
+        fs::rename(dir.0.join("archive"), &daily).unwrap();
+    }
+    assert!(deliver().status.success());
+    assert!(run(&["audit", "--app", "base"]).status.success());
+    fs::remove_file(&file).unwrap();
+    assert!(!run(&["audit", "--app", "base"]).status.success());
+    assert_eq!(
+        run(&["app", "check", "--all", "--json"]).status.code(),
+        Some(3)
+    );
 }
 
 #[test]
