@@ -1136,7 +1136,12 @@ fn profile_config(profile: &Profile, path: &Path) -> Result<crate::Config> {
     Ok(config)
 }
 
-fn save(ui: &mut Terminal<'_>, key: &str, profile: &Profile) -> Result<()> {
+fn save(
+    ui: &mut Terminal<'_>,
+    key: &str,
+    profile: &Profile,
+    required_import: Option<NativeReport>,
+) -> Result<()> {
     let app = profile.validate()?;
     let file = path(key)?;
     if let Some(config) = &profile.config {
@@ -1153,6 +1158,15 @@ fn save(ui: &mut Terminal<'_>, key: &str, profile: &Profile) -> Result<()> {
         f.sync_all()?;
         Ok(())
     })?;
+    if let Some(format) = required_import {
+        writeln!(ui.out, "Added {} as {key}.", app.name)?;
+        writeln!(
+            ui.out,
+            "For combined audits, use native {} imports for every edition, with the same UTC date and distinct users. Choose 13 to prepare evidence or :setup to check all sources.",
+            format.key()
+        )?;
+        return Ok(());
+    }
     if profile.inbox.is_some() {
         writeln!(
             ui.out,
@@ -3217,6 +3231,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     required_by: Default::default(),
                     access_checks: access_checks.clone(),
                 },
+                None,
             )
         }
         None if ui.input.is_none() => catalog(ui, "", "unknown", false),
@@ -4053,16 +4068,87 @@ fn prompt_new_file(
     }
 }
 
-type EditionRequirement = std::result::Result<Option<NativeReport>, &'static str>;
+#[derive(Clone, Copy)]
+enum EditionConflict {
+    Subscription(&'static str),
+    Source(&'static str),
+}
 
-fn edition_requirement(selected: &Profile, entries: &[(String, Profile)]) -> EditionRequirement {
-    let mut index = apps::contracts::agreement::SubscriptionIndex::default();
-    for (_, p) in entries {
-        if selected.scope().shares_edition_account(p.scope()) {
-            index.include_profile(p.scope(), p.policy.as_ref(), p.contract.as_ref())?;
+impl EditionConflict {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Subscription(reason) | Self::Source(reason) => reason,
         }
     }
-    index.required_import(selected.scope())
+}
+
+type EditionRequirement = std::result::Result<Option<NativeReport>, EditionConflict>;
+
+fn edition_requirement(
+    key: &str,
+    selected: &Profile,
+    entries: &[(String, Profile)],
+) -> EditionRequirement {
+    if !selected.scope().is_edition_account() {
+        return Ok(None);
+    }
+    let group = std::iter::once(selected).chain(entries.iter().filter_map(|(name, p)| {
+        (name != key && selected.scope().shares_edition_account(p.scope())).then_some(p)
+    }));
+    let mut index = apps::contracts::agreement::SubscriptionIndex::default();
+    for p in group.clone() {
+        index
+            .include_profile(p.scope(), p.policy.as_ref(), p.contract.as_ref())
+            .map_err(EditionConflict::Subscription)?;
+    }
+    let required = index
+        .required_import(selected.scope())
+        .map_err(EditionConflict::Subscription)?;
+    if let Some(format) = required {
+        for p in group {
+            if !p
+                .sources()
+                .map_err(EditionConflict::Source)?
+                .iter()
+                .any(|s| s.kind == SourceKind::Native(format))
+            {
+                return Err(EditionConflict::Source(
+                    "all editions need native imports; check collector pins and mappings",
+                ));
+            }
+        }
+    }
+    Ok(required)
+}
+
+fn check_edition_settings(
+    key: &str,
+    proposed: &Profile,
+    existing: Option<EditionConflict>,
+) -> Result<Option<NativeReport>> {
+    if !proposed.scope().is_edition_account() {
+        return Ok(None);
+    }
+    let entries = profiles()?;
+    match edition_requirement(key, proposed, &entries) {
+        Ok(required) => Ok(required),
+        // Allow multi-step repairs, but never lose working invoice registration
+        // just because a collector pin already prevents a combined audit.
+        Err(_) if matches!(existing, Some(EditionConflict::Subscription(_))) => Ok(None),
+        Err(EditionConflict::Source(_)) if existing.is_some() => Ok(None),
+        Err(conflict) => {
+            let guidance = if proposed.application == "google-workspace" {
+                "Use distinct Google Workspace editions with native import settings. Price only the named tier, without meters, unlimited stock or access-loss terms."
+            } else {
+                "Use distinct Microsoft 365 suite editions with native import settings and no pricing."
+            };
+            Err(format!(
+                "cannot combine these editions: {}. {guidance}",
+                conflict.reason()
+            )
+            .into())
+        }
+    }
 }
 
 fn prompt_inventory_output(
@@ -4143,16 +4229,17 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
         )?;
         return Ok(());
     };
-    let required = edition_requirement(p, &entries);
+    let required = edition_requirement(&profile, p, &entries);
     match required {
         Ok(Some(format)) => writeln!(
             ui.out,
             "Multiple editions share this account. For portfolio audits use {} with the same UTC date and distinct users across editions.",
             format.key()
         )?,
-        Err(reason) => writeln!(
+        Err(conflict) => writeln!(
             ui.out,
-            "Separate audits only: {reason}. See `seatwise app list --setup`."
+            "Separate audits only: {}. See `seatwise app list --setup`.",
+            conflict.reason()
         )?,
         Ok(None) => {}
     }
@@ -4537,7 +4624,8 @@ fn connect(ui: &mut Terminal<'_>, config: &Path, app: &apps::Application) -> Res
     if !configured {
         return Ok(false);
     }
-    save(ui, &key, &profile)?;
+    let required = check_edition_settings(&key, &profile, None)?;
+    save(ui, &key, &profile, required)?;
     Ok(true)
 }
 

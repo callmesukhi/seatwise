@@ -288,6 +288,25 @@ def check_mapped_pricing(directory, binary):
                 or any(p.read_bytes() != data for p, data in before.items())):
             raise SystemExit("Changed evidence must stop grouping before any file is written")
 
+        edition = (b"version=1\napplication='google-workspace'\nworkspace='office'\naccount='C123'\n"
+                   b"[policy]\nplan='business-standard'\nsignals=['last_login','last_active']\n"
+                   b"coverage_days=120\nlicenses.business-standard.inactive='review'\n")
+        office = profiles / "office.toml"
+        office.write_bytes(edition)
+
+        def add_edition(_):
+            (profiles / "field.toml").write_bytes(edition.replace(b"office", b"field").replace(
+                b"business-standard", b"enterprise-plus"))
+            return b"y\n"
+
+        status, output = terminal_confirmation(
+            workspace, [directory / binary, "app", "edit", "office"],
+            b"4\nUSD\nper_assignment\n0\n0\n1200\n0\nn\nn\ny\nusage.csv\ncredits\nconsumption\n100\n10\n55\nn\n",
+            b"Back up and replace this profile?", add_edition)
+        if (status != 1 or b"cannot combine these editions" not in output
+                or office.read_bytes() != edition or list(profiles.glob("*.bak"))):
+            raise SystemExit("A new customer edition must stop incompatible pricing before backup")
+
 
 def check_first_inventory(directory, binary):
     with TemporaryDirectory(prefix="seatwise inventory ") as temp:

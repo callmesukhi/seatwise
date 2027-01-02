@@ -110,9 +110,13 @@ pub(crate) struct SubscriptionIndex {
 
 #[cfg(feature = "cli")]
 impl Scope<'_> {
+    pub(crate) fn is_edition_account(self) -> bool {
+        self.account.is_some() && Editions::format(self.application).is_ok()
+    }
+
     pub(crate) fn shares_edition_account(self, other: Scope<'_>) -> bool {
         self.application == other.application
-            && Editions::format(self.application).is_ok()
+            && self.is_edition_account()
             && self
                 .account
                 .zip(other.account)

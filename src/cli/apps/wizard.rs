@@ -956,6 +956,11 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
     let original = fs::read_to_string(path)?;
     let mut profile = super::parse_profile(key, &original)?;
     let app = profile.validate()?;
+    let existing_conflict = if profile.scope().is_edition_account() {
+        super::edition_requirement(key, &profile, &super::profiles()?).err()
+    } else {
+        None
+    };
     let can_set_peak = profile.agreement.is_none()
         && app.id != "calendly"
         && profile
@@ -1480,6 +1485,15 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         writeln!(ui.out, "No settings changed.")?;
         return Ok(());
     }
+    let existing_conflict = existing_conflict.filter(|_| setting != "13");
+    if let Some(conflict) = existing_conflict {
+        writeln!(
+            ui.out,
+            "Existing editions cannot be combined: {}. Recheck `seatwise app list --setup` after editing.",
+            conflict.reason()
+        )?;
+    }
+    let required = super::check_edition_settings(key, &profile, existing_conflict)?;
     let reviewed = if matches!(setting.as_str(), "4" | "5" | "14")
         && profile.inventory_source().is_some()
         && ui.confirm(
@@ -1521,6 +1535,9 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         let reader = first_report
             .then(|| super::directory_reader::check_first_report(&profile))
             .transpose()?;
+        if super::check_edition_settings(key, &profile, existing_conflict)? != required {
+            return Err("edition requirements changed; review subscription settings again".into());
+        }
         let backup = backup_and_save(path, &original, Some(&updated))?;
         writeln!(ui.out, "Saved. Original profile: {}", backup.display())?;
         if let Some(command) = reader {

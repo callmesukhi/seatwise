@@ -1870,6 +1870,78 @@ mod tests {
     }
 
     #[test]
+    fn guided_edits_preserve_combined_workspace_pricing_and_native_imports() {
+        use std::fs;
+
+        super::super::reader::tests::reader_workspace("edition-settings", || {
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            fs::write("incoming/usage.csv", "not read for settings").unwrap();
+            let office = "version=1\napplication='google-workspace'\nworkspace='office'\naccount='C123'\n\
+                [policy]\nplan='business-standard'\nsignals=['last_login','last_active']\n\
+                coverage_days=120\nlicenses.business-standard.inactive='review'";
+            let path = "seatwise.d/office.toml";
+            fs::write(path, office).unwrap();
+            let connect = "1\ngoogle-workspace\n1\nfield\nbusiness-standard\ny\n\n120\n\n\nn\nn\nC123\nn\n\n\n";
+            let err = run_home(connect).unwrap_err();
+            assert!(
+                err.to_string().contains("cannot combine these editions"),
+                "{err}"
+            );
+            assert!(!std::path::Path::new("seatwise.d/field.toml").exists());
+            let added = run_home(&format!(
+                "{}\n",
+                connect.replace("business-standard", "enterprise-plus")
+            ))
+            .unwrap();
+            assert!(added.contains("native google-workspace imports"));
+            assert!(!added.contains("Blank mapped CSV") && !added.contains("app fetch field"));
+            let field = fs::read_to_string("seatwise.d/field.toml").unwrap();
+            let prices = "10\noffice\n4\nUSD\nper_assignment\n0\n0\n1200\n0\nn\nn\n";
+            let metered =
+                format!("{prices}y\nincoming/usage.csv\ncredits\nconsumption\n100\n10\n55\nn\n");
+            let err = run_home(&metered).unwrap_err();
+            assert!(err.to_string().contains("without meters"), "{err}");
+            let (_, pin) = load("office").unwrap().collector_spec().unwrap();
+            let err = run_home(&format!("10\noffice\n16\n{pin}\n")).unwrap_err();
+            assert!(
+                err.to_string().contains("all editions need native imports"),
+                "{err}"
+            );
+            assert_eq!(fs::read_to_string(path).unwrap(), office);
+            assert_eq!(fs::read_dir("seatwise.d").unwrap().count(), 2);
+            let pinned = office.replace(
+                "[policy]",
+                &format!("[policy]\ncollector_spec_sha256='{pin}'"),
+            );
+            fs::write(path, &pinned).unwrap();
+            assert!(super::super::billing_profiles().is_ok());
+            let err = run_home(&metered).unwrap_err();
+            assert!(err.to_string().contains("without meters"), "{err}");
+            assert_eq!(fs::read_to_string(path).unwrap(), pinned);
+            run_home("10\noffice\n16\ny\ny\n\n").unwrap();
+            run_home(&format!("{prices}n\ny\n\n")).unwrap();
+            assert_eq!(
+                load("office").unwrap().contract.unwrap().tiers["business-standard"].monthly_cents,
+                1200
+            );
+            assert!(super::super::billing_profiles().is_ok());
+
+            fs::write("seatwise.d/field.toml", field.replace("C123", "C456")).unwrap();
+            fs::write(path, office).unwrap();
+            run_home(&format!("{metered}y\n\n")).unwrap();
+            assert!(
+                load("office")
+                    .unwrap()
+                    .contract
+                    .unwrap()
+                    .meters
+                    .contains_key("credits")
+            );
+        });
+    }
+
+    #[test]
     fn guided_import_distinguishes_standalone_and_shared_suite_inventories() {
         use std::fs;
 
@@ -1900,9 +1972,21 @@ mod tests {
                 assert!(screen.contains(option));
             }
             assert!(options("3\nn", "").contains(":use  preview"));
+            let err = run_home("10\noffice\n12\nspe-e5\n120\n").unwrap_err();
+            assert!(
+                err.to_string().contains("cannot combine these editions"),
+                "{err}"
+            );
+            assert_eq!(
+                fs::read_to_string("seatwise.d/office.toml").unwrap(),
+                settings
+            );
             fs::write("seatwise.d/other.toml", other).unwrap();
             let screen = options("3\nn", ":use\n");
             assert!(screen.contains("subscription conflict") && !screen.contains(":use  preview"));
+            let repaired = run_home("10\noffice\n12\nspe-e5\n120\ny\n\n").unwrap();
+            assert!(repaired.contains("Existing editions cannot be combined"));
+            assert!(super::super::billing_profiles().is_ok());
         });
     }
 
