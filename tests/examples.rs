@@ -10198,6 +10198,7 @@ fn okta_groups_reject_shared_incomplete_or_contradictory_exports() {
 #[test]
 fn saved_okta_groups_guard_every_inventory_and_preserve_separate_diagnostics() {
     use seatwise::apps::grants::GroupComparison;
+    use seatwise::apps::portfolio::{CheckBlocker, Schedule};
     let day = jiff::civil::date(2026, 12, 20);
     let [people, _, _] = directory_csvs(OKTA_EXAMPLE);
     let [grants, members] = directory_csvs(OKTA_GROUPS);
@@ -10218,6 +10219,47 @@ fn saved_okta_groups_guard_every_inventory_and_preserve_separate_diagnostics() {
     ];
     let good = workspace(&files).unwrap();
     assert!(good.scheduled(day).is_ok());
+    let schedule = Schedule::default();
+    let pin = good
+        .check_schedule_with_ownership_pin(day, schedule, None)
+        .unwrap()
+        .ownership_pin
+        .unwrap();
+    for changed in [
+        report.replace("\"priority\":1", "\"priority\":9"),
+        report.replace("PROVISIONED", "ACTIVE"),
+    ] {
+        let mut inputs = files;
+        inputs[5].1 = &changed;
+        let updated = workspace(&inputs).unwrap();
+        assert!(updated.scheduled(day).is_ok());
+        let blocked = updated
+            .check_schedule_with_ownership_pin(day, schedule, Some(&pin))
+            .unwrap();
+        assert_eq!(
+            blocked.scheduled_attention,
+            Err(CheckBlocker::GrantContinuity)
+        );
+        assert!(
+            updated
+                .run_schedule_with_ownership_pin(day, schedule, &pin)
+                .is_err()
+        );
+    }
+    let next = day.tomorrow().unwrap();
+    let mut refreshed =
+        files.map(|(path, data)| (path, data.replace("2026-12-20", &next.to_string())));
+    let mut reordered: serde_json::Value = serde_json::from_str(&refreshed[5].1).unwrap();
+    reordered["groups"].as_array_mut().unwrap().reverse();
+    reordered["users"]["pages"][0]["value"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    refreshed[5].1 = reordered.to_string();
+    let updated = Workspace::from_files(refreshed.iter().map(|(k, v)| (*k, v.as_bytes()))).unwrap();
+    updated
+        .run_schedule_with_ownership_pin(next, schedule, &pin)
+        .unwrap();
     assert!(
         good.compare_saved_group_assignments("desk", day)
             .unwrap()
@@ -10472,7 +10514,7 @@ fn workspace_direct_comparisons_read_other_grants_but_not_unrelated_inventories(
 
 #[test]
 fn saved_entra_groups_block_drift_and_bind_the_exact_review_inputs() {
-    use seatwise::apps::portfolio::{Schedule, SchedulePins};
+    use seatwise::apps::portfolio::{CheckBlocker, MappedPin, Schedule, SchedulePins};
     let day = jiff::civil::date(2026, 12, 20);
     let [people, _, _] = directory_csvs(ENTRA_EXAMPLE);
     let [roles, members] = directory_csvs(ENTRA_GROUPS);
@@ -10492,6 +10534,7 @@ fn saved_entra_groups_block_drift_and_bind_the_exact_review_inputs() {
         ("groups.json", report),
     ];
     let capture = SchedulePins {
+        mapped: Some(MappedPin::Ownership(None)),
         settings: Some(None),
         ..Default::default()
     };
@@ -10499,12 +10542,13 @@ fn saved_entra_groups_block_drift_and_bind_the_exact_review_inputs() {
     assert!(saved.compare_saved_groups("art", day).unwrap().reconciled());
     assert!(saved.compare_saved_direct("art", day).is_err());
     assert!(saved.ownership(day).unwrap().mapped_reconciled());
-    let settings = saved
+    let captured = saved
         .check_schedule_with_pins(day, Schedule::default(), capture)
-        .unwrap()
-        .settings_pin
         .unwrap();
+    let settings = captured.settings_pin.unwrap();
+    let ownership = captured.ownership_pin.unwrap();
     let expected = SchedulePins {
+        mapped: Some(MappedPin::Ownership(ownership.as_str())),
         settings: Some(settings.as_str()),
         ..Default::default()
     };
@@ -10521,6 +10565,29 @@ fn saved_entra_groups_block_drift_and_bind_the_exact_review_inputs() {
         updated
             .run_schedule_with_pins(day, Schedule::default(), expected)
             .is_ok()
+    );
+
+    let replaced = report.replace("link-A", "new-link");
+    files[5].1 = &replaced;
+    let replacement = workspace(&files).unwrap();
+    assert!(
+        replacement
+            .compare_saved_groups("art", day)
+            .unwrap()
+            .reconciled()
+    );
+    let blocked = replacement
+        .check_schedule_with_pins(day, Schedule::default(), expected.expectations())
+        .unwrap();
+    assert_eq!(
+        blocked.scheduled_attention,
+        Err(CheckBlocker::GrantContinuity)
+    );
+    assert_eq!(blocked.json()["mapped_reconciled"], true);
+    assert!(
+        replacement
+            .run_schedule_with_pins(day, Schedule::default(), expected)
+            .is_err()
     );
 
     let changed = report.replace(
@@ -10555,7 +10622,16 @@ fn saved_entra_groups_block_drift_and_bind_the_exact_review_inputs() {
     assert!(unguarded.scheduled(day).is_ok());
     assert!(
         unguarded
-            .run_schedule_with_pins(day, Schedule::default(), expected)
+            .run_schedule_with_ownership_pin(day, Schedule::default(), &ownership)
+            .is_err()
+    );
+    let settings_only = SchedulePins {
+        mapped: None,
+        ..expected
+    };
+    assert!(
+        unguarded
+            .run_schedule_with_pins(day, Schedule::default(), settings_only)
             .is_err()
     );
     files[0].1 = &profile;

@@ -80,14 +80,13 @@ impl ProviderReference<'_> {
 }
 
 impl ProviderAssignments {
-    // The caller has bound both original files to independent pins or the
-    // snapshot's review ID. Never use the candidate to determine their scope.
-    pub(in crate::apps) fn compare_reviewed(
+    // Derive the parser only from the reviewed map and reference. Both reports
+    // must still pass the full provider-specific checks on the original bytes.
+    fn reviewed_reader<'a>(
         date: Date,
-        map: &[u8],
+        map: &'a [u8],
         reference: &[u8],
-        candidate: &[u8],
-    ) -> Result<ProviderOutcomes, &'static str> {
+    ) -> Result<impl Fn(&[u8]) -> Result<Self, &'static str> + 'a, &'static str> {
         #[derive(Deserialize)]
         struct Target {
             application: String,
@@ -103,14 +102,6 @@ impl ProviderAssignments {
         let target: Target =
             toml::from_str(std::str::from_utf8(map).map_err(|_| "expected a UTF-8 provider map")?)
                 .map_err(|_| "check the reviewed provider map")?;
-        let scope = Scope {
-            application: &target.application,
-            workspace: &target.workspace,
-            account: Some(&target.account),
-        };
-        if scope.validate()?.collection == crate::apps::Collection::People {
-            return Err("use the native Figma People workflow");
-        }
         let header: Header = serde_json::from_slice(reference)
             .map_err(|_| "expected a provider reference report")?;
         let (owner, groups, authority) = match header.kind.as_str() {
@@ -121,7 +112,44 @@ impl ProviderAssignments {
             _ => return Err("expected a direct or group Entra or Okta report"),
         };
         let authority = authority.ok_or("provider reference and map must agree")?;
-        let read = |report| Self::read(owner, groups, scope, &authority, date, map, report);
+        Ok(move |report: &[u8]| {
+            let scope = Scope {
+                application: &target.application,
+                workspace: &target.workspace,
+                account: Some(&target.account),
+            };
+            if scope.validate()?.collection == crate::apps::Collection::People {
+                return Err("use the native Figma People workflow");
+            }
+            Self::read(owner, groups, scope, &authority, date, map, report)
+        })
+    }
+
+    pub(in crate::apps) fn ownership_pin(
+        date: Date,
+        map: &[u8],
+        report: &[u8],
+    ) -> Result<[u8; 32], &'static str> {
+        let observed = Self::reviewed_reader(date, map, report)?(report)?;
+        // The pinned map binds the workspace, account, provider app and tier
+        // mapping. Sorted assignments omit page order and the rolling date.
+        let mut hash = Sha256::new();
+        hash.update(b"seatwise-provider-ownership-v1\0");
+        hash.update(Sha256::digest(map));
+        hash.update(
+            serde_json::to_vec(&(observed.users, observed.groups))
+                .map_err(|_| "cannot encode provider ownership")?,
+        );
+        Ok(hash.finalize().into())
+    }
+
+    pub(in crate::apps) fn compare_reviewed(
+        date: Date,
+        map: &[u8],
+        reference: &[u8],
+        candidate: &[u8],
+    ) -> Result<ProviderOutcomes, &'static str> {
+        let read = Self::reviewed_reader(date, map, reference)?;
         let original = read(reference)?;
         if original.users.is_empty() {
             return Err("expected a provider reference with at least one principal");
@@ -156,7 +184,7 @@ pub(in crate::apps) struct ProviderAssignments {
     pub groups: BTreeMap<String, (String, String)>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Serialize)]
 pub(in crate::apps) struct Entitlement {
     pub tier: String,
     // Only Okta exposes the downstream account. Its direct app user ID

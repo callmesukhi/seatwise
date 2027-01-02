@@ -151,10 +151,10 @@ pub enum AppCommand {
         /// Require a match with an independently reviewed mapped assignment set. Excludes Figma.
         #[arg(long, value_name = "SHA256")]
         expect_mapped_pin: Option<String>,
-        /// Show a private SHA-256 for mapped assignments and their directory or bound-flat grants. Excludes Figma.
+        /// Show a private SHA-256 for mapped assignments, directory or bound-flat grants and required provider bindings. Excludes Figma.
         #[arg(long)]
         show_ownership_pin: bool,
-        /// Match the reviewed mapped assignments and grants. Implies --require-ownership.
+        /// Match reviewed mapped assignments, grants and required provider bindings. Implies --require-ownership.
         #[arg(long, value_name = "SHA256")]
         expect_ownership_pin: Option<String>,
         /// Show a private SHA-256 for all Figma assignments and protections. Requires saved directories.
@@ -4528,7 +4528,7 @@ fn ownership(
         use std::io::Read;
         let mut bytes = Vec::new();
         inventory.read_to_end(&mut bytes)?;
-        exports.require_directory(&profile, &grants, &bytes, None)?;
+        exports.require_directory(&profile, &grants, &bytes)?;
         grants.compare_records(profile.scope(), bytes.as_slice(), policy, date)?
     } else {
         grants.compare_records(profile.scope(), inventory, policy, date)?
@@ -4581,7 +4581,13 @@ fn evaluate_bytes(
         .ok_or("use the Figma review workflow for People exports")?;
     let agreement = coverage.agreement(profile)?;
     let mut digest = apps::portfolio::document::ReviewId::new(profile, date, agreement.as_ref())?;
-    let grants = coverage.grants.audit(profile, date, bytes, &mut digest)?;
+    let grants = coverage.grants.audit(
+        profile,
+        date,
+        bytes,
+        &mut digest,
+        Some(&mut coverage.checks),
+    )?;
     let evidence::Evaluated {
         mut rows,
         creative_cloud,
@@ -4614,7 +4620,7 @@ fn evaluate_bytes(
         if addon.requires_directory_check() {
             coverage
                 .grants
-                .audit(&addon, stamp, &input, &mut digest)
+                .audit(&addon, stamp, &input, &mut digest, None)
                 .map_err(|error| format!("linked profile {key}: {error}"))?;
         }
         let assignments = addon

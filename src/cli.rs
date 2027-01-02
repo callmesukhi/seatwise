@@ -240,7 +240,7 @@ pub enum Command {
         #[arg(long, requires_all = ["scheduled", "all"], value_name = "SHA256",
             conflicts_with_all = ["only", "app", "csv", "inbox", "as_of", "directory", "activity"])]
         expect_mapped_pin: Option<String>,
-        /// Match assignments and grants from app check --all --show-ownership-pin. Implies --require-ownership. Excludes Figma.
+        /// Match assignments, grants and required provider bindings from app check --all --show-ownership-pin. Implies --require-ownership. Excludes Figma.
         #[arg(long, requires_all = ["scheduled", "all"], value_name = "SHA256",
             conflicts_with_all = ["only", "app", "csv", "inbox", "as_of", "directory", "activity", "expect_mapped_pin"])]
         expect_ownership_pin: Option<String>,

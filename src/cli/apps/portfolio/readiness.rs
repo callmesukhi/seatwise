@@ -174,7 +174,7 @@ pub(in crate::cli::apps) fn check_all(
                 "Blocked. Verify the mapped accounts, user IDs and licenses before accepting a new pin. Figma is separate."
             }
             Err(CheckBlocker::GrantContinuity) => {
-                "Blocked. Verify mapped assignments, authorities, subjects and grant IDs against the reviewed sources."
+                "Blocked. Verify mapped assignments, authorities, subjects, grant IDs and required provider bindings against the reviewed sources."
             }
             Err(CheckBlocker::FigmaContinuity) => {
                 "Blocked. Verify every Figma tenant, People export, saved directory and protection policy against the reviewed sources."

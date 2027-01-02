@@ -5067,6 +5067,10 @@ seatwise audit --all --scheduled --expect-ownership-pin SHA256 --export reports/
 
 Both ownership pin flags imply `--require-ownership`. Each mapped assignment, including protected users, must have a stable application ID and a matching [directory or bound-flat grant](#compare-assignment-owners). An email-only flat grant isn't enough. The pin covers the mapped assignment fields above plus the source layout, owner, grant kind, authority ID, grant ID and bound subject ID for **each** assignment. In a directory the subject is the upstream user, not the application user. A different group, a transfer to a new authority or swapping direct grants between two users all require review. Fresh dates, activity changes and row order don't change the pin.
 
+For profiles with `direct_check` or `group_check`, the ownership pin also covers the exact reviewed map and the [provider assignments](#compare-independent-provider-reports) for that subscription. Replacing an Entra group assignment, changing Okta group priority or changing even a protected app user's Okta status blocks the schedule at `grant_continuity` even when the directory CSVs still match. Refreshing the report date alongside the inventory or reordering the same records is fine. Adding or removing a required provider check changes the pin.
+
+**Upgrading:** If the portfolio uses either provider check, independently review the maps and reports and capture a new ownership pin before scheduling with this build. Keep the [settings pin](#check-scheduled-settings) too. Portfolios without those checks retain their existing ownership pins.
+
 This isn't a fingerprint of every row in an organization-wide export. Unrelated changes outside the mapped assignments don't rotate it. Normal checks for shared, nested and conflicting grants still apply. Figma, policy protections, activity and billing terms remain outside the pin. Investigate changes against both sources before replacing a trusted pin. Never use a pin as approval to modify access.
 
 #### Check Figma assignment continuity

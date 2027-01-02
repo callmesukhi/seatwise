@@ -232,33 +232,35 @@ impl Profile {
             .map_or(Ok(()), |c| c.check_map(bytes))
     }
 
-    // Use the same bytes for the comparison and the review binding. The map
-    // stays pinned across deliveries; the report must match each inventory day.
+    // Return the exact reconciled map and report for optional ownership pinning.
     pub(crate) fn require_directory<B: AsRef<[u8]>>(
         &self,
         grants: &Grants,
         inventory: &[u8],
         read: impl FnMut(&Path, DirectoryFile) -> Result<B, &'static str>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Option<(B, B)>, &'static str> {
+        let Some(check) = self.direct_check.as_ref().or(self.group_check.as_ref()) else {
+            return Ok(None);
+        };
+        let (map, report) = check.inputs(grants.date, read)?;
         if self.direct_check.is_some() {
             if !self
-                .compare_saved_direct(grants, inventory, read)?
+                .compare_direct_report(grants, inventory, map.as_ref(), report.as_ref())?
                 .reconciled()
             {
                 return Err(
                     "direct assignments disagree; run `seatwise app ownership PROFILE --saved-direct` to compare the saved evidence",
                 );
             }
-        } else if self.group_check.is_some()
-            && !self
-                .compare_saved_groups(grants, inventory, read)?
-                .reconciled()
+        } else if !self
+            .compare_group_report(grants, inventory, map.as_ref(), report.as_ref())?
+            .reconciled()
         {
             return Err(
                 "assignment groups disagree; run `seatwise app ownership PROFILE --saved-groups` to compare the saved evidence",
             );
         }
-        Ok(())
+        Ok(Some((map, report)))
     }
 
     pub(crate) fn compare_saved_direct<B: AsRef<[u8]>>(

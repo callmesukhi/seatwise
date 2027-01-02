@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use super::{
     Agreement, Finding, Grants, History, ScheduleGuard, Scope, ScopeChange, Totals, document::Entry,
 };
-use crate::apps::{CATALOG_VERSION, Profile};
+use crate::apps::{CATALOG_VERSION, Profile, grants::ProviderAssignments};
 
 /// Additional requirements for [`super::Workspace::check_schedule`] and
 /// [`super::Workspace::run_schedule`]. The default requires fresh exports
@@ -49,7 +49,7 @@ impl Schedule<'_> {
 pub enum MappedPin<T> {
     /// Bind every mapped assignment.
     Assignments(T),
-    /// Also require and bind every mapped upstream grant.
+    /// Also bind every mapped upstream grant and any required provider evidence.
     Ownership(T),
 }
 
@@ -200,6 +200,24 @@ impl ScheduleChecks {
         Ok(())
     }
 
+    pub(crate) fn observe_provider<B: AsRef<[u8]>>(
+        &mut self,
+        date: Date,
+        evidence: Option<(B, B)>,
+    ) -> Result<(), &'static str> {
+        if let (Some(pins), Some((map, report))) =
+            (self.pins.as_mut().filter(|_| self.pin_ownership), evidence)
+        {
+            pins.subscriptions
+                .insert(ProviderAssignments::ownership_pin(
+                    date,
+                    map.as_ref(),
+                    report.as_ref(),
+                )?);
+        }
+        Ok(())
+    }
+
     pub(crate) fn observe(
         &mut self,
         scope: Scope<'_>,
@@ -279,7 +297,7 @@ impl ScheduleChecks {
             if self.pin_ownership {
                 return Err((
                     CheckBlocker::GrantContinuity,
-                    "mapped assignments or grants changed; review rosters and assignment sources before replacing the ownership pin",
+                    "mapped assignments or grants changed; review rosters, assignment sources and required provider reports before replacing the ownership pin",
                 ));
             }
             return Err((

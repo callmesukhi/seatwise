@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Scheduled ownership pins](docs/applications.md#check-all-scheduled-audit-inputs) now detect changes to required Okta and Entra assignments even when grant CSVs still match. If you use `direct_check` or `group_check`, review the maps and reports and recapture your ownership pin. Other portfolios keep their pins.
 - [Compare independent Entra and Okta reports](docs/applications.md#compare-independent-provider-reports) with `app compare-provider` or **21** then `:provider`. Check direct and group assignments against a pinned reference offline, including group bindings that membership CSVs cannot distinguish. `--before-provider` now blocks routing if those bindings or Okta app-user statuses changed since review.
 - Catalog v77 adds optional [Zendesk Suite and Support reads](docs/applications.md#read-zendesk-agent-access). `app fetch` sends paid agent IDs to your Zendesk subdomain. Check the roster offline first and verify work separately. Login can include API token traffic. No seat changes.
 - [Verify a saved or delivered inventory](docs/applications.md#verify-a-saved-import) with `app import --verify FILE` or guided `:verify`. Rebuild from the original evidence offline and get the CSV SHA-256 only on an exact match.

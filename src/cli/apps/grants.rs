@@ -19,7 +19,7 @@ use crate::apps::grants::{
     GrantRecord, Grants, GroupComparison, OktaGroupComparison, OktaUsers, Ownership,
     OwnershipRecords, ProviderOutcomes, ProviderReference, Source, read_grant_file, schema,
 };
-use crate::apps::portfolio::document::ReviewId;
+use crate::apps::portfolio::{ScheduleChecks, document::ReviewId};
 
 pub(super) fn inputs(profile: &Profile) -> serde_json::Value {
     let files: Vec<_> = profile
@@ -739,11 +739,17 @@ impl Exports {
         date: Date,
         inventory: &[u8],
         digest: &mut ReviewId,
+        checks: Option<&mut ScheduleChecks>,
     ) -> Result<Option<Grants>> {
         let Some(grants) = self.read(profile, date, Some(digest))? else {
             return Ok(None);
         };
-        self.require_directory(profile, &grants, inventory, Some(digest))?;
+        let provider = profile.require_directory(&grants, inventory, |path, kind| {
+            self.dependency(path, Some(kind), Some(digest))
+        })?;
+        if let Some(checks) = checks {
+            checks.observe_provider(date, provider)?;
+        }
         Ok(Some(match &profile.access_checks {
             Some(path) => {
                 let checks =
@@ -761,11 +767,11 @@ impl Exports {
         profile: &Profile,
         grants: &Grants,
         inventory: &[u8],
-        mut digest: Option<&mut ReviewId>,
     ) -> Result<()> {
-        Ok(profile.require_directory(grants, inventory, |path, kind| {
-            self.dependency(path, Some(kind), digest.as_deref_mut())
-        })?)
+        profile.require_directory(grants, inventory, |path, kind| {
+            self.dependency(path, Some(kind), None)
+        })?;
+        Ok(())
     }
 
     pub(super) fn dependency(

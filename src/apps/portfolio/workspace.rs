@@ -938,6 +938,7 @@ impl<'a> Workspace<'a> {
     /// Pin both mapped assignments and their independently reconciled grants.
     /// Pass `None` to capture [`ScheduledCheck::ownership_pin`] or `Some(pin)`
     /// to compare. Requires directory or bound-flat evidence, even for keeps.
+    /// Configured provider checks also bind the map and normalized assignments.
     /// Like [`Self::check_schedule_with_pin`], this excludes Figma.
     pub fn check_schedule_with_ownership_pin(
         &self,
@@ -1321,6 +1322,7 @@ impl<'a> Workspace<'a> {
         date: Date,
         inventory: &[u8],
         mut binding: Option<&mut ReviewId>,
+        checks: Option<&mut ScheduleChecks>,
     ) -> Result<Option<Grants>, &'static str> {
         let Some(source) = &p.grants else {
             return Ok(None);
@@ -1334,9 +1336,12 @@ impl<'a> Workspace<'a> {
         };
         let inbox = p.grant_inbox.as_deref();
         let grants = source.read_export(Some(p.scope()), date, inbox, &mut dependency)?;
-        p.require_directory(&grants, inventory, |path, kind| {
+        let provider = p.require_directory(&grants, inventory, |path, kind| {
             dependency(path, Some(kind))
         })?;
+        if let Some(checks) = checks {
+            checks.observe_provider(date, provider)?;
+        }
         Ok(Some(match &p.access_checks {
             Some(path) => {
                 grants.with_access_checks(read_grant_file(path, inbox, date, dependency)?)?
@@ -1432,7 +1437,7 @@ impl<'a> Workspace<'a> {
                 .map(|_| ReviewId::new(p, as_of, terms.as_ref()))
                 .transpose()?;
             let grants = self
-                .grants(p, as_of, inventory, binding.as_mut())
+                .grants(p, as_of, inventory, binding.as_mut(), checks.as_deref_mut())
                 .map_err(at)?;
             for (addon, link) in &p.required_by {
                 let (dependent, _) = self
@@ -1443,7 +1448,8 @@ impl<'a> Workspace<'a> {
                 if let Some(id) = &mut binding {
                     let (stamp, bytes) = inventories[addon.as_str()];
                     if dependent.requires_directory_check() {
-                        self.grants(dependent, stamp, bytes, Some(id)).map_err(at)?;
+                        self.grants(dependent, stamp, bytes, Some(id), None)
+                            .map_err(at)?;
                     }
                     let settings = serde_json::to_vec(dependent)
                         .map_err(|_| "cannot encode linked settings")?;

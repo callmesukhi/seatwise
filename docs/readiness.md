@@ -44,6 +44,8 @@ Capture `app check --all --show-mapped-pin` on reviewed mapped assignments. Chan
 
 Capture `app check --all --show-ownership-pin` on the same assignments with bound grants. Change just the grant ID for a protected assignment. Ordinary ownership and the mapped pin should still pass, but `--expect-ownership-pin SHA256` must block both the check and scheduled job. Verify the original ownership pin works after restoring the grant and refreshing the export dates.
 
+With a required Entra group report, replace the same assignment ID in both Graph views without changing the group. With a required Okta report, change just the priority or a synchronized app user's status. Confirm `mapped_reconciled` stays true but the ownership pin blocks reporting. Restore the reviewed values, roll the evidence forward by one day and reverse record order. The original pin should pass.
+
 Try [follow-ups](applications.md#investigate-manual-reviews) on a mixed portfolio. Check the positions against each original CSV, including a reordered signal and a missing column. Confirm no email or individual activity date appears, totals are unchanged, and `review --from` rejects the file.
 
 For [external decisions](applications.md#record-external-review-decisions), leave one profile pending, decline another and accept one proposal. Check that the invoice retains all three profiles and the manual bundle contains only the accepted item. Try changing a declined user's inventory and omitting a pending row. Both must block the whole exchange. Match references to actual review records outside Seatwise. A successful preview is not proof of approval.

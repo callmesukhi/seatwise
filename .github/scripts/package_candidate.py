@@ -368,6 +368,35 @@ def check_provider_comparison(directory, run, key, reference, field, replacement
     candidate.unlink()
 
 
+def check_provider_schedule(directory, run, guide):
+    today = datetime.now(timezone.utc).date().isoformat()
+    guide = guide.replace("2026-12-20", today)
+    write_direct_example(directory, guide, "Entra app roles", "art", "art-roles.csv", "art-graph.json")
+    groups = write_group_example(directory, guide, "Entra", "art", "art-roles.csv")
+    require_directory_evidence(directory, run, "art", groups.name, "group_check")
+    write_direct_example(directory, guide, "Okta app users", "desk", "desk-grants.csv", "desk-users.json")
+    users = directory / "desk-users.json"
+    require_directory_evidence(directory, run, "desk", users.name)
+    check = ("app", "check", "--all", "--json")
+    pins = json.loads(run(*check, "--show-ownership-pin", "--show-settings-pin"))
+    guard = ("--expect-ownership-pin", pins["ownership_pin"], "--expect-settings-pin", pins["settings_pin"])
+    audit = ("audit", "--all", "--scheduled", *guard, "--export", "provider-schedule.json")
+    for path, old, new in ((groups, b"link-A", b"link-C"), (users, b"PROVISIONED", b"ACTIVE")):
+        original = path.read_bytes()
+        path.write_bytes(original.replace(old, new))
+        changed = json.loads(run(*check, *guard, expected=3))
+        if (changed["blocked_at"] != "grant_continuity" or not changed["mapped_reconciled"]
+                or changed["ownership_pin"] is not None or changed["settings_pin"] is not None
+                or run(*audit, expected=1) or (directory / "provider-schedule.json").exists()):
+            raise SystemExit("Changed provider bindings must stop the schedule without a replacement pin or report")
+        path.write_bytes(original)
+    run(*audit, expected=3 if pins["scheduled_attention"] else 0)
+    if not (directory / "provider-schedule.json").is_file():
+        raise SystemExit("Restoring provider evidence must allow the guarded schedule")
+    (directory / "seatwise.d/art.toml").unlink()
+    (directory / "seatwise.d/desk.toml").unlink()
+
+
 def check_entra_groups(directory, run, guide):
     write_direct_example(directory, guide, "Entra app roles", "art", "art-roles.csv", "art-graph.json")
     report = write_group_example(directory, guide, "Entra", "art", "art-roles.csv")
@@ -3289,6 +3318,7 @@ def smoke_test(directory, binary, version):
     if "@" in output or "@" in saved or "recommendations" in report:
         raise SystemExit("Individual results in sample summary")
     (directory / "seatwise.d").mkdir()
+    check_provider_schedule(directory, run, (directory / "docs/applications.md").read_text(encoding="utf-8"))
     check_connector(directory, run)
     inbox = directory / "check-inbox"
     inbox.mkdir()

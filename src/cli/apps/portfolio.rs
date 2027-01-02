@@ -474,7 +474,7 @@ pub(super) struct Snapshot {
 #[derive(Default)]
 pub(super) struct Coverage {
     agreements: Option<super::Agreements>,
-    checks: ScheduleChecks,
+    pub(super) checks: ScheduleChecks,
     pub(super) grants: super::grants::Exports,
     pub(super) subscriptions: agreement::SubscriptionIndex,
     snapshots: BTreeMap<String, Snapshot>,
@@ -702,7 +702,7 @@ pub(super) fn check_directory(profile: &Profile) -> Result<()> {
     let grants = exports
         .read(profile, input.as_of, None)?
         .ok_or("missing grant evidence")?;
-    exports.require_directory(profile, &grants, &input.bytes, None)
+    exports.require_directory(profile, &grants, &input.bytes)
 }
 
 pub(super) fn ownership_all(
