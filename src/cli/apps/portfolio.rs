@@ -790,7 +790,7 @@ fn collect(
     inventory: &Inventory,
     display: Option<(&mut Terminal<'_>, Show)>,
     level: ReportDetails,
-) -> Result<Entry> {
+) -> Result<(Entry, String)> {
     let as_of = inventory.as_of;
     let bytes = inventory.bytes.as_slice();
     if p.config.is_some() {
@@ -798,7 +798,7 @@ fn collect(
         if let Some((ui, show)) = display {
             review::details(ui, &audit.report.records, show, false, None)?;
         }
-        return audit.entry(p, level);
+        return Ok((audit.entry(p, level)?, audit.review_id));
     }
     coverage.check(key, p, p.account.as_deref(), as_of, bytes)?;
     let evaluation = evaluate_bytes(p, bytes, as_of, coverage)?;
@@ -816,14 +816,15 @@ fn collect(
         super::display_rows(ui, &evaluation.rows, show)?;
     }
     let summary = summarize(p, as_of, &evaluation)?;
-    Ok(Entry {
+    let entry = Entry {
         version: 1,
         notice_deadline: notice_deadline(p, &summary)?,
         summary,
         detail_level: level,
-        review_id: level.selectable().then_some(evaluation.id),
+        review_id: level.selectable().then(|| evaluation.id.clone()),
         records: audit_records(&evaluation.rows, level),
-    })
+    };
+    Ok((entry, evaluation.id))
 }
 
 fn consolidate<'a>(summaries: impl Iterator<Item = &'a Summary> + Clone) -> Result<(u8, Totals)> {
@@ -905,7 +906,7 @@ fn collect_portfolio(
         });
         let inventory =
             Inventory::read(p, date, window).map_err(|(_, e)| format!("profile {key}: {e}"))?;
-        let entry = collect(
+        let (entry, _) = collect(
             (key, p),
             &mut coverage,
             &inventory,

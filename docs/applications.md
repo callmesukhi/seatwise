@@ -27,7 +27,7 @@ These tasks use the same search but only list subscriptions with compatible sett
 | **12** Estimate peak overages | A standalone prepaid contract with `contract.true_up`. Set the terms in **10**, setting **6**. |
 | **13** Prepare evidence or **31** Compare connector outputs | A mapped profile. Use **2** for Figma People. The `:formats` and `:collector` shortcuts in **13** also work without profiles. |
 | **20** Compare ownership | Independent grants (**10**, setting **11**). Provider shortcuts then filter by directory, assignment type and required checks. Direct readers need a pinned direct map. |
-| **29** Deliver an inventory | A saved inventory inbox (**10**, setting **1**). Supply an actual export from today or yesterday UTC. Press Enter at confirmation to leave the inbox unchanged. |
+| **29** Check or deliver an inventory | A saved inventory inbox (**10**, setting **1**). Supply an actual export from today or yesterday UTC. Confirm the offline check, then press Enter at the preview to leave the inbox unchanged. |
 
 Search checks settings, not the evidence files or credentials. In **20** and **23**, `*` always means the **whole portfolio**, not the filtered results. An individual ownership check accepts a one-time inventory. For `*` in **20**, every profile with grants needs a saved inventory source; mapped profiles without grants are reported separately.
 
@@ -5089,10 +5089,20 @@ For example, register an existing Figma policy with an empty `incoming-design` f
 
 ```sh
 seatwise app add figma --name design --config seatwise.toml --inbox incoming-design
-seatwise app deliver design --csv complete.csv --as-of YYYY-MM-DD
+seatwise app deliver design --csv complete.csv --as-of YYYY-MM-DD --check-only --json
+```
+
+Review `audited` and `excluded` against your independently counted population. A truncated export can end on a complete row. `--check-only` applies the delivery checks, including the inbox, file date, quarantine, required evidence and known same-day edition overlaps. It doesn't stage a file, reserve the day, test write permissions or check the whole portfolio. Omit `--json` for a readable preview.
+
+Replace `SHA256` below with the `delivery_pin` from the reviewed `inventory_delivery_check` v1 result. Keep it privately and independently of the CSV. Unlike a file checksum, the pin binds the local profile key, UTC date, exact CSV bytes, selected profile's audit inputs and resolved inbox. Changes such as a different Figma policy or a new mapped roster with identical counts invalidate it. A pin isn't proof of origin, and isn't portable across installations. Other editions are checked again, not frozen by this pin.
+
+```sh
+seatwise app deliver design --csv complete.csv --as-of YYYY-MM-DD --expect-delivery-pin SHA256
 seatwise app check --all
 seatwise audit --all --scheduled --export reports/new.json
 ```
+
+Add `--check-only` to the pinned command to recheck without publishing. A mismatch exits 1 without printing a replacement pin or occupying the slot. Without either option, `app deliver` still validates and publishes in one step without comparing a previous preview. Guided delivery checks the pin automatically after you confirm publication.
 
 Use **29** at home for guided delivery. Supply the actual export day (today or yesterday UTC), not the download time. Finish writing the source **outside** the inbox. For Figma use the People CSV without quarantined records. For mapped apps, deliver the final roster with every mapped header, not a raw activity report. Leave unknown activity dates blank. Prepare [independent grant files for that day](#keep-assignments-by-inventory-date) and deliver linked add-ons before their bases.
 

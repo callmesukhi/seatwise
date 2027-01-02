@@ -5,8 +5,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use jiff::civil::Date;
+use sha2::{Digest, Sha256};
 
-use super::{Coverage, Inventory, Profile, ReportDetails, Result, Terminal, collect, profiles};
+use super::{
+    Coverage, Inventory, Profile, ReportDetails, Result, Summary, Terminal, collect, profiles,
+};
 use crate::cli::{
     activity::{latest_delivery, trusted_inbox},
     write_private_file_as,
@@ -20,7 +23,7 @@ pub(in crate::cli::apps) fn check_export(path: &Path) -> Result<()> {
     if !path
         .file_name()
         .and_then(|s| s.to_str())
-        .is_some_and(|name| name.starts_with("people-") && name.ends_with(".csv"))
+        .is_some_and(|name| !matches!(delivery_date(&name.to_ascii_lowercase()), Ok(None)))
     {
         return Ok(());
     }
@@ -66,11 +69,24 @@ pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, key: &str) -> Result<(
             "Deliver only an actual export from today or yesterday UTC."
         )?;
     };
-    if ui.confirm(
-        "Validate and copy the full private inventory for scheduled audits?",
+    if !ui.confirm(
+        "Check the inventory and inbox without writing a file?",
         false,
     )? {
-        deliver(ui, key, &csv, date)?;
+        return Ok(());
+    }
+    let pin = {
+        let checked = check_file(key, &csv, date)?;
+        checked.preview(ui, key, false)?;
+        checked.pin
+    };
+    if ui.confirm(
+        "Recheck and publish the full private inventory for scheduled audits?",
+        false,
+    )? {
+        deliver(ui, key, &csv, date, false, false, Some(&pin))?;
+    } else {
+        writeln!(ui.out, "Cancelled. No delivery made.")?;
     }
     Ok(())
 }
@@ -80,15 +96,36 @@ pub(in crate::cli::apps) fn deliver(
     key: &str,
     csv: &Path,
     as_of: Date,
+    check_only: bool,
+    json: bool,
+    expected: Option<&str>,
 ) -> Result<()> {
+    if json && !check_only {
+        return Err("--json requires --check-only".into());
+    }
+    if expected.is_some_and(|pin| !crate::valid_pin(pin)) {
+        return Err("expected a 64-character lowercase hexadecimal delivery pin".into());
+    }
+    let checked = check_file(key, csv, as_of)?;
+    if expected.is_some_and(|pin| pin != checked.pin) {
+        return Err(
+            "delivery pin mismatch; recheck the inventory, audit evidence and inbox".into(),
+        );
+    }
+    if check_only {
+        return checked.preview(ui, key, json);
+    }
+    writeln!(ui.out, "{}", checked.publish(key)?)?;
+    Ok(())
+}
+
+fn check_file(key: &str, csv: &Path, as_of: Date) -> Result<Checked> {
     if !csv.extension().is_some_and(|ext| ext == "csv") {
         return Err("supply a completed .csv inventory".into());
     }
-    let message = publish(key, as_of, &[csv], |_, _| {
+    check(key, as_of, &[csv], |_, _| {
         Ok(fs::read(csv).map_err(|_| "cannot read completed inventory")?)
-    })?;
-    writeln!(ui.out, "{message}")?;
-    Ok(())
+    })
 }
 
 pub(in crate::cli::apps) fn destination(
@@ -197,17 +234,32 @@ pub(in crate::cli::apps) fn publish(
     sources: &[&Path],
     prepare: impl FnOnce(&Profile, &Path) -> Result<Vec<u8>>,
 ) -> Result<String> {
+    check(key, as_of, sources, prepare)?.publish(key)
+}
+
+struct Checked {
+    inbox: PathBuf,
+    inventory: Inventory,
+    summary: Summary,
+    pin: String,
+}
+
+fn check(
+    key: &str,
+    as_of: Date,
+    sources: &[&Path],
+    prepare: impl FnOnce(&Profile, &Path) -> Result<Vec<u8>>,
+) -> Result<Checked> {
     let (profile, inbox, mut coverage) = destination(key, as_of, sources)?;
-    let filename = format!("people-{as_of}.csv");
     let inventory = Inventory {
-        path: inbox.join(&filename),
+        path: inbox.join(format!("people-{as_of}.csv")),
         as_of,
         bytes: prepare(&profile, &inbox)?,
     };
     if profile.policy.is_some() {
         profile.check_mapped_headers(&inventory.bytes)?;
     }
-    let entry = collect(
+    let (entry, review_id) = collect(
         (key, &profile),
         &mut coverage,
         &inventory,
@@ -228,27 +280,82 @@ pub(in crate::cli::apps) fn publish(
     if entry.summary.quarantined != 0 {
         return Err("resolve quarantined People records before delivery".into());
     }
+    // The review ID binds the evaluated inputs, not the resolved local inbox.
+    let mut digest = Sha256::new();
+    digest.update(b"seatwise-delivery-v1\0");
+    digest.update(key);
+    digest.update([0]);
+    digest.update(review_id);
+    digest.update(inbox.as_os_str().as_encoded_bytes());
+    Ok(Checked {
+        inbox,
+        inventory,
+        summary: entry.summary,
+        pin: crate::hex_digest(digest.finalize()),
+    })
+}
 
-    // Reserve one writer per inbox. Pickup ignores the staging name, and the
-    // hard link publishes exactly the checked bytes without replacing a file.
-    let stage = inbox.join(STAGE);
-    write_private_file_as(&stage, "delivery staging", STAGE, |mut file| {
-        file.write_all(&inventory.bytes)?;
-        file.sync_all()?;
-        drop(file);
-        let now = today();
-        if !fresh_export(as_of, now) {
-            return Err("export expired during delivery".into());
+impl Checked {
+    fn preview(&self, ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
+        let s = &self.summary;
+        if json {
+            let report = serde_json::json!({
+                "kind": "inventory_delivery_check", "version": 1, "profile": key,
+                "as_of": s.as_of, "audited": s.audited, "excluded": s.excluded,
+                "changes": s.changes, "reviews": s.reviews, "keeps": s.keeps,
+                "activity_gaps": s.activity_gaps, "delivery_pin": self.pin,
+            });
+            writeln!(ui.out, "{report}")?;
+        } else {
+            writeln!(
+                ui.out,
+                "Delivery check for {key} | {} UTC | {} audited, {} excluded | {}",
+                s.as_of,
+                s.audited,
+                s.excluded,
+                super::super::decision_counts(s.changes, s.reviews, s.keeps)
+            )?;
+            if s.activity_gaps {
+                writeln!(ui.out, "Incomplete activity coverage.")?;
+            }
+            writeln!(
+                ui.out,
+                "Delivery pin: {}\nNo delivery made. Verify the full roster independently.",
+                self.pin
+            )?;
         }
-        check_latest(&inbox, as_of, now)?;
-        fs::hard_link(&stage, inbox.join(&filename))
-            .map_err(|e| format!("cannot publish delivery without overwriting: {e}"))?;
         Ok(())
-    })?;
-    fs::remove_file(stage)
-        .map_err(|e| format!("delivered, but cannot remove staging file: {e}"))?;
-    Ok(format!(
-        "Delivered {filename} for {key}: {} audited, {} excluded. Run `seatwise app check --all` before scheduling. No licenses changed.",
-        entry.summary.audited, entry.summary.excluded
-    ))
+    }
+
+    fn publish(self, key: &str) -> Result<String> {
+        let Self {
+            inbox,
+            inventory,
+            summary,
+            ..
+        } = self;
+        let as_of = inventory.as_of;
+        // Reserve one writer per inbox. Pickup ignores the staging name, and the
+        // hard link publishes exactly the checked bytes without replacing a file.
+        let stage = inbox.join(STAGE);
+        write_private_file_as(&stage, "delivery staging", STAGE, |mut file| {
+            file.write_all(&inventory.bytes)?;
+            file.sync_all()?;
+            drop(file);
+            let now = today();
+            if !fresh_export(as_of, now) {
+                return Err("export expired during delivery".into());
+            }
+            check_latest(&inbox, as_of, now)?;
+            fs::hard_link(&stage, &inventory.path)
+                .map_err(|e| format!("cannot publish delivery without overwriting: {e}"))?;
+            Ok(())
+        })?;
+        fs::remove_file(stage)
+            .map_err(|e| format!("delivered, but cannot remove staging file: {e}"))?;
+        Ok(format!(
+            "Delivered people-{as_of}.csv for {key}: {} audited, {} excluded. Run `seatwise app check --all` before scheduling. No licenses changed.",
+            summary.audited, summary.excluded
+        ))
+    }
 }

@@ -34,6 +34,8 @@ For [Microsoft 365 E3/E5 activity](applications.md#join-microsoft-365-service-ac
 
 Try [inventory delivery](applications.md#deliver-an-inventory) with an incorrect account, a missing activity column and a second delivery for the same day. None should replace an earlier export. Check both the source and delivered file for appropriate access restrictions.
 
+Run `app deliver --check-only --json` with a complete inventory. Confirm the totals independently and verify no file appeared. Change one identity without changing counts, then try the original `--expect-delivery-pin`. Expect refusal without a replacement pin. In **29**, decline publication and then try changing the CSV after preview. Neither attempt should occupy the day. Restore the inputs and verify a successful pinned delivery byte for byte.
+
 Set up two editions on one Google Workspace customer or Microsoft 365 tenant. Confirm **13** offers portfolio destinations only for native evidence. Move a user between editions on different UTC days, then repeat an ID or email across editions on the same day. Only the overlap should block delivery. Correct the rejected file and run `app check --all` after both inboxes advance.
 
 Run [the scheduled input check](applications.md#check-all-scheduled-audit-inputs) before writing a report. Leave one inbox empty and one saved inventory stale. Check that both are identified and no paths or assignments appear. Restore current evidence and compare `scheduled_attention` with `audit --all --scheduled --export NEW.json`. A finding should not block a ready audit.

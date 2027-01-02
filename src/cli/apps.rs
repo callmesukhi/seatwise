@@ -196,6 +196,15 @@ pub enum AppCommand {
         /// Actual UTC inventory date (today or yesterday). Never overwrites a delivery.
         #[arg(long, value_parser = parse_date)]
         as_of: Date,
+        /// Check the complete delivery and show a pin without writing or reserving a file.
+        #[arg(long)]
+        check_only: bool,
+        /// Print the aggregate delivery check as JSON. Requires --check-only.
+        #[arg(long, requires = "check_only")]
+        json: bool,
+        /// Require the reviewed CSV, audit inputs and local destination to match.
+        #[arg(long, value_name = "SHA256")]
+        expect_delivery_pin: Option<String>,
     },
     /// Inspect external activity CSV formats without opening a workspace.
     CollectorFormats {
@@ -2720,11 +2729,22 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             profile,
             csv,
             as_of,
+            check_only,
+            json,
+            expect_delivery_pin,
         }) => {
             if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
                 return Err("delivery uses the profile's own configuration".into());
             }
-            portfolio::delivery::deliver(ui, profile, csv, *as_of)
+            portfolio::delivery::deliver(
+                ui,
+                profile,
+                csv,
+                *as_of,
+                *check_only,
+                *json,
+                expect_delivery_pin.as_deref(),
+            )
         }
         Some(AppCommand::CollectorFormats { json }) => discovery::collector_formats(ui, *json),
         Some(AppCommand::GrantFormats {

@@ -6799,8 +6799,22 @@ fn workspace_portfolios_recheck_both_editions_before_reporting_or_reviewing() {
         field.replace("field@", "OFFICE@"),
     ] {
         fs::write(file("field.csv"), invalid).unwrap();
+        let preview = run(&[
+            "app",
+            "deliver",
+            "field",
+            "--csv",
+            "field.csv",
+            "--as-of",
+            &day.to_string(),
+            "--check-only",
+            "--json",
+        ]);
+        assert_eq!(preview.status.code(), Some(1));
+        assert!(preview.stdout.is_empty());
         let blocked = deliver();
         assert_eq!(blocked.status.code(), Some(1));
+        assert_eq!(preview.stderr, blocked.stderr);
         let error = text(&blocked.stderr);
         assert!(
             error.contains("native format") && !error.contains('@') && !error.contains("C123"),
@@ -20457,6 +20471,117 @@ fn inbox_delivery_checks_complete_mapped_inputs_and_never_replaces_an_export() {
 }
 
 #[test]
+fn inbox_delivery_preview_pins_the_checked_csv_policy_date_and_local_inbox() {
+    use serde_json::{Value, json};
+
+    let dir = Workspace::new("delivery-preview");
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let today = day.to_string();
+    let yesterday = day.yesterday().unwrap().to_string();
+    let incoming = dir.0.join("private-inbox");
+    let other = dir.0.join("alternate");
+    fs::create_dir(&incoming).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    let profile = dir.0.join("seatwise.d/team.toml");
+    let settings = "version=1\napplication='custom'\nworkspace='team'\n\
+        inbox='private-inbox'\n[policy]\ndays=90\ncoverage_days=120\nlicenses.pro.inactive='review'";
+    fs::write(&profile, settings).unwrap();
+    let file = dir.0.join("roster.csv");
+    let csv = "email,license,assigned_on,protected,last_active\n\
+        lee@example.com,pro,2020-01-01,false,2021-01-01\n";
+    fs::write(&file, csv).unwrap();
+    let deliver = |date: &str, extra: &[&str]| {
+        let mut args = vec![
+            "app",
+            "deliver",
+            "team",
+            "--csv",
+            "roster.csv",
+            "--as-of",
+            date,
+        ];
+        args.extend_from_slice(extra);
+        let result = run_in(&dir.0, &args);
+        for stream in [&result.stdout, &result.stderr] {
+            let message = text(stream);
+            assert!(
+                !message.contains('@')
+                    && !message.contains("private-inbox")
+                    && !message.contains("2021-01-01")
+            );
+        }
+        result
+    };
+    assert_eq!(deliver(&today, &["--json"]).status.code(), Some(2));
+    let preview = || deliver(&today, &["--check-only", "--json"]);
+    let result = preview();
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let parsed: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let pin = parsed["delivery_pin"].as_str().unwrap();
+    assert_eq!(pin.len(), 64);
+    assert_eq!(
+        parsed,
+        json!({
+            "kind": "inventory_delivery_check", "version": 1, "profile": "team",
+            "as_of": today, "audited": 1, "excluded": 0, "changes": 0,
+            "reviews": 1, "keeps": 0, "activity_gaps": false, "delivery_pin": pin,
+        })
+    );
+    let publish = |stamp: &str| deliver(stamp, &["--expect-delivery-pin", pin]);
+    let reject = |stamp: &str| {
+        let blocked = publish(stamp);
+        assert_eq!(blocked.status.code(), Some(1));
+        assert!(
+            blocked.stdout.is_empty() && text(&blocked.stderr).contains("delivery pin mismatch")
+        );
+    };
+    reject(&yesterday);
+    fs::write(&file, csv.replace("lee@", "another@")).unwrap();
+    reject(&today);
+    let stale = deliver(
+        &today,
+        &["--check-only", "--json", "--expect-delivery-pin", pin],
+    );
+    assert!(!stale.status.success() && stale.stdout.is_empty());
+    fs::write(&file, csv.replace('\n', "\r\n")).unwrap();
+    reject(&today);
+    fs::write(&file, csv).unwrap();
+    for changed in [
+        settings.replace("90", "91"),
+        settings.replace("private-inbox", "alternate"),
+    ] {
+        fs::write(&profile, changed).unwrap();
+        reject(&today);
+    }
+    fs::write(&profile, settings).unwrap();
+    let verified = deliver(
+        &today,
+        &["--check-only", "--json", "--expect-delivery-pin", pin],
+    );
+    assert!(verified.status.success());
+    assert_eq!(result.stdout, verified.stdout);
+    assert!(
+        !deliver(&today, &["--expect-delivery-pin", ""])
+            .status
+            .success()
+    );
+    for inbox in [&incoming, &other] {
+        assert_eq!(fs::read_dir(inbox).unwrap().count(), 0);
+    }
+    assert!(publish(&today).status.success());
+    assert_eq!(
+        fs::read_to_string(incoming.join(format!("people-{today}.csv"))).unwrap(),
+        csv
+    );
+    let duplicate = preview();
+    assert_eq!(duplicate.status.code(), Some(1));
+    assert!(duplicate.stdout.is_empty() && text(&duplicate.stderr).contains("same day"));
+}
+
+#[test]
 fn inbox_delivery_preserves_the_previous_figma_inventory_on_a_rejected_refresh() {
     let dir = report_workspace("deliver-figma");
     let inbox = dir.0.join("incoming");
@@ -20485,10 +20610,50 @@ fn inbox_delivery_preserves_the_previous_figma_inventory_on_a_rejected_refresh()
             .success()
     );
     assert!(deliver(prior).status.success());
+    let check = || {
+        run_in(
+            &dir.0,
+            &[
+                "app",
+                "deliver",
+                "figma",
+                "--csv",
+                "people.csv",
+                "--as-of",
+                &today.to_string(),
+                "--check-only",
+                "--json",
+            ],
+        )
+    };
+    let preview = check();
+    assert!(preview.status.success() && !text(&preview.stdout).contains('@'));
+    let json: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    let pin = json["delivery_pin"].as_str().unwrap();
+    let config = dir.0.join("seatwise.toml");
+    fs::write(&config, format!("{PREPAID}\n# changed\n")).unwrap();
+    let changed = run_in(
+        &dir.0,
+        &[
+            "app",
+            "deliver",
+            "figma",
+            "--csv",
+            "people.csv",
+            "--as-of",
+            &today.to_string(),
+            "--expect-delivery-pin",
+            pin,
+        ],
+    );
+    assert!(changed.stdout.is_empty() && text(&changed.stderr).contains("delivery pin mismatch"));
+    fs::write(&config, PREPAID).unwrap();
     let file = dir.0.join("people.csv");
     let data = fs::read_to_string(&file).unwrap();
     fs::write(&file, data.replace("casey@example.com", "bad-email")).unwrap();
     let refused = deliver(today);
+    let blocked = check();
+    assert!(blocked.stdout.is_empty() && blocked.stderr == refused.stderr);
     assert_eq!(refused.status.code(), Some(1));
     assert!(text(&refused.stderr).contains("quarantined"));
     assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);

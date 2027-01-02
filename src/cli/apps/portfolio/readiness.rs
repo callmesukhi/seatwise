@@ -90,7 +90,7 @@ pub(in crate::cli::apps) fn check_all(
             checks.insert(key, Status::InputOnly);
             continue;
         }
-        let Ok(entry) = collect(
+        let Ok((entry, _)) = collect(
             (&key, &profile),
             &mut coverage,
             &inventory,

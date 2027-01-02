@@ -3463,7 +3463,17 @@ def smoke_test(directory, binary, version):
     day = datetime.now(timezone.utc).date()
     stamp = str(day)
     delivery = inbox / f"people-{stamp}.csv"
-    delivered = run("app", "deliver", "trial", "--csv", sample[0], "--as-of", stamp)
+    publish = ("app", "deliver", "trial", "--csv", sample[0], "--as-of", stamp)
+    preview = json.loads(run(*publish, "--check-only", "--json"))
+    if (preview.get("kind") != "inventory_delivery_check" or preview.get("version") != 1
+            or preview.get("audited") != 12 or preview.get("as_of") != stamp
+            or not re.fullmatch("[a-f0-9]{64}", preview["delivery_pin"])
+            or "@" in str(preview) or inbox.name in str(preview) or any(inbox.iterdir())):
+        raise SystemExit("Unexpected delivery preview, identifying output or early publication")
+    run(*publish, "--expect-delivery-pin", "0" * 64, expected=1)
+    if any(inbox.iterdir()):
+        raise SystemExit("A delivery pin mismatch occupied the daily slot")
+    delivered = run(*publish, "--expect-delivery-pin", preview["delivery_pin"])
     if (delivery.read_bytes() != (directory / sample[0]).read_bytes()
             or "@" in delivered or inbox.name in delivered):
         raise SystemExit("Unexpected delivered inventory or disclosure")

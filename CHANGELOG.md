@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Preview an inventory delivery](docs/applications.md#deliver-an-inventory) with **29** or `app deliver --check-only [--json]`. Confirm the totals before publishing. Guided delivery and `--expect-delivery-pin` recheck the reviewed inventory, audit inputs and destination.
 - Roster, template, import and activity reader exports no longer occupy `people-*.csv` names in a saved inventory inbox. Use explicit delivery for scheduled pickup.
 - [Inbox delivery](docs/applications.md#deliver-an-inventory) now requires native inventory evidence when Google Workspace or Microsoft 365 editions share an account. Delivery and first-inventory setup check for overlapping users across same-day editions. A rejected CSV leaves the day available for a corrected delivery. Task **13** shows which sources can supply the portfolio. Incompatible Google reads stop before opening credentials.
 - Correct source choices, dates and paths in [guided connector comparisons](docs/applications.md#compare-connector-outputs) without dropping a required reference pin. Historical reader exports stay offline.
