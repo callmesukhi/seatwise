@@ -32,6 +32,8 @@ The extracted CLI generates header-only assignment rosters for mapped, external 
 
 The [saved reader comparison](applications.md#compare-saved-reader-output) must match identical exports, detect one changed date on a newly protected Miro assignment and reject the same roster edit in both files. The [native report cross-check](applications.md#compare-a-vendor-report-with-a-saved-reader) must accept reordered reader rows and detect one missing date for Outreach, Slack Enterprise+, Google Workspace and GitHub Copilot. Expect aggregate JSON only, without credentials.
 
+The [guarded Outreach preflight](applications.md#require-a-report-during-collection) must check counted pages offline and refuse missing or insufficient coverage without a token or live request.
+
 The scheduled audit rehearsal must reject yesterday's Figma file when today is required, then accept today's Figma delivery alongside a mapped subscription requiring yesterday. Check the actual dates in the saved summary.
 
 Compare `app collector-formats --json` with both workshop CSV headers and the private specification version. The workshop collector must request eight ordinary and four premium dates. Its completed response contains eleven dates and one unknown. Neither check should identify users or the account.

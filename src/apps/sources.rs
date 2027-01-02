@@ -139,7 +139,7 @@ pub struct Source<'a> {
 }
 
 impl Source<'_> {
-    /// Native reference for a saved reader comparison, given one profile's
+    /// Native reference for a saved comparison or guarded fetch, given one profile's
     /// complete sources. Use this source's roster for both collections.
     pub fn reader_reference(sources: &[Self]) -> Option<&Self> {
         let reader = sources.iter().find(|s| s.kind == SourceKind::Api)?;

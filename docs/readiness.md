@@ -22,6 +22,8 @@ For [saved reader comparisons](applications.md#compare-saved-reader-output), use
 
 For [native report comparisons](applications.md#compare-a-vendor-report-with-a-saved-reader), start with the native roster. Check a changed protected Slack owner date and an Outreach UTC date that crosses midnight. Reject incomplete pages, unknown Copilot cancellation status and supplemental Workspace events instead of silently ignoring them. Two blank observations are still insufficient evidence.
 
+With [a required report](applications.md#require-a-report-during-collection), try an incorrect Copilot login before connecting. Then use intercepted responses with a reassigned login, missing cancellation status or a missing Workspace user whose original login was blank. Change only the report's whitespace during a matching read. None should produce totals, a file or a delivery. Restore the inputs and compare a successful delivery with the original report offline.
+
 For [Microsoft 365 E3/E5 activity](applications.md#join-microsoft-365-service-activity), compare the two CSVs against one verified license snapshot. Reordering should match. A changed protected user's date should count once when the service date is blank in the roster, but a contradiction with a known roster date should stop the comparison.
 
 Try [inventory delivery](applications.md#deliver-an-inventory) with an incorrect account, a missing activity column and a second delivery for the same day. None should replace an earlier export. Check both the source and delivered file for appropriate access restrictions.

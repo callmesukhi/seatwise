@@ -3,14 +3,16 @@ use std::io::Write;
 use std::path::Path;
 
 use jiff::civil::Date;
+use sha2::{Digest, Sha256};
 
 use super::{
     Policy, Profile, Result, Terminal, check_collection_profile, parse_date, portfolio::delivery,
     write_private_file,
 };
 use crate::apps::usage::Adapter;
-use crate::apps::{EvidenceDate, SourceKind};
+use crate::apps::{EvidenceDate, Source, SourceKind};
 use crate::cli::credential::Credential;
+use crate::cli::managed::read_artifact;
 use crate::people::today;
 
 pub(super) enum Destination<'a> {
@@ -81,8 +83,9 @@ impl<'a> Reader<'a> {
         roster: &Path,
         as_of: Date,
         destination: Destination<'_>,
+        reference: Option<(&Path, u32)>,
     ) -> Result<()> {
-        self.fetch_with(ui, roster, as_of, destination, || {
+        self.fetch_with(ui, roster, as_of, destination, reference, || {
             Ok((crate::http::agent(), self.credential.read()?))
         })
     }
@@ -93,13 +96,18 @@ impl<'a> Reader<'a> {
         roster: &Path,
         as_of: Date,
         destination: Destination<'_>,
+        reference: Option<(&Path, u32)>,
         connect: impl FnOnce() -> Result<(ureq::Agent, zeroize::Zeroizing<String>)>,
     ) -> Result<()> {
         let adapter = self.adapter()?;
         check_date(&adapter, as_of)?;
+        let mut sources = vec![roster];
+        if let Some((path, _)) = reference {
+            sources.push(path);
+        }
         let inbox = match destination {
             Destination::Inbox => {
-                let (current, inbox) = delivery::destination(self.key, as_of, &[roster])?;
+                let (current, inbox) = delivery::destination(self.key, as_of, &sources)?;
                 check_collection_profile(Some(self.profile), &current)?;
                 Some(inbox)
             }
@@ -113,12 +121,26 @@ impl<'a> Reader<'a> {
         };
         let read_roster = || fs::read(roster).map_err(|_| "cannot read the trusted roster");
         let input = read_roster()?;
-        let prepared = adapter.prepare(&self.profile.workspace, self.policy, &input, as_of)?;
+        let mut prepared = adapter.prepare(&self.profile.workspace, self.policy, &input, as_of)?;
         prepared.require_columns(self.profile.ownership_columns())?;
+        let read_report = |path: &Path| read_artifact(path, "required native report", 64);
+        let checked = if let Some((path, days)) = reference {
+            let report = read_report(path)?;
+            prepared.require_report(self.profile, &report, days)?;
+            Some((path, Sha256::digest(&report)))
+        } else {
+            None
+        };
         if let Some(days) = adapter.event_period() {
             super::warn_event_limit(ui, days, self.policy.window_for(adapter.signal()))?;
         }
         if matches!(destination, Destination::Check) {
+            if checked.is_some() {
+                writeln!(
+                    ui.out,
+                    "Native report checked against the roster. Live activity not compared."
+                )?;
+            }
             writeln!(
                 ui.out,
                 "{} assignments checked locally. Missing or invalid independent activity on {}.\nNo credential read or vendor contacted. Permissions and roster completeness not verified.",
@@ -137,10 +159,17 @@ impl<'a> Reader<'a> {
             if read_roster()? != input {
                 return Err("roster changed during fetch; review the source again".into());
             }
+            if let Some((path, digest)) = checked {
+                if Sha256::digest(read_report(path)?) != digest {
+                    return Err(
+                        "native report changed during fetch; review the source again".into(),
+                    );
+                }
+            }
             check_date(&adapter, as_of)
         };
         if let Some(expected) = inbox {
-            let message = delivery::publish(self.key, as_of, &[roster], |current, inbox| {
+            let message = delivery::publish(self.key, as_of, &sources, |current, inbox| {
                 if expected != inbox {
                     return Err("inbox changed during fetch; review the source again".into());
                 }
@@ -194,8 +223,19 @@ impl<'a> Reader<'a> {
             Err(reason) => writeln!(ui.out, "Reader unavailable: {reason}")?,
         }
         writeln!(ui.out, "3  Forget the local token")?;
-        if adapter.is_ok() {
+        let sources = if adapter.is_ok() {
             writeln!(ui.out, "4  Check a roster offline without a token")?;
+            self.profile.sources()?
+        } else {
+            Vec::new()
+        };
+        let native = Source::reader_reference(&sources);
+        if let Some(source) = native {
+            writeln!(
+                ui.out,
+                "5  Check a roster and {} report offline\n6  Fetch from the vendor and require agreement with a report",
+                super::roster_key(source.kind)
+            )?;
         }
         match ui
             .prompt("Choose a reader operation (Enter to cancel):")?
@@ -203,14 +243,31 @@ impl<'a> Reader<'a> {
         {
             "" => Ok(()),
             "1" if adapter.is_ok() => self.login(ui),
-            choice @ ("2" | "4") if adapter.is_ok() => {
+            choice @ ("2" | "4" | "5" | "6") if adapter.is_ok() => {
                 let adapter = adapter?;
-                let sources = self.profile.sources()?;
                 let source = sources
                     .iter()
                     .find(|s| s.kind == SourceKind::Api)
                     .ok_or("reader not available for this profile")?;
-                super::show_source(ui, source)?;
+                let required = if matches!(choice, "5" | "6") {
+                    let native = native.ok_or("no comparable native report for this profile")?;
+                    super::discovery::show_reader_reference(ui, native)?;
+                    let path = ui.prompt("Native report path (Enter to cancel):")?;
+                    if path.is_empty() {
+                        return Ok(());
+                    }
+                    let days = ui.prompt("Actual report coverage in days (Enter to cancel):")?;
+                    if days.is_empty() {
+                        return Ok(());
+                    }
+                    Some((path, super::report_period(&days, native, false)?))
+                } else {
+                    super::show_source(ui, source)?;
+                    None
+                };
+                let reference = required
+                    .as_ref()
+                    .map(|(path, days)| (Path::new(path), *days));
                 let roster = ui.prompt("Trusted roster CSV (Enter to cancel):")?;
                 if roster.is_empty() {
                     return Ok(());
@@ -221,8 +278,14 @@ impl<'a> Reader<'a> {
                     EvidenceDate::Refresh => "UTC Graph refresh and inventory date (YYYY-MM-DD):",
                     _ => "Today's UTC inventory date (YYYY-MM-DD):",
                 })?)?;
-                if choice == "4" {
-                    return self.fetch(ui, Path::new(&roster), as_of, Destination::Check);
+                if matches!(choice, "4" | "5") {
+                    return self.fetch(
+                        ui,
+                        Path::new(&roster),
+                        as_of,
+                        Destination::Check,
+                        reference,
+                    );
                 }
                 check_date(&adapter, as_of)?;
                 let out = ui.prompt(if self.profile.inbox.is_some() {
@@ -265,7 +328,7 @@ impl<'a> Reader<'a> {
                     return Ok(());
                 }
                 check_collection_profile(Some(self.profile), &super::load(self.key)?)?;
-                self.fetch(ui, Path::new(&roster), as_of, destination)
+                self.fetch(ui, Path::new(&roster), as_of, destination, reference)
             }
             "3" => self.forget(ui),
             _ => Err("choose an available reader operation".into()),
@@ -321,6 +384,7 @@ mod tests {
         assert!(blocked.contains("Reader unavailable") && !blocked.contains("Fetch activity"));
         assert!(blocked.contains("Forget the local token"));
         let cancelled = guided("pro", &format!("2\nabsent.csv\n{}\nnew.csv\n\n", today()));
+        assert!(!cancelled.contains("require agreement"));
         assert!(cancelled.contains("admin user token") && cancelled.contains("Omit last_access"));
         assert!(cancelled.contains("Fetch from Slack for account T1 now? [y/N]"));
         assert!(cancelled.contains("Cancelled. No credential read or vendor contacted."));
@@ -337,6 +401,29 @@ mod tests {
          signals=['last_copilot_activity','last_active']\nlicenses.copilot.inactive='remove_addon'";
     const ROSTER: &str = "account,user_id,email,license,protected,assigned_on,last_active\n\
                           sample-org,42,kit@example.com,copilot,false,2025-01-01,2025-01-02\n";
+
+    #[test]
+    fn guided_report_check_requires_separate_consent_to_contact_the_vendor() {
+        let profile = super::super::parse_profile("dev", COPILOT).unwrap();
+        let reader = Reader::new("dev", &profile).unwrap();
+        let answers = format!("6\nactivity.csv\n90\nbilled.csv\n{}\n:audit\n\n", today());
+        for input in ["5\n\n", "6\nactivity.csv\n\n", &answers] {
+            let mut output = Vec::new();
+            reader
+                .guided(&mut Terminal {
+                    input: Some(&mut input.as_bytes()),
+                    out: &mut output,
+                    color: false,
+                })
+                .unwrap();
+            let screen = String::from_utf8(output).unwrap();
+            assert!(screen.contains("Every pending_cancellation must be false."));
+            assert_eq!(
+                screen.contains("Cancelled. No credential read"),
+                input == answers
+            );
+        }
+    }
 
     fn copilot_read(
         day: Date,
@@ -375,14 +462,14 @@ mod tests {
         };
         fs::write(&roster, ROSTER.replace("sample-org", "other-org")).unwrap();
         let err = reader
-            .fetch_with(&mut ui, &roster, day, Destination::Audit, || {
+            .fetch_with(&mut ui, &roster, day, Destination::Audit, None, || {
                 panic!("invalid roster opened credentials")
             })
             .unwrap_err();
         assert!(err.to_string().contains("account does not match"));
         fs::write(&roster, ROSTER).unwrap();
         reader
-            .fetch_with(&mut ui, &roster, day, Destination::Check, || {
+            .fetch_with(&mut ui, &roster, day, Destination::Check, None, || {
                 panic!("offline check opened credentials")
             })
             .unwrap();
@@ -396,37 +483,166 @@ mod tests {
         fs::remove_dir(dir).unwrap();
     }
 
-    #[test]
-    fn reader_outputs_recheck_inputs() {
+    fn reader_workspace(label: &str, run: fn()) {
         // Run the real workspace loader without changing the other tests' working directory.
         const CHILD: &str = "SEATWISE_TEST_READER_DELIVERY";
-        if std::env::var_os(CHILD).is_none() {
-            let dir =
-                std::env::temp_dir().join(format!("seatwise-delivery-{}", std::process::id()));
-            fs::create_dir(&dir).unwrap();
-            let result = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    std::thread::current().name().unwrap(),
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .current_dir(&dir)
-                .output()
-                .unwrap();
-            let delivered = dir
-                .join("incoming")
-                .read_dir()
-                .is_ok_and(|mut d| d.next().is_some());
-            fs::remove_dir_all(dir).unwrap();
-            assert!(
-                result.status.success() && delivered,
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-            return;
+        if std::env::var_os(CHILD).is_some() {
+            return run();
         }
+        let dir = std::env::temp_dir().join(format!("seatwise-{label}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let delivered = dir
+            .join("incoming")
+            .read_dir()
+            .is_ok_and(|mut d| d.next().is_some());
+        fs::remove_dir_all(dir).unwrap();
+        assert!(
+            result.status.success() && delivered,
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
 
+    #[test]
+    fn required_report_blocks_disagreement_before_any_reader_output() {
+        reader_workspace("reader-report", || {
+            use crate::figma::mock::{Requests, agent, response};
+            use serde_json::json;
+
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            fs::write(
+                "seatwise.d/dev.toml",
+                format!("inbox='incoming'\n{COPILOT}"),
+            )
+            .unwrap();
+            let day = today();
+            let profile = super::super::load("dev").unwrap();
+            let reader = Reader::new("dev", &profile).unwrap();
+            let roster = Path::new("billed.csv");
+            let path = Path::new("activity.csv");
+            let out = Path::new("checked.csv");
+            let input = ROSTER
+                .replace(
+                    "last_active\n",
+                    "last_active,github_login,pending_cancellation\n",
+                )
+                .replace("2025-01-02\n", "2025-01-02,sample-kit,false\n")
+                .replace("copilot,false", "copilot,true");
+            let report = format!(
+                "report_time,login,last_authenticated_at,last_activity_at,last_surface_used\n\
+                {day}T00:00:00Z,sample-kit,,{day}T00:00:00Z,IDE\n"
+            );
+            fs::write(roster, &input).unwrap();
+            fs::write(path, report.replace("sample-kit", "wrong")).unwrap();
+            let reference = Some((path, 90));
+            let mut screen = Vec::new();
+            let mut ui = Terminal {
+                input: None,
+                out: &mut screen,
+                color: false,
+            };
+            let err = reader
+                .fetch_with(&mut ui, roster, day, Destination::Inbox, reference, || {
+                    panic!("invalid report opened credentials")
+                })
+                .unwrap_err();
+            assert!(err.to_string().contains("GitHub login"), "{err}");
+            fs::write(path, &report).unwrap();
+            let requests = Requests::default();
+            let seat = json!({"assignee":{"id":42,"login":"SAMPLE-KIT"},
+                "last_activity_at":format!("{day}T00:00:00Z"),"pending_cancellation_date":null});
+            let read = |record| {
+                let reply = response(200, json!({"total_seats":1,"seats":[record]}));
+                Ok((
+                    agent("api.github.com", "Bearer sample", [reply], &requests),
+                    zeroize::Zeroizing::new("sample".into()),
+                ))
+            };
+            for destination in [
+                Destination::Audit,
+                Destination::File(out),
+                Destination::Inbox,
+            ] {
+                let mut changed = seat.clone();
+                changed["last_activity_at"] = json!(null);
+                let err = reader
+                    .fetch_with(&mut ui, roster, day, destination, reference, || {
+                        read(changed)
+                    })
+                    .unwrap_err();
+                assert!(err.to_string().contains("disagree"), "{err}");
+            }
+            for field in ["login", "pending", "unknown"] {
+                let mut changed = seat.clone();
+                match field {
+                    "login" => changed["assignee"]["login"] = json!("sample-other"),
+                    "pending" => changed["pending_cancellation_date"] = json!("2030-01-01"),
+                    _ => {
+                        changed
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("pending_cancellation_date");
+                    }
+                }
+                let err = reader
+                    .fetch_with(&mut ui, roster, day, Destination::Inbox, reference, || {
+                        read(changed)
+                    })
+                    .unwrap_err();
+                assert!(err.to_string().contains("Copilot logins"), "{err}");
+            }
+            for destination in [
+                Destination::Audit,
+                Destination::File(out),
+                Destination::Inbox,
+            ] {
+                let err = reader
+                    .fetch_with(&mut ui, roster, day, destination, reference, || {
+                        fs::write(path, format!("{report}\n"))?;
+                        read(seat.clone())
+                    })
+                    .unwrap_err();
+                assert!(err.to_string().contains("report changed"), "{err}");
+                fs::write(path, &report).unwrap();
+            }
+            assert!(!out.exists() && fs::read_dir("incoming").unwrap().next().is_none());
+            reader
+                .fetch_with(&mut ui, roster, day, Destination::Inbox, reference, || {
+                    read(seat)
+                })
+                .unwrap();
+            let saved = fs::read(format!("incoming/people-{day}.csv")).unwrap();
+            assert!(
+                profile
+                    .compare_reader(input.as_bytes(), report.as_bytes(), &saved, day, Some(90))
+                    .unwrap()
+                    .matches()
+            );
+            let text = String::from_utf8(screen).unwrap();
+            assert!(!text.contains("assignments:"));
+            assert!(
+                text.contains("1 audited") && !text.contains('@') && !text.contains("sample-kit")
+            );
+        });
+    }
+
+    #[test]
+    fn reader_outputs_recheck_inputs() {
+        reader_workspace("delivery", check_reader_outputs);
+    }
+
+    fn check_reader_outputs() {
         fs::create_dir("seatwise.d").unwrap();
         fs::create_dir("incoming").unwrap();
         let day = today();
@@ -447,7 +663,7 @@ mod tests {
         };
         fs::write(roster, ROSTER.replace(",42,", ",43,")).unwrap();
         let err = reader
-            .fetch_with(&mut ui, roster, day, Destination::Inbox, || {
+            .fetch_with(&mut ui, roster, day, Destination::Inbox, None, || {
                 copilot_read(day, &requests)
             })
             .unwrap_err();
@@ -472,7 +688,7 @@ mod tests {
                 Destination::Inbox,
             ] {
                 let err = reader
-                    .fetch_with(&mut ui, roster, day, destination, || {
+                    .fetch_with(&mut ui, roster, day, destination, None, || {
                         fs::write(source, &changed)?;
                         copilot_read(day, &requests)
                     })
@@ -491,14 +707,14 @@ mod tests {
         };
         for destination in [Destination::Audit, Destination::File(out)] {
             reader
-                .fetch_with(&mut ui, roster, day, destination, || {
+                .fetch_with(&mut ui, roster, day, destination, None, || {
                     copilot_read(day, &requests)
                 })
                 .unwrap();
         }
         let other = Path::new("seatwise.d/other.toml");
         let err = reader
-            .fetch_with(&mut ui, roster, day, Destination::Inbox, || {
+            .fetch_with(&mut ui, roster, day, Destination::Inbox, None, || {
                 fs::write(
                     other,
                     settings.replace("workspace='dev'", "workspace='other'"),
@@ -510,7 +726,7 @@ mod tests {
         fs::remove_file(other).unwrap();
         assert!(fs::read_dir("incoming").unwrap().next().is_none());
         let err = reader
-            .fetch_with(&mut ui, roster, day, Destination::Inbox, || {
+            .fetch_with(&mut ui, roster, day, Destination::Inbox, None, || {
                 fs::write(&file, "another delivery")?;
                 copilot_read(day, &requests)
             })
@@ -519,7 +735,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "another delivery");
         fs::remove_file(&file).unwrap();
         reader
-            .fetch_with(&mut ui, roster, day, Destination::Inbox, || {
+            .fetch_with(&mut ui, roster, day, Destination::Inbox, None, || {
                 copilot_read(day, &requests)
             })
             .unwrap();
@@ -545,7 +761,7 @@ mod tests {
             std::process::ExitCode::SUCCESS
         );
         let err = reader
-            .fetch_with(&mut ui, roster, day, Destination::Inbox, || {
+            .fetch_with(&mut ui, roster, day, Destination::Inbox, None, || {
                 panic!("duplicate delivery opened credentials")
             })
             .unwrap_err();

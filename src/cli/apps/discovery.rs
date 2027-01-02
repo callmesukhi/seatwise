@@ -322,24 +322,7 @@ fn comparison(
         None
     } else if let Some(source) = source {
         let prompt = if native_to_api {
-            writeln!(
-                ui.out,
-                "Use the same {} roster for both sources. Supply the original report, not a joined CSV.",
-                roster_key(source.kind)
-            )?;
-            super::show_source_fields(ui, source)?;
-            match source.kind {
-                SourceKind::Native(NativeReport::GithubCopilot) => {
-                    writeln!(ui.out, "Every pending_cancellation must be false.")?;
-                }
-                SourceKind::Native(NativeReport::GoogleWorkspace) => {
-                    writeln!(
-                        ui.out,
-                        "For this comparison omit service_events. The reader supplies only last_login."
-                    )?;
-                }
-                _ => {}
-            }
+            show_reader_reference(ui, source)?;
             "Continuous days covered by the native report (Enter to cancel):"
         } else {
             show_source(ui, source)?;
@@ -514,6 +497,28 @@ pub(super) fn application(ui: &mut Terminal<'_>) -> Result<Option<&'static Appli
             }
         }
     }
+}
+
+pub(super) fn show_reader_reference(ui: &mut Terminal<'_>, source: &Source<'_>) -> Result<()> {
+    writeln!(
+        ui.out,
+        "Use the same {} roster for both sources. Supply the original report, not a joined CSV.",
+        roster_key(source.kind)
+    )?;
+    super::show_source_fields(ui, source)?;
+    match source.kind {
+        SourceKind::Native(NativeReport::GithubCopilot) => {
+            writeln!(ui.out, "Every pending_cancellation must be false.")?;
+        }
+        SourceKind::Native(NativeReport::GoogleWorkspace) => {
+            writeln!(
+                ui.out,
+                "For this comparison omit service_events. The reader supplies only last_login."
+            )?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -197,6 +197,29 @@ mod tests {
             compare(&report, 90).unwrap().json()["changed_assignments"],
             1
         );
+        let mut guarded = adapter
+            .prepare("org-chat", &policy, ROSTER.as_bytes(), date)
+            .unwrap();
+        guarded
+            .require_report(&profile, report.to_string().as_bytes(), 90)
+            .unwrap();
+        let client = agent(
+            "slack.com",
+            "Bearer sample",
+            [
+                response(200, caller.clone()),
+                response(200, profiles.clone()),
+                response(200, first.clone()),
+                response(200, last.clone()),
+            ],
+            &Requests::default(),
+        );
+        assert!(
+            guarded
+                .enrich(&client, "sample")
+                .unwrap_err()
+                .contains("disagree")
+        );
         report["activity"][1]["cursor"] = json!("wrong");
         assert!(compare(&report, 90).is_err());
         assert!(

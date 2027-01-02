@@ -336,7 +336,13 @@ pub enum AppCommand {
         /// UTC inventory date (today, yesterday for Zoom or Slack Enterprise+, a completed day for Gong, or the Microsoft Copilot refresh date).
         #[arg(long,value_parser=parse_date)]
         as_of: Date,
-        /// Check the roster offline. No credential access, vendor request or output file.
+        /// Require the reader to agree with this original native report. See `app check PROFILE`.
+        #[arg(long, value_name = "FILE", requires = "period")]
+        require_report: Option<PathBuf>,
+        /// Actual coverage days of the required native report.
+        #[arg(long, value_name = "DAYS", requires = "require_report")]
+        period: Option<u32>,
+        /// Check the roster and any required report offline. No credential access, vendor request or output file.
         #[arg(long)]
         check_only: bool,
         /// Read the vendor API and audit the result in memory. Totals only, no file.
@@ -2199,7 +2205,7 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
             let format = roster_key(source.kind);
             writeln!(
                 ui.out,
-                "Compare the {format} report with a saved app fetch CSV offline: seatwise app compare-connector {key} --format native-to-api. Use the {format} starter roster for both and supply --period for the report."
+                "Compare the {format} report with a saved app fetch CSV offline: seatwise app compare-connector {key} --format native-to-api. Use the {format} starter roster for both and supply --period for the report.\nTo require agreement during app fetch, add --require-report FILE --period DAYS. Start with --check-only."
             )?;
         }
         if p.collector_spec_sha256.is_some() {
@@ -2608,11 +2614,18 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             profile,
             roster,
             as_of,
+            require_report,
+            period,
             check_only,
             audit,
             deliver,
             out,
         }) => {
+            let reference = match (require_report, period) {
+                (Some(path), Some(days)) => Some((path.as_path(), *days)),
+                (None, None) => None,
+                _ => return Err("supply --require-report and --period together".into()),
+            };
             let destination = match (*check_only, *audit, *deliver, out) {
                 (true, false, false, None) => reader::Destination::Check,
                 (false, true, false, None) => {
@@ -2635,6 +2648,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 roster,
                 *as_of,
                 destination,
+                reference,
             )
         }
         Some(AppCommand::Catalog { query, json, plan }) => catalog(

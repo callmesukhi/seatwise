@@ -1876,6 +1876,14 @@ def check_evidence(directory, binary, run):
     if "2 assignments checked locally" not in check or "@" in check or "team-1" in check:
         raise SystemExit("Unexpected Outreach offline check or identity disclosure")
     (directory / "users.json").write_text(example.split("```json\n", 1)[1].split("```", 1)[0], encoding="ascii")
+    guarded = ("app", "fetch", "outreach", "--roster", "outreach-seats.csv", "--check-only",
+               "--as-of", datetime.now(timezone.utc).date().isoformat(), "--require-report", "users.json")
+    check = run(*guarded, "--period", "120")
+    if ("Native report checked" not in check or "No credential read" not in check
+            or "@" in check or "team-1" in check or "user-a" in check):
+        raise SystemExit("Unexpected guarded reader preflight or identity disclosure")
+    run(*guarded, expected=2)
+    run(*guarded, "--period", "89", expected=1)
     run("app", "import", "outreach", "--format", "outreach", "--roster", "outreach-seats.csv",
         "--report", "users.json", "--as-of", "2026-12-20", "--period", "120", "--out", "outreach.csv")
     check_reader_reference("outreach", "outreach", "outreach-seats.csv", "users.json",

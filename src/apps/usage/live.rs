@@ -40,6 +40,7 @@ type Users = BTreeMap<String, Usage>;
 /// The exact roster checked offline, retained until the explicit read.
 pub(crate) struct Roster<'a> {
     adapter: &'a Adapter<'a>,
+    input: &'a [u8],
     as_of: Date,
     headers: csv::StringRecord,
     records: Vec<csv::StringRecord>,
@@ -48,6 +49,7 @@ pub(crate) struct Roster<'a> {
     protected: usize,
     license: usize,
     assigned: usize,
+    reference: Option<Vec<Option<Date>>>,
     pub(crate) missing_activity: usize,
 }
 
@@ -182,7 +184,7 @@ fn slack(agent: &Agent, auth: &HeaderValue, team: &str, today: Date) -> Result<U
     Ok(users)
 }
 
-fn copilot(agent: &Agent, auth: &HeaderValue, org: &str, today: Date) -> Result<Users> {
+fn copilot(agent: &Agent, auth: &HeaderValue, org: &str, roster: &Roster<'_>) -> Result<Users> {
     #[derive(Deserialize)]
     struct Page {
         total_seats: usize,
@@ -192,12 +194,27 @@ fn copilot(agent: &Agent, auth: &HeaderValue, org: &str, today: Date) -> Result<
     struct Seat {
         assignee: Assignee,
         last_activity_at: Option<String>,
-        pending_cancellation_date: Option<String>,
+        #[serde(default, deserialize_with = "http::present")]
+        pending_cancellation_date: Option<Option<String>>,
     }
     #[derive(Deserialize)]
     struct Assignee {
         id: u64,
+        login: Option<String>,
     }
+    let today = roster.as_of;
+    let logins = if roster.reference.is_some() {
+        let login = column(&roster.headers, "github_login")?;
+        Some(
+            roster
+                .records
+                .iter()
+                .map(|row| (&row[roster.id], &row[login]))
+                .collect::<BTreeMap<_, _>>(),
+        )
+    } else {
+        None
+    };
     let mut users = Users::new();
     let mut total = None;
     let url = format!("https://api.github.com/orgs/{org}/copilot/billing/seats");
@@ -222,17 +239,30 @@ fn copilot(agent: &Agent, auth: &HeaderValue, org: &str, today: Date) -> Result<
             return Err(INVALID);
         }
         for seat in page.seats {
+            let id = seat.assignee.id.to_string();
+            if let Some(logins) = &logins {
+                if !logins.get(id.as_str()).is_some_and(|login| {
+                    seat.assignee
+                        .login
+                        .as_deref()
+                        .is_some_and(|actual| actual.eq_ignore_ascii_case(login))
+                }) || seat.pending_cancellation_date != Some(None)
+                {
+                    return Err(
+                        "confirm Copilot logins and no pending cancellations on every API seat",
+                    );
+                }
+            }
             let usage = Usage {
                 last: match seat.last_activity_at {
                     Some(t) => utc(t.parse().map_err(|_| INVALID)?, today)?
                         .filter(|&day| crate::audit::recent(day, today, COPILOT_RETENTION)),
                     None => None,
                 },
-                protected: seat.pending_cancellation_date.is_some(),
+                protected: matches!(seat.pending_cancellation_date, Some(Some(_))),
                 email: None,
             };
-            if seat.assignee.id == 0 || users.insert(seat.assignee.id.to_string(), usage).is_some()
-            {
+            if seat.assignee.id == 0 || users.insert(id, usage).is_some() {
                 return Err(INVALID);
             }
         }
@@ -427,13 +457,13 @@ fn microsoft_copilot(
 }
 
 impl Adapter<'_> {
-    pub(crate) fn prepare(
-        &self,
+    pub(crate) fn prepare<'a>(
+        &'a self,
         workspace: &str,
         p: &Policy,
-        input: &[u8],
+        input: &'a [u8],
         as_of: Date,
-    ) -> Result<Roster<'_>> {
+    ) -> Result<Roster<'a>> {
         let (mut csv, original) = self.checked_roster(workspace, p, input, as_of)?;
         let headers = csv.headers().map_err(|_| "invalid roster")?.clone();
         let id = column(&headers, "user_id")?;
@@ -457,6 +487,7 @@ impl Adapter<'_> {
         }
         Ok(Roster {
             adapter: self,
+            input,
             as_of,
             headers,
             records,
@@ -465,6 +496,7 @@ impl Adapter<'_> {
             protected,
             license,
             assigned,
+            reference: None,
             missing_activity,
         })
     }
@@ -496,6 +528,23 @@ impl Roster<'_> {
         self.records.len()
     }
 
+    pub(crate) fn require_report(
+        &mut self,
+        profile: &crate::apps::Profile,
+        report: &[u8],
+        period: u32,
+    ) -> Result<()> {
+        self.reference = Some(profile.native_reader_observations(
+            self.input,
+            &self.headers,
+            &self.records,
+            report,
+            self.as_of,
+            period,
+        )?);
+        Ok(())
+    }
+
     pub(crate) fn enrich(self, agent: &Agent, token: &str) -> Result<Vec<u8>> {
         let Self {
             adapter,
@@ -511,7 +560,21 @@ impl Roster<'_> {
         } = self;
         let auth = http::authorization("Bearer", token).ok_or("invalid application credential")?;
         let users = match adapter {
-            Adapter::Google(a) => google(agent, &auth, a, as_of)?,
+            Adapter::Google(a) => {
+                let directory = google(agent, &auth, a, as_of)?;
+                if self.reference.is_some() {
+                    // Licensing identifies a seat by primary email. An extra Directory
+                    // ID claiming a licensed address is not an unrelated account.
+                    let licensed: BTreeSet<_> = ids.values().collect();
+                    if directory.iter().any(|(id, user)| {
+                        !ids.contains_key(id)
+                            && user.email.as_ref().is_some_and(|e| licensed.contains(e))
+                    }) {
+                        return Err("conflicting Directory IDs for a licensed primary email");
+                    }
+                }
+                directory
+            }
             Adapter::Slack(a) => slack(agent, &auth, a, as_of)?,
             Adapter::SlackEnterprise(a) => slack_enterprise::fetch(agent, &auth, a, &self)?,
             Adapter::Zoom(a) => zoom::fetch(agent, &auth, a, as_of, ids)?,
@@ -537,7 +600,7 @@ impl Roster<'_> {
             }
             Adapter::MicrosoftCopilot(a) => microsoft_copilot(agent, &auth, a, ids, as_of)?,
             Adapter::Copilot(a) => {
-                let seats = copilot(agent, &auth, a, as_of)?;
+                let seats = copilot(agent, &auth, a, &self)?;
                 if !ids.keys().eq(seats.keys()) {
                     return Err("Copilot assignments do not match the trusted roster");
                 }
@@ -550,7 +613,7 @@ impl Roster<'_> {
         output
             .write_record(headers.iter().chain(adapter.columns()))
             .map_err(|_| failed)?;
-        for row in records {
+        for (index, row) in records.iter().enumerate() {
             let usage = users.get(&row[id]);
             if usage
                 .and_then(|u| u.email.as_ref())
@@ -560,16 +623,24 @@ impl Roster<'_> {
             }
             let date = usage
                 .and_then(|u| u.last)
-                .filter(|&day| adapter.includes_activity(day, &row[assigned], as_of))
-                .map(|d| d.to_string())
-                .unwrap_or_default();
-            let fields = row.iter().enumerate().map(|(i, s)| {
-                if i == protected && usage.is_some_and(|u| u.protected) {
-                    "true"
-                } else {
-                    s
-                }
-            });
+                .filter(|&day| adapter.includes_activity(day, &row[assigned], as_of));
+            let protect = usage.is_some_and(|u| u.protected);
+            // A missing Directory user and a present user without a login both
+            // serialize to an empty date. Only the latter can match a report.
+            if self.reference.as_ref().is_some_and(|expected| {
+                usage.is_none()
+                    || expected.get(index) != Some(&date)
+                    || (protect && &row[protected] != "true")
+            }) {
+                return Err(
+                    "reader and native report disagree; check identity, activity and protection before fetching again",
+                );
+            }
+            let date = date.map(|d| d.to_string()).unwrap_or_default();
+            let fields = row
+                .iter()
+                .enumerate()
+                .map(|(i, s)| if i == protected && protect { "true" } else { s });
             output
                 .write_record(fields.chain([adapter.application(), stamp.as_str(), date.as_str()]))
                 .map_err(|_| failed)?;
@@ -833,6 +904,63 @@ mod tests {
         assert!(captured.iter().all(
             |r| r.method() == "GET" && r.uri().path() == "/orgs/example/copilot/billing/seats"
         ));
+    }
+
+    #[test]
+    fn workspace_report_checks_licensed_users_even_with_blank_logins() {
+        let profile = crate::apps::Profile::parse(
+            "office",
+            "version=1\napplication='google-workspace'\nworkspace='office'\naccount='C123'\n\
+             [policy]\nplan='business-standard'\ncoverage_days=120\nsignals=['last_login','last_active']\n\
+             licenses.business-standard.inactive='review'",
+        ).unwrap();
+        let policy = profile.policy.as_ref().unwrap();
+        let adapter = Adapter::for_policy("google-workspace", "C123", policy).unwrap();
+        let day = jiff::civil::date(2026, 12, 20);
+        let input =
+            b"account,user_id,email,license,protected,assigned_on,licenses_assigned,last_active\n\
+            C123,42,lee@example.com,business-standard,false,2025-01-01,1,2026-02-10\n";
+        let user = json!({"id":"42","primaryEmail":"lee@example.com","customerId":"C123","isAdmin":false,
+            "isDelegatedAdmin":false,"suspended":false,"archived":false,"lastLoginTime":null});
+        let report = serde_json::to_vec(&json!({
+            "customer_id":"C123","as_of":"2026-12-20","users":[user],
+            "pages":[{"items":[{"productId":"Google-Apps","skuId":"1010020028","userId":"LEE@example.com"}]}]
+        })).unwrap();
+        let mut admin = user.clone();
+        admin["isAdmin"] = json!(true);
+        let mut other = user.clone();
+        other["id"] = json!("43");
+        let duplicate = other.clone();
+        other["primaryEmail"] = json!("other@example.com");
+        let requests = Requests::default();
+        let client = agent(
+            "admin.googleapis.com",
+            "Bearer sample",
+            [
+                response(200, json!({"users":[other]})),
+                response(200, json!({"users":[admin]})),
+                response(200, json!({"users":[duplicate, user]})),
+                response(200, json!({"users":[other],"nextPageToken":"next"})),
+                response(200, json!({"users":[user]})),
+            ],
+            &requests,
+        );
+        let read = || {
+            let mut prepared = adapter.prepare("office", policy, input, day)?;
+            prepared.require_report(&profile, &report, 120)?;
+            prepared.enrich(&client, "sample")
+        };
+        assert!(read().unwrap_err().contains("disagree"));
+        assert!(read().unwrap_err().contains("disagree"));
+        assert!(read().unwrap_err().contains("conflicting Directory IDs"));
+        let saved = read().unwrap();
+        assert!(
+            profile
+                .compare_reader(input, &report, &saved, day, Some(120))
+                .unwrap()
+                .matches()
+        );
+        assert_eq!(requests.lock().unwrap().len(), 5);
     }
 
     #[test]

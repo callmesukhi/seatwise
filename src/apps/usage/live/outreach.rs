@@ -177,6 +177,23 @@ mod tests {
             )
         };
         assert!(compare(&report).unwrap().matches());
+        let mut guarded = adapter
+            .prepare("reps", &policy, ROSTER.as_bytes(), day)
+            .unwrap();
+        let utc = report.replace("2026-12-18T23:05:00-05:00", "2026-12-19T04:05:00Z");
+        guarded
+            .require_report(&profile, utc.as_bytes(), 120)
+            .unwrap();
+        let client = agent(
+            "api.outreach.io",
+            "Bearer sample",
+            [response(200, first.clone()), response(200, last)],
+            &Requests::default(),
+        );
+        assert_eq!(
+            guarded.enrich(&client, "sample").unwrap(),
+            output.as_bytes()
+        );
         assert!(compare(&first.to_string()).is_err());
         assert!(
             !compare(&report.replace("23:05:00", "18:05:00"))

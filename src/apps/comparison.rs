@@ -126,18 +126,29 @@ fn reader_date(value: &str, date: Date) -> Result<Option<Date>, &'static str> {
 }
 
 impl Profile {
-    fn native_reader_observations(
+    pub(super) fn native_reader_observations(
         &self,
         roster: &[u8],
+        headers: &csv::StringRecord,
+        rows: &[csv::StringRecord],
         report: &[u8],
         date: Date,
         period: u32,
-    ) -> Result<Vec<(Option<Date>, bool)>, &'static str> {
+    ) -> Result<Vec<Option<Date>>, &'static str> {
         let sources = self.sources()?;
         let source = Source::reader_reference(&sources)
             .ok_or("no comparable native report and reader for this profile")?;
+        if source.kind == SourceKind::Native(super::NativeReport::GithubCopilot) {
+            // Cancellation masks the activity CSV date, but not the seats API date.
+            let pending = column(headers, "pending_cancellation")?;
+            if rows.iter().any(|row| &row[pending] != "false") {
+                return Err("compare GitHub Copilot sources only with no pending cancellations");
+            }
+        }
         let joined = self.import_report(source.kind, roster, report, date, period)?;
-        self.check_import(&joined, date)?;
+        if self.check_import(&joined, date)? != rows.len() {
+            return Err("native report does not cover the reader roster");
+        }
         let mut csv = csv::Reader::from_reader(joined.as_slice());
         let invalid = "invalid normalized report for reader comparison";
         let headers = csv.headers().map_err(|_| invalid)?;
@@ -151,7 +162,7 @@ impl Profile {
         csv.records()
             .map(|row| {
                 let row = row.map_err(|_| invalid)?;
-                Ok((reader_date(&row[signal], date)?, false))
+                reader_date(&row[signal], date)
             })
             .collect()
     }
@@ -254,18 +265,12 @@ impl Profile {
                 .ok_or(invalid)
         };
         let (format, before) = if let Some(period) = native_period {
-            if matches!(adapter, Adapter::Copilot(_)) {
-                // Cancellation masks the activity CSV date, but not the seats API date.
-                let pending = column(&headers, "pending_cancellation")?;
-                if rows.iter().any(|row| &row[pending] != "false") {
-                    return Err(
-                        "compare GitHub Copilot sources only with no pending cancellations",
-                    );
-                }
-            }
             (
                 ConnectorComparison::NATIVE_TO_API,
-                self.native_reader_observations(roster, reference, date, period)?,
+                self.native_reader_observations(roster, &headers, &rows, reference, date, period)?
+                    .into_iter()
+                    .map(|day| (day, false))
+                    .collect(),
             )
         } else {
             ("api", read(reference)?)

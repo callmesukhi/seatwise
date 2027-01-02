@@ -1976,6 +1976,25 @@ Seatwise runs the native import in memory. The reference must be the **original 
 
 A match means the normalized observations and resulting protection agree, not that either source is complete. Two blanks still mean unknown. Confirm the tenant, workspace, identity mapping, coverage and assignment status independently. Directory login alone doesn't establish a paid SKU, and a locally protected row can't show whether the reader also applied protection.
 
+### Require a report during collection
+
+To stop a conflicting read **before** it reaches an audit, file or inbox, add `--require-report FILE --period DAYS` to `app fetch`. This applies to that invocation only. Use the [comparable reports and rosters above](#compare-a-vendor-report-with-a-saved-reader) and the [reader's UTC date](#explicit-read-only-activity-enrichment-experimental). Supply a separate original report of at most 64 MiB, not a joined inventory. For delivery, prepare both inputs outside the inbox.
+
+For example, with today's independently verified Outreach roster and counted pages covering 120 days:
+
+```sh
+seatwise app fetch outreach --roster seats.csv --as-of YYYY-MM-DD \
+  --require-report users.json --period 120 --check-only
+seatwise app fetch outreach --roster seats.csv --as-of YYYY-MM-DD \
+  --require-report users.json --period 120 --audit
+```
+
+In **13 > 4**, choose **5** to check both files offline. This validates the join, not the live data. Choose **6** for a separate, default-no live fetch. Only proceed with an authorized reader and saved credential. Replace `--audit` with `--out current.csv` or `--deliver` for private inventory output.
+
+Every guarded fetch checks the report locally before opening the credential store. It then compares the normalized UTC activity date and resulting protection for **every** assignment, including protected people. A missing Google Directory user cannot match a blank login. For [Copilot seats](https://docs.github.com/en/rest/copilot/copilot-user-management#list-all-copilot-seat-assignments-for-an-organization), each API login must also match the roster login for that numeric ID, ignoring case, and `pending_cancellation_date` must be explicitly null. An omitted field does not confirm cancellation status.
+
+Disagreement or a change to the report bytes during collection stops the command (exit 1). No audit totals or inventory are produced. Recheck the account, capture times, coverage and identity links before collecting again. Neither the report nor its digest is added to the output. A successful check does not authenticate either source or turn missing activity into evidence of inactivity.
+
 ### Check a collector upgrade
 
 Before [requiring a reviewed mapping](#require-a-reviewed-mapping), run the old and new collectors independently on the same frozen source. Review the [v2 specification](#bind-activity-to-the-tier-mapping) against the old collector's actual definitions. Matching dates cannot establish that a legacy collector understood a premium feature the same way.
@@ -4215,7 +4234,7 @@ For totals only, replace the `--out` fetch and subsequent audit with `seatwise a
 
 For a profile with a dedicated inbox, use [`--deliver` or `:deliver`](#deliver-an-inventory) instead to fetch and publish a fresh private inventory in one operation. Choose exactly one destination per fetch.
 
-After the vendor responds, Seatwise rechecks the profile settings, exact roster bytes and the reader's UTC date rule. If a check fails, it discards the result without printing audit totals, saving a CSV or publishing to the inbox. Review the inputs before fetching again.
+After the vendor responds, Seatwise rechecks the profile settings, exact roster bytes and the reader's UTC date rule. For compatible profiles, [require agreement with a separate report](#require-a-report-during-collection) to check that input too. If a check fails, it discards the result without printing audit totals, saving a CSV or publishing to the inbox. Review the inputs before fetching again.
 
 Use **Check a roster offline without a token** or `--check-only` instead of `--out` before login. This checks the inventory date, mapped headers, account and stable identity relationships. It reports the number of assignments missing independent activity, not names or dates. Missing activity values remain unknown. It neither opens the credential store nor writes a file. A live fetch repeats these checks before reading the token. Neither operation establishes that the roster is complete, grants are safe or the evidence covers the policy window.
 

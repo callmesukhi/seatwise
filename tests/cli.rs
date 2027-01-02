@@ -2254,6 +2254,22 @@ fn reader_preflight_checks_the_same_roster_before_credentials_and_only_prints_co
     );
     assert!(!summary.contains('@') && !summary.contains("987654321") && !summary.contains("2025"));
     assert!(valid.stderr.is_empty());
+    for unpaired in [&["--period", "90"], &["--require-report", "roster.csv"]] {
+        assert_eq!(
+            fetch(&["--check-only", unpaired[0], unpaired[1]])
+                .status
+                .code(),
+            Some(2)
+        );
+    }
+    let unsupported = fetch(&[
+        "--check-only",
+        "--require-report",
+        "roster.csv",
+        "--period",
+        "90",
+    ]);
+    assert!(text(&unsupported.stderr).contains("no comparable native report"));
     fs::write(&path, roster.replace("2025-02-01", "2024-12-31")).unwrap();
     let earlier = fetch(&["--check-only"]);
     assert!(earlier.status.success() && text(&earlier.stdout).contains("activity on 2."));
@@ -3824,6 +3840,32 @@ fn native_to_api_checks_outreach_pages_and_prints_only_aggregate_differences() {
     fs::write(dir.0.join("seats.csv"), format!("{fields}\n{row}\n")).unwrap();
     fs::write(dir.0.join("users.json"), report).unwrap();
     fs::write(dir.0.join("reader.csv"), &saved).unwrap();
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let preflight = |period: &str| {
+        run(&[
+            "app",
+            "fetch",
+            "outreach",
+            "--roster",
+            "seats.csv",
+            "--as-of",
+            &today,
+            "--require-report",
+            "users.json",
+            "--period",
+            period,
+            "--check-only",
+        ])
+    };
+    let checked = preflight("120");
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    let output = text(&checked.stdout);
+    assert!(output.contains("Native report checked") && output.contains("No credential read"));
+    assert!(!output.contains('@') && !output.contains("team-1"));
+    assert_eq!(preflight("89").status.code(), Some(1));
     let compare = |extra: &[&str]| {
         let mut args = vec![
             "app",
