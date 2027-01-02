@@ -1954,8 +1954,9 @@ mod tests {
     fn unlisted_editions_can_inspect_the_fallback_without_selecting_it() {
         let app = crate::apps::find("zoominfo").unwrap();
         let mut screen = Vec::new();
+        let mut input = &b"?\n?0\n\n0\n"[..];
         let mut ui = Terminal {
-            input: Some(&mut &b"?\n?0\n\n0\n"[..]),
+            input: Some(&mut input),
             out: &mut screen,
             color: false,
         };
@@ -1977,8 +1978,9 @@ mod tests {
         let app = crate::apps::find("miro").unwrap();
         let mut profile = super::super::new_profile(app, "boards".into(), None);
         let mut screen = Vec::new();
+        let mut input = &b"?enterprise\n?Enterprise-FLP\n-\n"[..];
         let mut ui = Terminal {
-            input: Some(&mut &b"?enterprise\n?Enterprise-FLP\n-\n"[..]),
+            input: Some(&mut input),
             out: &mut screen,
             color: false,
         };
