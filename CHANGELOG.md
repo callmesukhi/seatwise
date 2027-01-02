@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Verify a saved or delivered inventory](docs/applications.md#verify-a-saved-import) with `app import --verify FILE` or guided `:verify`. Rebuild from the original evidence offline and get the CSV SHA-256 only on an exact match.
 - Catalog v76 adds [individual Google Directory lookups](docs/applications.md#complete-a-workspace-edition-with-directory-lookups) with `app fetch --google-licenses FILE --period DAYS`. Check the paid roster and Licensing pages offline first. Only this opt-in Google route sends each roster ID to Directory. The native CSV supports combined edition audits.
 - [Plan scheduled collection](docs/applications.md#plan-scheduled-collection) with `:days`, `app list --scheduled` or `Workspace::collection_calendar`. Check date conflicts across linked subscriptions and distinguish available files from readers that can run today.
 - Catalog v75 adds an optional [Salesforce REST reader](docs/applications.md#read-salesforce-logins) for base licenses. Verify a production My Domain, reconcile active users and counts with a trusted roster, and optionally require agreement with a SOQL export. Existing profiles remain offline. No access changes.

@@ -133,14 +133,23 @@ def check_connectors(installed, workspace, env, version, files):
     evidence = connector_evidence(version, catalog)
     common = ("workshop", "--roster", "examples/connector.roster.csv", "--as-of", "2026-01-31")
     period = ("--period", "120")
-    app("import", *common, *period, "--format", "signals-v1", "--report", "examples/connector.signals.csv",
-        "--out", "joined.csv")
+    join = ("import", *common, *period, "--format", "signals-v1", "--report", "examples/connector.signals.csv")
+    app(*join, "--out", "joined.csv")
     app("check", "workshop", "--collector-spec", "collector.json")
     app("template", *common, *period, "--format", "signals-v2", "--out", "blank-v2.csv")
     for name, digest in WORKSHOP_OUTPUTS.items():
         path = workspace / name
         if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError(f"Workshop output changed: {name}")
+
+    verified = app(*join, "--verify", "joined.csv")
+    if "Exact CSV match: 4 assignments" not in verified or WORKSHOP_OUTPUTS["joined.csv"] not in verified:
+        raise ValueError("Could not reproduce the saved workshop inventory")
+    changed_csv = (workspace / "joined.csv").read_bytes().replace(b"2025-10-09", b"2025-10-08")
+    (workspace / "changed.csv").write_bytes(changed_csv)
+    if (app(*join, "--verify", "changed.csv", refusal="differs from the rebuilt import")
+            or (workspace / "changed.csv").read_bytes() != changed_csv):
+        raise ValueError("Unexpected output or write while checking a changed inventory")
 
     for key, original, candidate, field, pin, change in (
         ("signals-v1-to-v2", "connector.signals.csv", "connector.signals-v2.csv",

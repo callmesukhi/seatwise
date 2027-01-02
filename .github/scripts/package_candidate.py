@@ -1685,15 +1685,17 @@ def check_evidence(directory, binary, run):
     roster = (directory / "suite-users.csv").read_text(encoding="ascii")
     blank = roster.replace("2026-09-01,2026-09-02,2026-09-03,2026-09-04,", ",,,,")
     (directory / "empty-dates.csv").write_text(blank, encoding="ascii")
-    run("app", "import", "productivity", "--format", "microsoft-licenses", "--roster",
-        "empty-dates.csv", "--report", report, "--graph-usage", usage, "--as-of", "2026-12-20",
-        "--period", "180", "--out", "with-usage.csv")
+    join_suite = ("app", "import", "productivity", "--format", "microsoft-licenses", "--roster",
+                  "empty-dates.csv", "--report", report, "--as-of", "2026-12-20", "--period", "180")
+    run(*join_suite, "--graph-usage", usage, "--out", "with-usage.csv")
+    run(*join_suite, "--graph-usage", usage, "--verify", "with-usage.csv")
     result = (directory / "with-usage.csv").read_text(encoding="ascii")
     expected = (directory / "reconciled.csv").read_text(encoding="ascii").replace(",120\n", ",180\n")
     if blank == roster or result != expected:
         raise SystemExit("Graph usage did not reconstruct the independent Microsoft 365 dates")
     candidate = (directory / usage).read_text(encoding="ascii").replace("2026-09-01", "", 1)
     (directory / "changed-usage.csv").write_text(candidate, encoding="ascii")
+    run(*join_suite, "--graph-usage", "changed-usage.csv", "--verify", "with-usage.csv", expected=1)
     compare_usage = ("app", "compare-connector", "productivity", "--format", "microsoft-usage",
                      "--licenses", report, "--reference", usage, "--candidate", "changed-usage.csv",
                      "--period", "180", "--as-of", "2026-12-20", "--json", "--roster")

@@ -2088,6 +2088,7 @@ signals-v1,custom,sample,,2026-12-20,120,u2,jo@example.com,pro,2026-09-01,,2026-
 seatwise app import training --format signals-v1 --roster roster.csv --report activity.csv --period 120 --as-of 2026-12-20 --check-only
 seatwise app import training --format signals-v1 --roster roster.csv --report activity.csv --period 120 --as-of 2026-12-20 --audit
 seatwise app import training --format signals-v1 --roster roster.csv --report activity.csv --period 120 --as-of 2026-12-20 --out joined.csv
+seatwise app import training --format signals-v1 --roster roster.csv --report activity.csv --period 120 --as-of 2026-12-20 --verify joined.csv
 seatwise audit --app training joined.csv --as-of 2026-12-20
 ```
 
@@ -2096,17 +2097,26 @@ For **any completed file report**, choose one destination per import:
 | Option | Result |
 |---|---|
 | `--check-only` or `:check` | Check the join and count assignments offline. Does not check independent grants, linked subscriptions, scheduling freshness or costs. |
+| `--verify FILE` or `:verify` | Run the same checks and [match an existing inventory byte for byte](#verify-a-saved-import). No writes. |
 | `--audit` or `:audit` | Run the single-profile audit offline, including configured grant checks, linked add-ons and applicable pricing. Show totals without individual details or a saved file. Shared agreements still require a portfolio audit for pricing. |
 | `--out FILE` | Save a new private joined CSV for separate audits, review or history. |
 | `--deliver` or `:deliver` | Validate and [publish to the saved inbox](#deliver-an-inventory) for recurring audits. |
 
-Enter the `:` choices at the guided output prompt. Both in-memory options require every mapped header. Leave unknown dates blank. Neither replaces a saved inventory, creates an approval or proves that the source is complete. To use the result in `audit --all`, configure the saved CSV and date or deliver to the configured inbox.
+Enter the `:` choices at the guided output prompt. Checking, verifying and auditing require every mapped header. Leave unknown dates blank. No destination replaces a saved inventory, creates an approval or proves that the source is complete. To use the result in `audit --all`, configure the saved CSV and date or deliver to the configured inbox.
 
 Expect one downgrade proposal and one review. `period` is the shortest continuous coverage in days through `as_of`, not the age of the oldest event. A missing date means unknown, never a zero-usage claim. Don't invent a date for an empty log. Keep the template, report and joined file private. They contain identities and may contain spreadsheet formulas from your inputs. Use a CSV parser, not a spreadsheet.
 
 The `signals-v1` header has nine fixed columns in the order shown, followed by `policy.signals` in order, then the distinct `premium_activity` and `bundled_activity` names sorted together alphabetically. Leave a tier-specific column blank where that rule doesn't apply. Every assignment needs a stable `user_id` with a one-to-one email mapping. Repeat the ID for multiple licenses. Where configured, `account` must match the profile and roster exactly; otherwise leave it empty. Use one record per ID and license. Report order doesn't matter. Unknown, omitted, duplicated or conflicting assignments, insufficient periods and malformed dates reject the import. The joined file retains roster order, protections, ownership and assignment dates. Re-import after changing signal columns. These checks don't authenticate the collector or establish whether the roster is complete.
 
 Keep the joined CSV intact. During an audit Seatwise rechecks the scope markers and appended signal order against the selected format. It also rechecks required IDs, license types and independent signal headers for applicable native reports. ChatGPT message and Notion page dates must fall inside the imported range; a last-seen snapshot such as Jira can predate the coverage window. These checks catch accidental edits, not forged evidence. Re-import from trusted sources after a schema change.
+
+### Verify a saved import
+
+Repeat the original `app import` command with `--verify FILE` instead of `--out` or `--deliver`. In task **13**, enter `:verify` and select the saved or delivered CSV. Use the original profile, trusted roster, full report, format, date, period and any `--graph-usage` supplement. Each input file must be a regular file of at most 64 MiB.
+
+Seatwise rebuilds the inventory offline. An exact match prints the assignment count and CSV SHA-256. A mismatch exits 1 without showing the differing rows or changing either file. A changed date can leave audit totals unchanged. Even different quoting, row order or line endings in the saved CSV will fail this check.
+
+Keep the original evidence independently. Matching the output doesn't authenticate the inputs or check fields omitted from the CSV, such as disabled service IDs on Microsoft assignment paths. To compare two **sources**, use [connector comparisons](#compare-connector-outputs) instead. For ordinary `app fetch` results, use [saved reader comparisons](#compare-saved-reader-output).
 
 ### Bind activity to the tier mapping
 
@@ -2818,6 +2828,8 @@ seatwise app logout office
 Alternatively, choose **13**, the profile, then **4**. Choose **7** for the offline check or **8** to review the count and confirm the live read (default **no**). Use `--audit` for totals or `--deliver` for a configured inbox instead of `--out`. A missing user, mismatched ID, customer or primary email, missing protection for a privileged, suspended or archived user, or failed request stops the whole collection. No partial CSV or audit totals are published.
 
 This produces the same native edition CSV as an offline import with matching Directory responses. It qualifies for [combined edition audits](#combine-editions-for-one-google-customer), not `--format api` comparisons. It does not independently check whether the saved license assignments have since changed. `--require-report` is a separate bulk-reader cross-check against a **complete** report; don't combine the two flags. Neither route turns a login into proof of service use.
+
+To [verify `office.csv` offline](#verify-a-saved-import), use `app import office --format google-workspace` with the same roster, date and period, `--report` pointing to an independently retained **complete** snapshot with matching Directory users and no service events, and `--verify office.csv`. The Licensing pages alone cannot reproduce login dates.
 
 #### Add Google Workspace service events
 

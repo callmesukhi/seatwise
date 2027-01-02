@@ -309,7 +309,7 @@ pub enum AppCommand {
         out: PathBuf,
     },
     /// Reconcile an offline license or activity report with a trusted inventory.
-    #[command(group(clap::ArgGroup::new("destination").args(["out", "check_only", "audit", "deliver"]).required(true)))]
+    #[command(group(clap::ArgGroup::new("destination").args(["out", "check_only", "verify", "audit", "deliver"]).required(true)))]
     Import {
         /// Profile, roster, date and reporting period.
         #[command(flatten)]
@@ -326,6 +326,9 @@ pub enum AppCommand {
         /// Check the join and mapped columns in memory without saving a CSV.
         #[arg(long)]
         check_only: bool,
+        /// Rebuild the import offline and require an exact match to a saved CSV. No writes.
+        #[arg(long, value_name = "CSV")]
+        verify: Option<PathBuf>,
         /// Audit the joined inventory with this profile's dependencies and pricing. Totals only, no file.
         #[arg(long)]
         audit: bool,
@@ -2799,26 +2802,32 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             report,
             graph_usage,
             check_only,
+            verify,
             audit,
             deliver,
             out,
         }) => {
-            let target = match (*check_only, *audit, *deliver, out) {
-                (true, false, false, None) => ImportTarget::Check,
-                (false, true, false, None) => {
+            let target = match (*check_only, *audit, *deliver, out, verify) {
+                (true, false, false, None, None) => ImportTarget::Check,
+                (false, false, false, None, Some(path)) => ImportTarget::Verify(path, None),
+                (false, true, false, None, None) => {
                     if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
                         return Err("an import audit uses the profile's own configuration".into());
                     }
                     ImportTarget::Audit(None)
                 }
-                (false, false, true, None) => {
+                (false, false, true, None, None) => {
                     if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
                         return Err("delivery uses the profile's own configuration".into());
                     }
                     ImportTarget::Inbox(None)
                 }
-                (false, false, false, Some(path)) => ImportTarget::File(path),
-                _ => return Err("choose one of --out, --check-only, --audit or --deliver".into()),
+                (false, false, false, Some(path), None) => ImportTarget::File(path),
+                _ => {
+                    return Err(
+                        "choose one of --out, --check-only, --verify, --audit or --deliver".into(),
+                    );
+                }
             };
             import(
                 ui,
@@ -3180,6 +3189,7 @@ fn guided_jetbrains(ui: &mut Terminal<'_>) -> Result<()> {
 enum ImportTarget<'a> {
     File(&'a Path),
     Check,
+    Verify(&'a Path, Option<&'a Profile>),
     Audit(Option<&'a Profile>),
     Inbox(Option<&'a Profile>),
 }
@@ -3220,17 +3230,24 @@ fn import(
     } else if input.is_none() {
         return Err("choose an output for the collector template".into());
     }
+    let read = |path: &Path, kind: &str| -> Result<Vec<u8>> {
+        if matches!(target, ImportTarget::Verify(..)) {
+            super::managed::read_artifact(path, kind, 64)
+        } else {
+            fs::read(path).map_err(|_| format!("cannot read {kind}").into())
+        }
+    };
     let mut window = None;
     let mut prepare = |p: &Profile| -> Result<Vec<u8>> {
         let policy = p
             .policy
             .as_ref()
             .ok_or("use the native Figma People workflow")?;
-        let roster = fs::read(roster).map_err(|_| "cannot read trusted roster")?;
+        let roster = read(roster, "trusted roster")?;
         if let Some(file) = input {
-            let report = fs::read(file).map_err(|_| "cannot read input report")?;
+            let report = read(file, "input report")?;
             if let Some(path) = graph_usage {
-                let usage = fs::read(path).map_err(|_| "cannot read Graph usage CSV")?;
+                let usage = read(path, "Graph usage CSV")?;
                 return Ok(p.import_microsoft_suite(&roster, &report, &usage, *as_of, *period)?);
             }
             let csv = p.import_report(kind, &roster, &report, *as_of, *period)?;
@@ -3285,13 +3302,26 @@ fn import(
                 )
             }
         }
-        ImportTarget::Check => {
+        ImportTarget::Check | ImportTarget::Verify(..) => {
             let p = load(profile)?;
+            if let ImportTarget::Verify(_, original) = target {
+                check_collection_profile(original, &p)?;
+            }
             let csv = prepare(&p)?;
             let count = p.check_import(&csv, *as_of)?;
-            format!(
-                "Import checked: {count} assignments. No file written. Check ownership and other subscriptions separately."
-            )
+            if let ImportTarget::Verify(path, _) = target {
+                if csv != read(path, "saved inventory")? {
+                    return Err("saved inventory differs from the rebuilt import; check the original inputs and CSV bytes".into());
+                }
+                format!(
+                    "Exact CSV match: {count} assignments. No file written. Check ownership and other subscriptions separately.\nSHA-256: {}",
+                    crate::hex_digest(Sha256::digest(&csv))
+                )
+            } else {
+                format!(
+                    "Import checked: {count} assignments. No file written. Check ownership and other subscriptions separately."
+                )
+            }
         }
     };
     if let Some(window) = window {
@@ -3930,17 +3960,25 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     }
     let period = report_period(&days, source, graph_usage.is_some())?;
     let out = ui.prompt(if report.is_some() && p.inbox.is_some() {
-        "New private CSV path, :check to validate, :audit for totals only or :deliver to the saved inbox (Enter to cancel):"
+        "New private CSV path, :check to validate, :verify a saved CSV, :audit for totals or :deliver to the saved inbox (Enter to cancel):"
     } else if report.is_some() {
-        "New private CSV path, :check to validate or :audit for totals without saving (Enter to cancel):"
+        "New private CSV path, :check to validate, :verify a saved CSV or :audit for totals without saving (Enter to cancel):"
     } else {
         "New private CSV path (Enter to cancel):"
     })?;
     if out.is_empty() {
         return Ok(());
     }
+    let saved;
     let target = match out.as_str() {
         ":check" if report.is_some() => ImportTarget::Check,
+        ":verify" if report.is_some() => {
+            saved = ui.prompt("Existing joined CSV to match exactly (Enter to cancel):")?;
+            if saved.is_empty() {
+                return Ok(());
+            }
+            ImportTarget::Verify(Path::new(&saved), Some(&p))
+        }
         ":audit" if report.is_some() => ImportTarget::Audit(Some(&p)),
         ":deliver" if report.is_some() && p.inbox.is_some() => {
             if !ui.confirm(

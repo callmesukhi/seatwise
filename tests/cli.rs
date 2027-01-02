@@ -4829,6 +4829,13 @@ fn microsoft_suite_import_validates_every_assignment_before_writing() {
     let checked = combined("microsoft-licenses", &["--check-only"]);
     assert!(checked.status.success(), "{}", text(&checked.stderr));
     assert!(!text(&checked.stdout).contains('@'));
+    let verify = || combined("microsoft-licenses", &["--verify", "combined.csv"]);
+    assert!(
+        combined("microsoft-licenses", &["--out", "combined.csv"])
+            .status
+            .success()
+    );
+    assert!(verify().status.success());
     fs::write(
         dir.join("usage.csv"),
         usage.replace("2026-09-01", "2026-12-18"),
@@ -4837,6 +4844,9 @@ fn microsoft_suite_import_validates_every_assignment_before_writing() {
     let blocked = combined("microsoft-licenses", &save);
     assert_eq!(blocked.status.code(), Some(1));
     assert!(blocked.stdout.is_empty() && !text(&blocked.stderr).contains('@'));
+    let invalid = verify();
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(invalid.stdout.is_empty() && !text(&invalid.stderr).contains('@'));
     assert!(!dir.join("service-dates.csv").exists());
 }
 
@@ -6286,10 +6296,8 @@ fn google_workspace_reconciles_skus_without_counting_logins_as_paid_work() {
     assert!(summary.contains("GET requests: 5") && summary.contains("No credential read"));
     assert!(!summary.contains('@') && !summary.contains("C123") && !summary.contains("2026-"));
     assert!(!joined.exists());
-    let import = |csv: &str, report: &serde_json::Value| {
-        fs::write(dir.0.join("roster.csv"), csv).unwrap();
-        fs::write(dir.0.join("report.json"), report.to_string()).unwrap();
-        run(&[
+    let reconcile = |options: &[&str]| {
+        let mut args = vec![
             "app",
             "import",
             "office",
@@ -6303,9 +6311,14 @@ fn google_workspace_reconciles_skus_without_counting_logins_as_paid_work() {
             "2026-12-20",
             "--period",
             "120",
-            "--out",
-            "joined.csv",
-        ])
+        ];
+        args.extend_from_slice(options);
+        run(&args)
+    };
+    let import = |csv: &str, report: &serde_json::Value| {
+        fs::write(dir.0.join("roster.csv"), csv).unwrap();
+        fs::write(dir.0.join("report.json"), report.to_string()).unwrap();
+        reconcile(&["--out", "joined.csv"])
     };
     for (path, value) in [
         ("/customer_id", json!("C456")),
@@ -6387,6 +6400,22 @@ fn google_workspace_reconciles_skus_without_counting_logins_as_paid_work() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     let csv = fs::read_to_string(&joined).unwrap();
     assert!(!csv.contains("marker") && !csv.contains("1970-01-01"));
+    let verify = || reconcile(&["--verify", "joined.csv"]);
+    let checked = verify();
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    assert!(text(&checked.stdout).contains("Exact CSV match: 5 assignments"));
+    assert!(text(&checked.stdout).contains(&sha256(csv.as_bytes())));
+    assert!(!text(&checked.stdout).contains('@') && !text(&checked.stdout).contains("C123"));
+    for conflict in [
+        &["--check-only"][..],
+        &["--audit"],
+        &["--deliver"],
+        &["--out", "other.csv"],
+    ] {
+        let result = reconcile(&[&["--verify", "joined.csv"][..], conflict].concat());
+        assert_eq!(result.status.code(), Some(2));
+    }
+    assert!(!dir.0.join("other.csv").exists());
     let audit = || {
         run(&[
             "audit",
@@ -6418,7 +6447,25 @@ fn google_workspace_reconciles_skus_without_counting_logins_as_paid_work() {
         "follow-ups",
     ]);
     assert!(text(&follow.stdout).contains("recent Google login alone"));
+    for changed in [
+        csv.replacen("2026-08-01", "2026-08-02", 1),
+        csv.replace('\n', "\r\n"),
+    ] {
+        fs::write(&joined, &changed).unwrap();
+        assert_eq!(text(&audit().stdout), summary);
+        let failed = verify();
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty());
+        assert!(text(&failed.stderr).contains("differs from the rebuilt import"));
+        assert!(!text(&failed.stderr).contains('@') && !text(&failed.stderr).contains("2026-"));
+        assert_eq!(fs::read_to_string(&joined).unwrap(), changed);
+    }
     fs::remove_file(&joined).unwrap();
+    assert_eq!(verify().status.code(), Some(1));
+    assert!(!joined.exists());
+    let not_file = reconcile(&["--verify", "."]);
+    assert_eq!(not_file.status.code(), Some(1));
+    assert!(not_file.stdout.is_empty() && text(&not_file.stderr).contains("regular file"));
     let mut supplement = snapshot.clone();
     supplement["service_events"] = json!([{
         "id":{"applicationName":"drive","customerId":"C123","time":"2026-12-19T00:00:00Z","uniqueQualifier":"17"},
@@ -6431,6 +6478,7 @@ fn google_workspace_reconciles_skus_without_counting_logins_as_paid_work() {
     let failed = import(roster, &wrong);
     assert!(!failed.status.success() && !joined.exists() && !text(&failed.stderr).contains('@'));
     assert!(import(roster, &supplement).status.success());
+    assert!(verify().status.success());
     let out = audit();
     let summary = text(&out.stdout);
     assert!(out.status.success() && summary.contains("proposals: 0 | reviews: 2 | keeps: 3"));
@@ -19579,7 +19627,7 @@ fn collector_delivery_requires_a_valid_join_and_a_dedicated_fresh_inbox() {
     let report_file = dir.0.join("signals.csv");
     fs::write(&roster_file, roster).unwrap();
     fs::write(&report_file, &report).unwrap();
-    let import = |date: &str, report: &str, extra: &[&str]| {
+    let import = |date: &str, report: &str, destination: &[&str]| {
         let mut args = vec![
             "app",
             "import",
@@ -19594,23 +19642,27 @@ fn collector_delivery_requires_a_valid_join_and_a_dedicated_fresh_inbox() {
             date,
             "--period",
             "120",
-            "--deliver",
         ];
-        args.extend_from_slice(extra);
+        args.extend_from_slice(destination);
         let result = run(&args);
         for stream in [&result.stdout, &result.stderr] {
             assert!(!text(stream).contains('@') && !text(stream).contains("incoming"));
         }
         result
     };
-    for extra in [&["--check-only"][..], &["--out", "extra.csv"]] {
+    for extra in [
+        &["--deliver", "--check-only"][..],
+        &["--deliver", "--out", "extra.csv"],
+    ] {
         assert_eq!(import(&day, "signals.csv", extra).status.code(), Some(2));
     }
     assert!(!dir.0.join("extra.csv").exists());
-    let deliver = || import(&day, "signals.csv", &[]);
+    let deliver = || import(&day, "signals.csv", &["--deliver"]);
     fs::write(&report_file, report.replace(&day, "2023-01-01")).unwrap();
     assert_eq!(
-        import("2023-01-01", "signals.csv", &[]).status.code(),
+        import("2023-01-01", "signals.csv", &["--deliver"])
+            .status
+            .code(),
         Some(1)
     );
     fs::write(&report_file, report.replace("u1,", "wrong,")).unwrap();
@@ -19621,7 +19673,9 @@ fn collector_delivery_requires_a_valid_join_and_a_dedicated_fresh_inbox() {
     fs::write(&roster_file, roster).unwrap();
     fs::write(inbox.join("signals.csv"), &report).unwrap();
     assert_eq!(
-        import(&day, "incoming/signals.csv", &[]).status.code(),
+        import(&day, "incoming/signals.csv", &["--deliver"])
+            .status
+            .code(),
         Some(1)
     );
     fs::remove_file(inbox.join("signals.csv")).unwrap();
@@ -19631,8 +19685,16 @@ fn collector_delivery_requires_a_valid_join_and_a_dedicated_fresh_inbox() {
     let saved = inbox.join(format!("people-{day}.csv"));
     let bytes = fs::read(&saved).unwrap();
     assert!(text(&bytes).contains("signals-v1,custom,custom,"));
+    let verify = || import(&day, "signals.csv", &["--verify", saved.to_str().unwrap()]);
+    let checked = verify();
+    assert!(checked.status.success() && text(&checked.stdout).contains(&sha256(&bytes)));
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 4);
     fs::write(report_file, report.replace("2021-01-01", "2022-01-01")).unwrap();
+    let drift = verify();
+    assert_eq!(drift.status.code(), Some(1));
+    assert!(
+        drift.stdout.is_empty() && text(&drift.stderr).contains("differs from the rebuilt import")
+    );
     assert_eq!(deliver().status.code(), Some(1));
     assert_eq!(fs::read(saved).unwrap(), bytes);
     assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);

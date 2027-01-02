@@ -220,6 +220,8 @@ For [LinkedIn Recruiter](applications.md#linkedin-recruiter-searchers), replace 
 
 For a [Workspace edition](applications.md#google-workspace-editions), compare the independently counted roster with Licensing pages and Directory users. Try reassigning an email to another ID, mixing SKUs, skipping a page and omitting an admin protection. None should produce a CSV. Drop one row after import and confirm that the audit refuses the incomplete inventory. Check that a recent login without recent service use never produces a change.
 
+[Verify the saved inventory](applications.md#verify-a-saved-import) against the original roster and full report. In a copy, change one old login date by a day without moving it across a policy boundary. Confirm the totals stay the same but verification refuses the copy without disclosing the row or rewriting the file.
+
 For [individual Directory lookups](applications.md#complete-a-workspace-edition-with-directory-lookups), check the planned count without credentials. Cancel before connecting. With intercepted requests, verify one GET per roster ID, no Licensing API calls, identical native import output and no partial delivery on a late rate limit. In a separately authorized pilot, compare with individual Directory records rather than assuming bulk login timestamps are accurate.
 
 For [Workspace service events](applications.md#add-google-workspace-service-events), verify the actual actor and UTC day against the original report. Try an incoming email, a secondary Drive event, an external Meet participant, an automated actor and a mismatched protected identity. None should be imported as work. With an unknown independent service date, removing a recent event must return the user to review, not classify them as inactive.
