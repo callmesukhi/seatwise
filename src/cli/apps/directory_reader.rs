@@ -7,6 +7,7 @@ use clap::Args;
 use sha2::{Digest, Sha256};
 
 use super::{Profile, Result, Terminal, check_collection_profile, load, write_private_file};
+use crate::apps::evidence::Owner;
 use crate::apps::grants::{EntraReader, OktaReader, check_reader_count};
 use crate::cli::{credential::Credential, managed};
 use crate::people::today;
@@ -96,17 +97,54 @@ struct Reader<'a> {
     credential: Credential,
 }
 
+fn check_output(out: &Path) -> Result<()> {
+    managed::check_new_json(out, "out")?;
+    if out.is_symlink()
+        || out
+            .parent()
+            .is_some_and(|p| !p.as_os_str().is_empty() && !p.is_dir())
+    {
+        return Err("choose a new .json file in an existing private directory".into());
+    }
+    Ok(())
+}
+
+pub(super) fn check_first_report(profile: &Profile) -> Result<&'static str> {
+    let (provider, command) = match profile.policy.as_ref().map(|p| p.owner) {
+        Some(Owner::Entra) => (Provider::Entra, ":entra-read"),
+        Some(Owner::Okta) => (Provider::Okta, ":okta-read"),
+        _ => return Err("choose a supported directory owner first".into()),
+    };
+    let check = profile
+        .direct_check
+        .as_ref()
+        .ok_or("missing direct_check")?;
+    check_output(&check.report)?;
+    Reader::prepare(profile, provider)?;
+    Ok(command)
+}
+
 impl<'a> Reader<'a> {
     fn open(key: &'a str, provider: Provider) -> Result<Self> {
         let profile = load(key)?;
+        let (source, credential) = Self::prepare(&profile, provider)?;
+        Ok(Self {
+            key,
+            profile,
+            source,
+            credential,
+        })
+    }
+
+    fn prepare(profile: &Profile, provider: Provider) -> Result<(Source, Credential)> {
         let check = profile
             .direct_check
             .as_ref()
             .ok_or("configure a pinned direct_check with `seatwise app edit PROFILE` setting 18")?;
         let map = managed::read_artifact(&check.map, "directory assignment map", 1)?;
-        let (source, credential) = match provider {
+        Ok(match provider {
             Provider::Okta => {
-                let reader = OktaReader::new(&profile, &map)?;
+                let reader = OktaReader::new(profile, &map)?;
                 let credential = Credential {
                     service: "seatwise.app.okta-users",
                     account: reader.account(),
@@ -116,7 +154,7 @@ impl<'a> Reader<'a> {
                 (Source::Okta(reader), credential)
             }
             Provider::Entra => {
-                let reader = EntraReader::new(&profile, &map)?;
+                let reader = EntraReader::new(profile, &map)?;
                 let credential = Credential {
                     service: "seatwise.app.entra-roles",
                     account: reader.account(),
@@ -125,12 +163,6 @@ impl<'a> Reader<'a> {
                 };
                 (Source::Entra(reader), credential)
             }
-        };
-        Ok(Self {
-            key,
-            profile,
-            source,
-            credential,
         })
     }
 
@@ -155,14 +187,7 @@ impl<'a> Reader<'a> {
         connect: impl FnOnce() -> Result<(ureq::Agent, zeroize::Zeroizing<String>)>,
     ) -> Result<()> {
         check_reader_count(count)?;
-        managed::check_new_json(out, "out")?;
-        if out.is_symlink()
-            || out
-                .parent()
-                .is_some_and(|p| !p.as_os_str().is_empty() && !p.is_dir())
-        {
-            return Err("choose a new .json file in an existing private directory".into());
-        }
+        check_output(out)?;
         let day = today();
         let (provider, report) = {
             let (agent, token) = connect()?;
@@ -219,19 +244,32 @@ pub(super) fn guided(ui: &mut Terminal<'_>, provider: Provider) -> Result<()> {
             let count = count.parse().map_err(|_| "expected a whole user count")?;
             preflight(ui, provider, count)?;
             if choice == "3" {
-                let path = ui.prompt("New private .json path (Enter to cancel):")?;
+                let path = ui.prompt("New private .json path (:saved for the configured first report, Enter to cancel):")?;
                 if path.is_empty() {
                     return Ok(());
                 }
+                let out = if path == ":saved" {
+                    reader
+                        .profile
+                        .direct_check
+                        .as_ref()
+                        .ok_or("missing direct_check")?
+                        .report
+                        .as_path()
+                } else {
+                    Path::new(&path)
+                };
+                check_output(out)?;
                 if ui.confirm(
                     &format!(
-                        "Read all {} from {} now?",
+                        "Read all {} from {} into {} now?",
                         provider.report(),
-                        reader.credential.account
+                        reader.credential.account,
+                        out.to_string_lossy().escape_debug()
                     ),
                     false,
                 )? {
-                    reader.collect(ui, count, Path::new(&path))?;
+                    reader.collect(ui, count, out)?;
                 } else {
                     writeln!(ui.out, "Cancelled. No credential read or vendor contacted.")?;
                 }

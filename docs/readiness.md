@@ -110,7 +110,9 @@ With [required group evidence](applications.md#require-entra-group-evidence-for-
 
 For [direct Okta app users](applications.md#compare-direct-okta-app-users), swap the two linked account IDs without changing either tier. Expect exit 3 with two account mismatches. Restore the links and change just the protected person's tier. Expect one tier mismatch. Refuse group assignments and unsynchronized users rather than filtering them out.
 
-For [Okta collection](applications.md#collect-direct-okta-app-users), check a pinned map offline before the first report exists. Decline the guided read: no credential access or output. With intercepted responses only, change the app update time, filter a continuation or repeat the tier key. Each must stop collection. A matching read must save only the minimized fields and never replace an existing file.
+For both direct readers, use setting **18** with `:new` before the first report exists. Change the mapping or create the destination while the editor waits for confirmation. Neither case should replace the profile. With an unchanged map and new destination, save the requirement, check it offline and decline the guided `:saved` read. Expect no credentials or output, blocked audits and no scheduled forecast until matching evidence arrives.
+
+For [Okta collection](applications.md#collect-direct-okta-app-users), with intercepted responses only, change the app update time, filter a continuation or repeat the tier key. Each must stop collection. A matching read must save only the minimized fields and never replace an existing file.
 
 For [Okta assignment groups](applications.md#compare-okta-assignment-groups), repeat the account swap with `--okta-groups` and `--saved-groups`. Check that the scheduled audit stops. Restore the account links, then change both the group and app user profile for a protected person. Expect one tier difference. Changing only one profile, overlapping memberships, an admin role, a second app, Group Push or a rule must fail without counts.
 

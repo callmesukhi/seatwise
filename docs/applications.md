@@ -799,7 +799,7 @@ Seatwise cannot detect omissions shared by all exports. Agreement does not estab
 
 Use `app entra-roles` to produce the private `entra_app_roles` v1 file above. This reader is for **direct user assignments to one enterprise application** in the commercial Microsoft cloud. It does not read group memberships, infer Microsoft 365 licenses or change access.
 
-Start with a mapped Entra profile, independent directory grant settings and a [pinned direct check](#require-direct-idp-evidence-for-audits). If you don't yet have the first report, add the table manually with a new path. Confirm the assignment count independently, including protected users. Offline preflight checks the profile, map digest, role definitions in the map and count limits. It doesn't load inventory or grants, or verify permissions or actual counts.
+Start with a mapped Entra profile, independent directory grant settings and a [pinned direct check](#require-direct-idp-evidence-for-audits). For a first report, choose **18** in `app edit PROFILE` and enter `:new` at the report prompt. Confirm the assignment count independently, including protected users. Offline preflight checks the profile, map digest, role definitions in the map and count limits. It doesn't load inventory or grants, or verify permissions or actual counts.
 
 ```sh
 seatwise app entra-roles art --check-only --expect-count 2
@@ -998,7 +998,7 @@ Incomplete pages, pages over 500 users, conflicting IDs, unknown tiers, extra fi
 
 #### Collect direct Okta app users
 
-To generate the report above instead of preparing it yourself, set up the [pinned direct check](#require-direct-idp-evidence-for-audits) for an Okta-owned profile. For a first collection without a saved report, add the table manually with a new report path. The reader checks the profile and map, not the existing report, roster or grants. You can collect after a change without overwriting the original evidence.
+To generate the report above instead of preparing it yourself, set up the [pinned direct check](#require-direct-idp-evidence-for-audits) for an Okta-owned profile. For a first report, choose **18** in `app edit PROFILE` and enter `:new` at the report prompt. The reader checks the profile and map, not the existing report, roster or grants. You can collect after a change without overwriting the original evidence.
 
 Confirm the org, app instance and full assignment count independently, including protected people. Replace `2` with that count. Only the first command is suitable for the synthetic example. For an authorized tenant, use task **20** then `:okta-read`, or:
 
@@ -1085,7 +1085,11 @@ By default the direct Entra and Okta comparisons are separate diagnostics. To st
 
 1. Run the [Okta](#compare-direct-okta-app-users) or [Entra](#compare-direct-entra-app-roles) example with your own private files. Check the account, organization, instance and mapping independently. Keep the map outside `seatwise.d/` and separate from daily deliveries.
 2. Calculate the SHA-256 of the exact reviewed TOML file, for example with `shasum -a 256 desk-map.toml` or `(Get-FileHash desk-map.toml -Algorithm SHA256).Hash.ToLowerInvariant()`. Keep the lowercase digest in a trusted location. Never derive the expected value from an unreviewed delivery.
-3. Enter the map path, reviewed digest and report path. The editor checks all assignments, including protected people, against the saved inventory and independent grants before offering to back up and replace the profile. Enter cancels at each prompt. To remove the requirement, use setting **18**, enter `-` at the map prompt and confirm both prompts.
+3. Enter the map path and reviewed digest. If you have a report, give its path. The editor checks all assignments, including protected people, against the saved inventory and independent grants before offering to back up and replace the profile. Enter cancels at each prompt.
+
+**No report yet?** When adding a direct check for the first time, enter `:new` at the report prompt, then a new `.json` path in an existing private directory. The editor checks the map locally and rechecks it and the destination after you confirm. It does not read credentials, contact the provider or create the report. **Saving blocks audits, including scheduled runs, until the report agrees with the inventory and grants.**
+
+Use task **20**, then `:okta-read` or `:entra-read` and your profile. Check settings with **1**, save the read-only token with **2** if needed, then choose **3** to collect. Enter the independent user count and `:saved` for the configured destination. Check the displayed account and path before confirming. Run `seatwise app ownership PROFILE --saved-direct` to reconcile the result. Readers never overwrite files. Replacements and group checks still require an existing report. To remove a direct requirement, use setting **18**, enter `-` at the map prompt and confirm both prompts.
 
 Alternatively, append this table to `seatwise.d/desk.toml` after replacing the placeholder with the reviewed 64-character digest:
 

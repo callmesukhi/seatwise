@@ -60,6 +60,83 @@ fn empty_page(next: &str) -> Reply {
 }
 
 #[test]
+fn first_report_setup_pins_the_map_without_claiming_or_replacing_evidence() {
+    reader_workspace("first-direct-report", || {
+        fs::create_dir("seatwise.d").unwrap();
+        fs::create_dir("incoming").unwrap();
+        let path = "seatwise.d/art.toml";
+        let original = profile(MAP);
+        let original = original.split_once("[direct_check]").unwrap().0;
+        fs::write(path, original).unwrap();
+        fs::write("map.toml", MAP).unwrap();
+        let pin = crate::hex_digest(Sha256::digest(MAP));
+        let edit = |answers: &str| -> Result<String> {
+            let mut screen = Vec::new();
+            let mut input = answers.as_bytes();
+            crate::cli::apps::wizard::edit(
+                &mut Terminal {
+                    input: Some(&mut input),
+                    out: &mut screen,
+                    color: false,
+                },
+                "art",
+            )?;
+            Ok(String::from_utf8(screen)?)
+        };
+        let setup = format!("18\nmap.toml\n{pin}\n:new\nincoming/first.json\n");
+        fs::write("map.toml", format!("{MAP}\n")).unwrap();
+        assert!(edit(&format!("{setup}y\n")).is_err());
+        fs::write("map.toml", MAP).unwrap();
+        fs::write("exists.json", "original").unwrap();
+        for target in ["missing/report.json", "incoming/name.csv", "exists.json"] {
+            let answers = setup.replace("incoming/first.json", target);
+            assert!(edit(&format!("{answers}y\n")).is_err());
+        }
+        assert!(edit(&format!("19\nmap.toml\n{pin}\n:new\n")).is_err());
+        edit(&format!("{setup}\n")).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+        assert_eq!(fs::read_dir("seatwise.d").unwrap().count(), 1);
+        let screen = edit(&format!("{setup}y\n")).unwrap();
+        assert!(screen.contains("block audits") && screen.contains(":entra-read"));
+        assert!(!screen.contains("All directory assignments matched"));
+        let saved = fs::read_to_string(path).unwrap();
+        assert!(edit(&format!("{setup}y\n")).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), saved);
+        let reader = Reader::open("art", Provider::Entra).unwrap();
+        let check = reader.profile.direct_check.as_ref().unwrap();
+        assert_eq!(check.map_sha256, pin);
+        assert_eq!(check.report, Path::new("incoming/first.json"));
+        let mut input = &b"art\n3\n1\n:saved\n\n"[..];
+        let mut screen = Vec::new();
+        let mut ui = Terminal {
+            input: Some(&mut input),
+            out: &mut screen,
+            color: false,
+        };
+        guided(&mut ui, Provider::Entra).unwrap();
+        assert!(!check.report.exists());
+        reader
+            .collect_with(&mut ui, 1, &check.report, || {
+                let replies = [
+                    org(),
+                    app(),
+                    response(200, json!({"value":[grant()]})),
+                    app(),
+                ];
+                Ok((
+                    agent(HOST, "Bearer sample", replies, &Requests::default()),
+                    zeroize::Zeroizing::new("sample".into()),
+                ))
+            })
+            .unwrap();
+        let screen = String::from_utf8(screen).unwrap();
+        assert!(screen.contains("incoming/first.json") && screen.contains("Cancelled."));
+        assert!(check_output(&check.report).is_err());
+        assert_eq!(fs::read_to_string("exists.json").unwrap(), "original");
+    });
+}
+
+#[test]
 fn verifies_tenant_then_saves_only_complete_incoming_grants() {
     reader_workspace("entra-roles", || {
         fs::create_dir("seatwise.d").unwrap();

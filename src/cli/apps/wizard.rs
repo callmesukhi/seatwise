@@ -992,6 +992,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         }
     }
     let setting = ui.prompt("Choose a setting (Enter to cancel):")?;
+    let mut first_report = false;
     match setting.as_str() {
         "" => return Ok(()),
         "1" => source(ui, &mut profile)?,
@@ -1260,7 +1261,19 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 if map_sha256.is_empty() {
                     return Ok(());
                 }
-                let report = ui.prompt("Complete same-day IdP report JSON (Enter to cancel):")?;
+                let can_collect = !clear && setting == "18";
+                let mut report = ui.prompt(if can_collect {
+                    "Complete same-day IdP report JSON (:new to collect later, Enter to cancel):"
+                } else {
+                    "Complete same-day IdP report JSON (Enter to cancel):"
+                })?;
+                if report == ":new" {
+                    if !can_collect {
+                        return Err("supply a complete report for a replacement or group check".into());
+                    }
+                    first_report = true;
+                    report = ui.prompt("New private .json path for the first report (Enter to cancel):")?;
+                }
                 if report.is_empty() {
                     return Ok(());
                 }
@@ -1270,8 +1283,13 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                     report: report.into(),
                 });
                 profile.validate()?;
-                super::portfolio::check_directory(&profile)?;
-                writeln!(ui.out, "All directory assignments matched. No changes authorized.")?;
+                if first_report {
+                    super::directory_reader::check_first_report(&profile)?;
+                    writeln!(ui.out, "Map checked locally. No assignments verified. Saving will block audits, including scheduled audits, until the report matches the inventory and grants.")?;
+                } else {
+                    super::portfolio::check_directory(&profile)?;
+                    writeln!(ui.out, "All directory assignments matched. No changes authorized.")?;
+                }
             }
         }
         _ => return Err("choose an available subscription setting".into()),
@@ -1301,8 +1319,17 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         "Re-audit before review. Original formatting and comments will remain only in the backup."
     )?;
     if ui.confirm("Back up and replace this profile?", false)? {
+        let reader = first_report
+            .then(|| super::directory_reader::check_first_report(&profile))
+            .transpose()?;
         let backup = backup_and_save(path, &original, Some(&updated))?;
         writeln!(ui.out, "Saved. Original profile: {}", backup.display())?;
+        if let Some(command) = reader {
+            writeln!(
+                ui.out,
+                "Collect the first report with task 20, {command}, profile {key}. Choose :saved for the output path. Then run `seatwise app ownership {key} --saved-direct`."
+            )?;
+        }
     }
     Ok(())
 }
