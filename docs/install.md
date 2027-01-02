@@ -129,4 +129,14 @@ Substitute the executable path for `seatwise` in the guides. Use an absolute pat
 
 To update, review the [changes](../CHANGELOG.md). Follow the [archive upgrade steps](#upgrade-or-roll-back-an-archive-installation), or check out the revision you want and repeat the locked install. Recheck `seatwise --version` and `seatwise doctor` with your existing private policy. Generate new previews rather than carrying plans across builds.
 
-Before removing Seatwise, use the `logout` commands in your [provider guide](../README.md#choose-a-seat-owner) to forget any locally stored credentials. Include separate `--figma` entries, `app logout PROFILE` for each application reader, `activity logout` and `notify logout` if configured. Do this before changing connection settings. Revoke upstream access separately. Remove the installed executable, any rollback copy and the extracted archive directory, or run `cargo uninstall seatwise` for a Cargo install. Neither removes credentials or private files stored elsewhere. Retain or delete policies, exports and execution history according to your organization's policy.
+Before removing Seatwise, stop scheduled jobs and use the `logout` commands in your [provider guide](../README.md#choose-a-seat-owner) to forget locally stored credentials. Include separate `--figma` entries, `app logout PROFILE`, `app okta-users PROFILE --logout`, `app entra-roles PROFILE --logout`, `activity logout` and `notify logout` where configured. Do this before changing connection settings. Revoke upstream access separately.
+
+For an **archive installation**, open a terminal in a separate, [verified copy of the same archive](#verify-a-prerelease-archive). Replace `BINARY_SHA256` with the independently recorded digest of the installed **executable**, not the archive. This is a noninteractive removal, not a preview.
+
+| Linux or macOS | Windows PowerShell |
+|---|---|
+| `./seatwise install --remove BINARY_SHA256` | `.\seatwise.exe install --remove BINARY_SHA256` |
+
+Only `~/.local/bin/seatwise` or `%LOCALAPPDATA%\Seatwise\bin\seatwise.exe` is removed. The file must match both the supplied digest and the archive executable. Run this only in a trusted per-user directory with no concurrent installations. Seatwise moves the file into a new `.seatwise-remove` directory under `bin` and checks it again before deleting it. If interrupted, inspect that directory and the installation before retrying. Never discard a file whose identity is uncertain.
+
+Removal leaves the rollback copy, extracted archive, shell settings, keychain and workspaces alone. Manage those separately. To roll back after removal, first reinstall the same verified archive, then follow the [rollback steps](#upgrade-or-roll-back-an-archive-installation). For older archives without `--remove`, verify and remove the installed file manually. For package-managed installations use the original package manager, such as `cargo uninstall seatwise` for Cargo. Retain policies, exports and execution history according to your organization's policy.

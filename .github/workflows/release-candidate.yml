@@ -40,7 +40,7 @@ jobs:
           ref: fa7a88445b5ed92648a5b6d87fd1fd788bedf433
           path: target/previous
           persist-credentials: false
-      - name: Package and test the extracted CLI, upgrade and rollback
+      - name: Package and test the extracted CLI, removal, upgrade and rollback
         shell: bash
         run: |
           cargo build --locked --manifest-path target/previous/Cargo.toml --target-dir target/previous/target

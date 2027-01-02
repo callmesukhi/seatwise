@@ -1627,9 +1627,21 @@ fn bundled_installer_uses_only_the_current_user_and_refuses_overwrite() {
             plain(&["--welcome", operation, &hash]).status.code(),
             Some(2)
         );
+        assert_eq!(
+            plain(&["--remove", &hash, operation, &hash]).status.code(),
+            Some(2)
+        );
     }
+    assert_eq!(
+        plain(&["--remove", &hash, "--welcome"]).status.code(),
+        Some(2)
+    );
+    let remove = |expected: &str| plain(&["--remove", expected]);
+    assert!(!remove(&hash[..12]).status.success());
+    assert!(!remove(&"0".repeat(64)).status.success());
     fs::write(&checksum, format!("{}  {binary}\n", "0".repeat(64))).unwrap();
     assert!(!install().status.success());
+    assert!(!remove(&hash).status.success());
     fs::write(&checksum, format!("{hash}  {binary}\n")).unwrap();
     let output = Command::new(&dest).arg("--version").output().unwrap();
     assert_eq!(
@@ -1657,8 +1669,42 @@ fn bundled_installer_uses_only_the_current_user_and_refuses_overwrite() {
     assert_eq!(fs::read_to_string(&backup).unwrap(), "existing");
     assert_eq!(sha256(&fs::read(&dest).unwrap()), hash);
     assert!(!dest.with_file_name(".seatwise-install.tmp").exists());
+    let reservation = dest.with_file_name(".seatwise-remove");
+    fs::create_dir(&reservation).unwrap();
+    fs::write(reservation.join("installed"), "retain").unwrap();
+    assert!(!remove(&hash).status.success());
+    assert_eq!(
+        fs::read_to_string(reservation.join("installed")).unwrap(),
+        "retain"
+    );
+    fs::remove_file(reservation.join("installed")).unwrap();
+    fs::remove_dir(&reservation).unwrap();
+    let result = remove(&hash.to_ascii_uppercase());
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(!dest.exists() && !reservation.exists());
+    assert_eq!(fs::read_to_string(&backup).unwrap(), "existing");
+    assert!(text(&remove(&hash).stderr).contains("no installed executable"));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.0.join(binary), &dest).unwrap();
+        assert!(!remove(&hash).status.success() && dest.is_symlink());
+        fs::remove_file(&dest).unwrap();
+    }
+    assert!(plain(&[]).status.success());
+    let bin = dest.parent().unwrap();
+    fs::copy(&revision, bin.join("REVISION")).unwrap();
+    fs::copy(&checksum, bin.join("BINARY.sha256")).unwrap();
+    let self_removal = Command::new(&dest)
+        .args(["install", "--remove", &hash])
+        .env("HOME", &dir.0)
+        .env("LOCALAPPDATA", &dir.0)
+        .current_dir(&dir.0)
+        .output()
+        .unwrap();
+    assert!(text(&self_removal.stderr).contains("separate verified archive"));
     assert!(!rollback(&"0".repeat(64)).status.success());
     fs::write(&dest, "changed").unwrap();
+    assert!(!remove(&hash).status.success());
     assert!(!rollback(&previous).status.success());
     assert_eq!(fs::read_to_string(&dest).unwrap(), "changed");
     assert_eq!(fs::read_to_string(&backup).unwrap(), "existing");

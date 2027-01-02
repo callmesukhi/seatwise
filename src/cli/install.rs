@@ -44,6 +44,7 @@ pub(super) fn run(
     welcome: bool,
     upgrade_from: Option<&str>,
     rollback_to: Option<&str>,
+    remove: Option<&str>,
 ) -> Result<()> {
     let source = env::current_exe()?;
     let binary = format!("seatwise{}", env::consts::EXE_SUFFIX);
@@ -72,11 +73,41 @@ pub(super) fn run(
         if hash.eq_ignore_ascii_case(expected) {
             return Err("the previous and new executable checksums are identical".into());
         }
-    } else {
+    } else if remove.is_none() {
         fs::create_dir_all(&bin)?;
     }
-    if !bin.symlink_metadata()?.is_dir() {
+    if !bin
+        .symlink_metadata()
+        .map_err(|e| format!("cannot inspect {}: {e}", bin.display()))?
+        .is_dir()
+    {
         return Err("expected a regular per-user bin directory, not a link".into());
+    }
+    if let Some(expected) = remove {
+        if !hash.eq_ignore_ascii_case(expected) {
+            return Err("provide this archive's full executable SHA-256 for --remove".into());
+        }
+        let parent = bin.parent().ok_or("missing installation root")?;
+        if !parent.symlink_metadata()?.is_dir()
+            || source.canonicalize()?.parent() == Some(bin.canonicalize()?.as_path())
+        {
+            return Err(
+                "use a separate verified archive and an unlinked installation directory".into(),
+            );
+        }
+        if !target.try_exists()? {
+            return Err(format!("no installed executable at {}", target.display()).into());
+        }
+        if digest(&target)? != hash {
+            return Err("installed executable no longer matches this archive".into());
+        }
+        remove_checked(&bin, &target, &hash)?;
+        writeln!(ui.out, "Removed {}.", target.display())?;
+        writeln!(
+            ui.out,
+            "Rollback copies, workspaces, credentials and PATH are unchanged."
+        )?;
+        return Ok(());
     }
     if welcome && target.try_exists()? {
         if digest(&target)? != hash {
@@ -165,6 +196,50 @@ pub(super) fn run(
         target.display()
     )?;
     finish(ui, &source, &bin, revision, &hash, welcome)
+}
+
+fn remove_checked(bin: &Path, target: &Path, hash: &str) -> Result<()> {
+    // Recheck the actual file moved out of PATH, not a replacement at the original name.
+    let stage = bin.join(".seatwise-remove");
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&stage).map_err(|e| {
+        format!(
+            "cannot reserve removal directory {}; inspect before retrying: {e}",
+            stage.display()
+        )
+    })?;
+    let moved = stage.join("installed");
+    if let Err(e) = fs::rename(target, &moved) {
+        fs::remove_dir(&stage).map_err(|cleanup| {
+            format!(
+                "cannot move installed CLI: {e}; cannot remove {}: {cleanup}",
+                stage.display()
+            )
+        })?;
+        return Err(format!("cannot move installed CLI for removal: {e}").into());
+    }
+    let actual = digest(&moved).map_err(|e| {
+        format!(
+            "cannot verify the file retained at {}: {e}",
+            moved.display()
+        )
+    })?;
+    if actual != hash {
+        return Err(format!(
+            "installation changed; inspect the file retained at {}",
+            moved.display()
+        )
+        .into());
+    }
+    fs::remove_file(&moved).map_err(|e| format!("cannot remove {}: {e}", moved.display()))?;
+    fs::remove_dir(&stage)
+        .map_err(|e| format!("removed CLI, but cannot remove {}: {e}", stage.display()))?;
+    Ok(())
 }
 
 fn finish(

@@ -37,10 +37,10 @@ def environment(home):
     return env, folder / BINARY
 
 
-def run(binary, workspace, env, *args, expected=0):
+def run(binary, workspace, env, *args, refusal=None):
     result = subprocess.run([binary, *args], cwd=workspace, env=env, stdin=subprocess.DEVNULL,
                             capture_output=True, encoding="utf-8", timeout=60)
-    if result.returncode != expected or (expected and "without overwriting" not in result.stderr):
+    if result.returncode != (1 if refusal else 0) or (refusal and refusal not in result.stderr):
         raise ValueError(f"Unexpected result for {args[0]} (exit {result.returncode})")
     if args[0] != "install" and "@" in result.stdout + result.stderr:
         raise ValueError("Unexpected identity in redirected output")
@@ -89,7 +89,22 @@ def check_upgrade(home, candidate, pin, previous, old_pin, people):
     html = (workspace / "history.html").read_text(encoding="utf-8")
     if "2026-12-20" not in html or "example.com" in html:
         raise ValueError("Unexpected dashboard for the previous summary")
+
+    saved = {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()}
+    run(candidate, workspace, env, "install", "--remove", pin)
+    if (installed.exists() or installed.is_symlink()
+            or set(installed.parent.iterdir()) != {backup}
+            or {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()} != saved):
+        raise ValueError("Removal must leave the previous executable and workspace intact")
+    check_file(backup, old_pin)
+    run(candidate, workspace, env, "install")
+    check_file(installed, pin)
+    check_file(backup, old_pin)
+    if audit("reinstalled", "--app", "figma") != before:
+        raise ValueError("Reinstall changed the existing subscription's results")
     run(candidate, workspace, env, "install", "--rollback-to", old_pin)
+    run(candidate, workspace, env, "install", "--remove", pin,
+        refusal="installed executable no longer matches this archive")
     check_file(installed, old_pin)
     if backup.exists() or audit("rollback", *sample) != before or any(
             p.read_bytes() != data for p, data in originals.items()):
@@ -123,15 +138,19 @@ def rehearse(directory, version, revision, pin, previous, old_pin, sample):
         if ("17 assignments | 5 proposals | 5 need review | 7 kept" not in demo
                 or "raise next month's bill by USD 4.50" not in demo or any(empty.iterdir())):
             raise ValueError("Installed CLI failed the offline portfolio demo")
-        run(candidate, home, env, "install", expected=1)
+        run(candidate, home, env, "install", refusal="without overwriting")
+        run(candidate, home, env, "install", "--remove", old_pin, refusal="SHA-256 for --remove")
         check_file(installed, pin)
+        run(candidate, home, env, "install", "--remove", pin)
+        if any(installed.parent.iterdir()):
+            raise ValueError("Fresh removal left installation files behind")
     with TemporaryDirectory(prefix="seatwise upgrade ") as temp:
         counts = check_upgrade(Path(temp).resolve(), candidate, pin, previous, old_pin, people)
     return {
-        "kind": "installation_rehearsal", "version": 1, "os": sys.platform,
+        "kind": "installation_rehearsal", "version": 2, "os": sys.platform,
         "machine": platform.machine(), "revision": revision, "candidate": version,
         "binary_sha256": pin.lower(), "baseline": "0.2.0", "baseline_sha256": old_pin.lower(),
-        "audit": counts,
+        "audit": counts, "removal": {"fresh": True, "preserved_upgrade": True, "reinstalled": True},
     }
 
 

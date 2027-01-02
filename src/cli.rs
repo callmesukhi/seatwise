@@ -121,7 +121,7 @@ pub enum Command {
         #[arg(long)]
         show_proposals: bool,
     },
-    /// Install the CLI for this user from a verified, extracted release archive.
+    /// Install or remove the CLI for this user from a verified, extracted release archive.
     Install {
         /// Reuse an identical installation and offer the demo or a private workspace in a terminal.
         #[arg(long, conflicts_with_all = ["upgrade_from", "rollback_to"])]
@@ -132,6 +132,9 @@ pub enum Command {
         /// Restore this previous executable only if the installed CLI still matches this archive.
         #[arg(long, value_name = "SHA256", conflicts_with = "upgrade_from")]
         rollback_to: Option<String>,
+        /// Remove only the installed executable matching this archive and the supplied SHA-256.
+        #[arg(long, value_name = "SHA256", conflicts_with_all = ["welcome", "upgrade_from", "rollback_to"])]
+        remove: Option<String>,
     },
     /// Choose an application, browse capabilities or configure a local workspace.
     App(AppMenu),
@@ -562,6 +565,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             welcome,
             upgrade_from,
             rollback_to,
+            remove,
         } => {
             if cli.config != Path::new(DEFAULT_FILE_NAME) {
                 return Err("install does not use --config".into());
@@ -571,6 +575,7 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 *welcome,
                 upgrade_from.as_deref(),
                 rollback_to.as_deref(),
+                remove.as_deref(),
             )
         }
         Command::App(menu) => return apps::run(ui, &cli.config, menu),

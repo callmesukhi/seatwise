@@ -101,7 +101,7 @@ jobs:
           ref: fa7a88445b5ed92648a5b6d87fd1fd788bedf433
           path: target/previous
           persist-credentials: false
-      - name: Exercise native install, reinstall, upgrade and rollback
+      - name: Exercise native install, removal, reinstall, upgrade and rollback
         shell: bash
         run: |
           target=$(rustc -vV | tr -d '\r' | sed -n 's/^host: //p')

@@ -58,9 +58,10 @@ def prepare(directory, revision, evidence):
         _, digest, _, binary = verify(directory, revision, target, sources, pin["archive_sha256"])
         host, machine = HOSTS[target]
         expected = {
-            "kind": "installation_rehearsal", "version": 1, "os": host, "machine": machine,
+            "kind": "installation_rehearsal", "version": 2, "os": host, "machine": machine,
             "revision": revision, "candidate": version, "binary_sha256": binary,
             "baseline": "0.2.0", "baseline_sha256": pin["baseline_sha256"], "audit": SAMPLE_COUNTS,
+            "removal": {"fresh": True, "preserved_upgrade": True, "reinstalled": True},
         }
         report = read_record(evidence / f"{target}.json")
         # Compare JSON types too: Python treats false as equal to a count of zero.

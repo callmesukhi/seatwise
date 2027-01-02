@@ -218,7 +218,8 @@ class PackageDrafts(unittest.TestCase):
                 "os": host, "machine": machine, "revision": self.revision, "candidate": self.version,
                 "binary_sha256": hashlib.sha256(self.headers[target] + bytes(8192)).hexdigest(),
                 "baseline": "0.2.0", "baseline_sha256": baseline, "kind": "installation_rehearsal",
-                "version": 1, "audit": {"audited": 12, "changes": 3, "keeps": 5, "reviews": 4, "quarantined": 0},
+                "version": 2, "audit": {"audited": 12, "changes": 3, "keeps": 5, "reviews": 4, "quarantined": 0},
+                "removal": {"fresh": True, "preserved_upgrade": True, "reinstalled": True},
             }
             (self.evidence / f"{target}.json").write_text(json.dumps(result), encoding="ascii")
         (self.evidence / "pins.json").write_text(json.dumps(pins), encoding="ascii")
@@ -251,7 +252,16 @@ class PackageDrafts(unittest.TestCase):
         receipt.write_bytes(original.replace(b'"quarantined": 0', b'"quarantined": false'))
         with self.assertRaisesRegex(ValueError, "rehearsal"):
             self.prepare()
-        receipt.write_bytes(original.replace(b'"version": 1', b'"version": 2,"version": 1'))
+        legacy = json.loads(original)
+        legacy.pop("removal")
+        legacy["version"] = 1
+        receipt.write_text(json.dumps(legacy), encoding="ascii")
+        with self.assertRaisesRegex(ValueError, "rehearsal"):
+            self.prepare()
+        receipt.write_bytes(original.replace(b'"preserved_upgrade": true', b'"preserved_upgrade": false'))
+        with self.assertRaisesRegex(ValueError, "rehearsal"):
+            self.prepare()
+        receipt.write_bytes(original.replace(b'"version": 2', b'"version": 2,"version": 1'))
         with self.assertRaisesRegex(ValueError, "Duplicate field"):
             self.prepare()
         receipt.write_bytes(original)

@@ -180,6 +180,8 @@ Check [GitHub Releases](https://github.com/callmesukhi/seatwise/releases) for pr
 
 From a [verified development archive](docs/install.md#install-the-verified-cli-for-your-user), double-click `install.command` on macOS or `install.cmd` on Windows, or run `./seatwise install --welcome` on Linux. Try the demo or open a private workspace without changing `PATH`. You can reopen the launcher while the installed copy matches. These installers are not in v0.2.0.
 
+Keep the verified archive and its executable SHA-256 for [upgrades, rollback](docs/install.md#upgrade-or-roll-back-an-archive-installation) and [removal](docs/install.md#update-or-remove). Removing the CLI does not revoke credentials or erase audit history.
+
 To **build from source**, you'll need Git and Rust 1.85 or newer. Linux also needs `pkg-config` and OpenSSL development headers. See [installation](docs/install.md#prerequisites) for platform prerequisites and `PATH` help.
 
 ```sh
