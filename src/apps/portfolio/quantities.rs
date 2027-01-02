@@ -1,4 +1,4 @@
-//! Vary counts, never identities, on one reviewed subscription.
+//! Vary counts, never identities, on one reviewed invoice.
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -119,11 +119,11 @@ pub struct BlockedMix {
     pub limit: AllocationLimit,
 }
 
-/// All combinations of accepted counts on one subscription, priced together.
+/// All combinations of accepted counts on one invoice, priced together.
 /// Other selections on the same invoice stay fixed. No people are selected.
 #[derive(Debug, Serialize)]
 pub struct QuantityMix {
-    /// Catalog key for the subscription being varied.
+    /// Catalog key for a single subscription, or `agreement` when varying several.
     pub application: String,
     /// UTC inventory date of the invoice.
     pub as_of: String,
@@ -144,6 +144,24 @@ pub struct QuantityMix {
     pub estimates: Vec<MixEstimate>,
     /// Combinations excluded by an allocation limit.
     pub above_cap: Vec<BlockedMix>,
+}
+
+/// A joint forecast in request order, without profile or agreement names.
+#[derive(Debug, Serialize)]
+pub struct InvoiceMix {
+    /// One-based request position of the subscription for each source tier.
+    pub source_members: Vec<usize>,
+    /// Complete invoice totals, including members whose counts stayed fixed.
+    #[serde(flatten)]
+    pub comparison: QuantityMix,
+}
+
+pub(crate) struct QuantityMember<'a> {
+    pub key: &'a str,
+    pub licenses: Vec<&'a str>,
+    pub contract: &'a Contract,
+    pub accepted: &'a PricingInputs,
+    pub summary: &'a Summary,
 }
 
 impl Summary {
@@ -205,58 +223,65 @@ impl QuantitySource {
     }
 }
 
-impl QuantityMix {
-    /// Reject the comparison if any combination exceeded a contract cap.
-    pub fn require_all(&self) -> Result<(), &'static str> {
-        if let Some(blocked) = self.above_cap.first() {
-            return Err(PricingError::AboveCap(blocked.limit).message());
-        }
-        Ok(())
-    }
-
+impl InvoiceMix {
     // Only call with freshly checked decisions and the resulting accepted-only summaries.
     pub(crate) fn checked<'a>(
-        key: &str,
-        licenses: &[&str],
+        requested: &[QuantityMember<'_>],
         sheet: &DecisionSheet,
-        contract: &Contract,
-        accepted: &PricingInputs,
-        selected: &Summary,
         subscriptions: impl Iterator<Item = &'a Summary>,
     ) -> Result<Self, &'static str> {
-        if licenses.is_empty() {
-            return Err("specify at least one source tier");
-        }
+        let first = requested.first().ok_or("specify at least one profile")?;
+        let terms = first.summary.agreement.as_ref().map(|a| &a.terms);
+        let mut selected = BTreeSet::new();
+        let mut contributions = Vec::new();
         let mut sources = Vec::new();
+        let mut source_members = Vec::new();
+        let mut groups = Vec::new();
         let mut combinations = 1usize;
-        for (i, &license) in licenses.iter().enumerate() {
-            if licenses[..i].contains(&license) {
-                return Err("specify each source tier only once");
+        for (index, member) in requested.iter().enumerate() {
+            let summary = member.summary;
+            if !selected.insert((summary.application.as_str(), summary.workspace.as_str())) {
+                return Err("specify each profile only once; group its source tiers with commas");
             }
-            let source = QuantitySource::reviewed(key, license, sheet)?;
-            combinations = combinations
-                .checked_mul(source.accepted + 1)
-                .filter(|&n| n <= 4096)
-                .ok_or("more than 4096 quantity combinations; compare fewer tiers")?;
-            sources.push(source);
+            match &summary.agreement {
+                Some(share) if Some(&share.terms) == terms => {
+                    contributions.push((summary.as_of.as_str(), &share.minimums));
+                }
+                None if requested.len() == 1 => {}
+                _ => return Err("all requested profiles must share one agreement"),
+            }
+            if member.licenses.is_empty() {
+                return Err("specify at least one source tier per profile");
+            }
+            let start = sources.len();
+            for (i, &license) in member.licenses.iter().enumerate() {
+                if member.licenses[..i].contains(&license) {
+                    return Err("specify each source tier only once");
+                }
+                let source = QuantitySource::reviewed(member.key, license, sheet)?;
+                combinations = combinations
+                    .checked_mul(source.accepted + 1)
+                    .filter(|&n| n <= 4096)
+                    .ok_or("more than 4096 quantity combinations; compare fewer tiers")?;
+                sources.push(source);
+                source_members.push(index + 1);
+            }
+            groups.push((member, start..sources.len()));
         }
-        let destinations: BTreeSet<_> =
-            sources.iter().filter_map(|s| s.target.as_deref()).collect();
-        let share = selected.agreement.as_ref();
-        let mut members = Vec::new();
-        if let Some(share) = share {
+        // Prepaid seats belong to a subscription, even when the invoice pools quantities.
+        let destinations: BTreeSet<_> = sources
+            .iter()
+            .zip(&source_members)
+            .filter_map(|(s, &member)| Some((member - 1, s.target.as_deref()?)))
+            .collect();
+        let mut fixed = Vec::new();
+        if let Some(terms) = terms {
             for other in subscriptions {
-                if other.application == selected.application
-                    && other.workspace == selected.workspace
-                {
+                if selected.contains(&(other.application.as_str(), other.workspace.as_str())) {
                     continue;
                 }
-                if let Some(member) = other
-                    .agreement
-                    .as_ref()
-                    .filter(|m| m.terms.id == share.terms.id)
-                {
-                    members.push((
+                if let Some(member) = other.agreement.as_ref().filter(|m| m.terms.id == terms.id) {
+                    fixed.push((
                         other.as_of.as_str(),
                         member.before_agreement.as_ref(),
                         &member.minimums,
@@ -265,20 +290,24 @@ impl QuantityMix {
             }
         }
         let quote = |quantities: &[usize]| -> Result<_, PricingError> {
-            let held = sources.iter().zip(quantities).map(|(s, &quantity)| {
-                (
-                    s.license.as_str(),
-                    s.target.as_deref(),
-                    s.accepted - quantity,
-                )
-            });
-            let bill = contract.with_held_changes(accepted, held)?;
-            let (monthly, next, annual) = if let Some(share) = share {
-                let component = (selected.as_of.as_str(), Some(&bill), &share.minimums);
-                let invoice = match share
-                    .terms
-                    .project(members.iter().copied().chain([component]))?
-                {
+            let mut bills = Vec::with_capacity(groups.len());
+            for (member, range) in &groups {
+                let held = range.clone().map(|i| {
+                    let source = &sources[i];
+                    (
+                        source.license.as_str(),
+                        source.target.as_deref(),
+                        source.accepted - quantities[i],
+                    )
+                });
+                bills.push(member.contract.with_held_changes(member.accepted, held)?);
+            }
+            let (monthly, next, annual) = if let Some(terms) = terms {
+                let repriced = contributions
+                    .iter()
+                    .zip(&bills)
+                    .map(|(&(day, minimums), bill)| (day, Some(bill), minimums));
+                let invoice = match terms.project(fixed.iter().copied().chain(repriced))? {
                     Forecast::Priced(invoice) => invoice,
                     Forecast::AboveCap => {
                         return Err(PricingError::AboveCap(AllocationLimit::Agreement));
@@ -293,6 +322,7 @@ impl QuantityMix {
                     invoice.renewal_annual_savings_cents,
                 )
             } else {
+                let bill = &bills[0];
                 (
                     i128::from(bill.current_monthly_cents),
                     i128::from(bill.next_month_savings_cents),
@@ -303,7 +333,7 @@ impl QuantityMix {
                 quantity: quantities.iter().sum(),
                 destination_purchases: destinations
                     .iter()
-                    .map(|&tier| bill.inventory[tier].additional_needed)
+                    .map(|&(member, tier)| bills[member].inventory[tier].additional_needed)
                     .sum(),
                 next_month_savings_cents: next,
                 renewal_annual_savings_cents: annual,
@@ -356,18 +386,36 @@ impl QuantityMix {
                 .max_by_key(|e| e.total.rank())
                 .map(|e| e.quantities.clone())
         };
-        Ok(Self {
-            application: selected.application.clone(),
-            as_of: selected.as_of.clone(),
+        let comparison = QuantityMix {
+            application: if requested.len() == 1 {
+                first.summary.application.clone()
+            } else {
+                "agreement".into()
+            },
+            as_of: first.summary.as_of.clone(),
             sources,
-            subscriptions: members.len() + 1,
-            currency: contract.currency.clone(),
+            subscriptions: fixed.len() + requested.len(),
+            currency: first.contract.currency.clone(),
             current_monthly_cents,
             best_renewal_quantities: best(false).ok_or("missing quantity estimates")?,
             best_without_increase: best(true),
             estimates,
             above_cap,
+        };
+        Ok(Self {
+            source_members,
+            comparison,
         })
+    }
+}
+
+impl QuantityMix {
+    /// Reject the comparison if any combination exceeded a contract cap.
+    pub fn require_all(&self) -> Result<(), &'static str> {
+        if let Some(blocked) = self.above_cap.first() {
+            return Err(PricingError::AboveCap(blocked.limit).message());
+        }
+        Ok(())
     }
 
     pub(crate) fn single(self) -> Result<FeasibleQuantities, &'static str> {

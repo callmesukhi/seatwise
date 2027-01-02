@@ -2670,6 +2670,28 @@ def check_agreement(directory, run):
             or feasible["comparison"]["estimates"] != [held_tier]
             or feasible["comparison"]["best_renewal_quantity"] != 0):
         raise SystemExit("Over-cap quantities must not enter the shared invoice ranking")
+    # One more billable unit fits, but each subscription needs its own Basic purchase.
+    terms.write_text(example.split("```", 1)[0] + '\n[commitment]\nmaximum = 10\n'
+                     'tiers = ["custom/east/pro", "custom/west/pro", "custom/east/basic", "custom/west/basic"]\n',
+                     encoding="ascii")
+    run("audit", "--all", "--only", "east,west", "--report-details", "proposals", "--export", "pool-mix.json")
+    decisions = ("review", "--all", "--from", "pool-mix.json")
+    run(*decisions, "--decision-template", "--export", "pool-sheet.json")
+    response = json.loads((directory / "pool-sheet.json").read_bytes())
+    for item in response["items"]:
+        item.update(decision="accepted", reference="case-7")
+    reply = directory / "pool-reply.json"
+    reply.write_text(json.dumps(response), encoding="ascii")
+    flags = (*decisions, "--decisions", reply.name, "--sheet-sha256", hashlib.sha256(reply.read_bytes()).hexdigest(),
+             "--preview", "--quantities", "east:pro", "--quantities", "west:pro", "--json")
+    run(*flags, expected=1)
+    result = json.loads(run(*flags, "--feasible"))
+    mix = result["comparison"]
+    if (result["version"] != 2 or mix["source_members"] != [1, 2]
+            or mix["best_renewal_quantities"] != [0, 1] or mix["best_without_increase"] != [0, 0]
+            or mix["above_cap"] != [{"quantities": [1, 1], "limit": "agreement"}]
+            or [r["destination_purchases"] for r in mix["estimates"]] != [0, 1, 1]):
+        raise SystemExit("Pooled cap must admit either single purchase but never both")
     terms.write_bytes(original)
 
 

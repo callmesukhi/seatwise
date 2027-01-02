@@ -14808,7 +14808,7 @@ fn quantity_mix_reprices_a_pooled_invoice_without_moving_pending_seats() {
     }
     let (reply, pin) = request.sheet.export().unwrap();
     fs::write(dir.0.join("reply.json"), &reply).unwrap();
-    let run = |tiers: &str, flags: &[&str]| {
+    let preview_with_pin = |digest: &str, tiers: &str, flags: &[&str]| {
         run_in(
             &dir.0,
             &[
@@ -14820,7 +14820,7 @@ fn quantity_mix_reprices_a_pooled_invoice_without_moving_pending_seats() {
                     "--decisions",
                     "reply.json",
                     "--sheet-sha256",
-                    &pin,
+                    digest,
                     "--preview",
                     "--quantities",
                     tiers,
@@ -14830,6 +14830,7 @@ fn quantity_mix_reprices_a_pooled_invoice_without_moving_pending_seats() {
             .concat(),
         )
     };
+    let run = |tiers: &str, flags: &[&str]| preview_with_pin(&pin, tiers, flags);
     let tiers = "east:pro,plus";
     let strict = run(tiers, &["--json"]);
     assert!(!strict.status.success() && strict.stdout.is_empty());
@@ -14906,11 +14907,66 @@ fn quantity_mix_reprices_a_pooled_invoice_without_moving_pending_seats() {
     assert_eq!(all.estimates[3].total.destination_purchases, 2);
     assert_eq!(all.estimates[3].total.renewal_annual_savings_cents, 68400);
     assert_eq!(all.best_renewal_quantities, [0, 1]);
-    fs::write(dir.0.join("reply.json"), request.sheet.to_json().unwrap()).unwrap();
+    let (all_bytes, all_pin) = request.sheet.export().unwrap();
+    fs::write(dir.0.join("reply.json"), &all_bytes).unwrap();
     let stale = run(tiers, &["--feasible", "--json"]);
     assert!(!stale.status.success() && stale.stdout.is_empty());
-    fs::write(dir.0.join("reply.json"), reply).unwrap();
+    let invoice = |west: &str, flags: &[&str]| {
+        preview_with_pin(
+            &all_pin,
+            west,
+            &[&["--quantities", tiers][..], flags].concat(),
+        )
+    };
+    let west = "west:standard";
+    let strict = invoice(west, &["--json"]);
+    assert!(!strict.status.success() && strict.stdout.is_empty());
+    let result = invoice(west, &["--feasible", "--json"]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let offline = saved
+        .compare_invoice_mix(
+            day,
+            &request.audit_json,
+            &request.sheet,
+            &[("west", &["standard"]), ("east", &["pro", "plus"])],
+        )
+        .unwrap();
+    assert_eq!(report["kind"], "decision_quantity_mix");
+    assert_eq!(report["version"], 2);
+    assert_eq!(report["comparison"], json!(offline));
+    assert_eq!(offline.source_members, [1, 2, 2]);
+    let mix = offline.comparison;
+    assert_eq!(mix.application, "agreement");
+    assert_eq!(mix.best_renewal_quantities, [1, 0, 1]);
+    assert_eq!(mix.estimates.len(), 7);
+    assert_eq!(mix.estimates[6].total.renewal_annual_savings_cents, 68400);
+    assert_eq!(mix.estimates[6].total.destination_purchases, 2);
+    assert_eq!(
+        json!(mix.above_cap),
+        json!([{"quantities":[0,1,1],"limit":"agreement"}])
+    );
+    let screen = invoice(west, &["--feasible"]);
+    assert!(text(&screen.stdout).contains("Subscription 1: unassign standard"));
+    assert!(text(&screen.stdout).contains("Best renewal mix: 1,0,1"));
+    for private in ["case-7", "case-8", "suite", "east", "west", "@"] {
+        assert!(!text(&result.stdout).contains(private));
+        assert!(!text(&screen.stdout).contains(private));
+    }
+    for invalid in ["east:plus", "west:pro", "missing:standard"] {
+        let out = invoice(invalid, &["--feasible", "--json"]);
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+    assert_eq!(
+        invoice(west, &["--export", "mix.json"]).status.code(),
+        Some(2)
+    );
+    assert!(!dir.0.join("mix.json").exists());
+    assert_eq!(fs::read(dir.0.join("reply.json")).unwrap(), all_bytes);
     fs::write(dir.0.join("west.csv"), b"").unwrap();
+    let stale = invoice(west, &["--feasible", "--json"]);
+    assert!(!stale.status.success() && stale.stdout.is_empty());
+    fs::write(dir.0.join("reply.json"), reply).unwrap();
     let stale = run(tiers, &["--feasible", "--json"]);
     assert!(!stale.status.success() && stale.stdout.is_empty());
 }

@@ -721,30 +721,63 @@ impl<'a> Workspace<'a> {
         key: &str,
         licenses: &[&str],
     ) -> Result<super::QuantityMix, String> {
-        let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
-        let mut inputs = None;
+        Ok(self
+            .compare_invoice_mix(today, audit_json, sheet, &[(key, licenses)])?
+            .comparison)
+    }
+
+    /// Compare accepted counts across subscriptions on one complete invoice.
+    ///
+    /// Supply distinct profile keys with their source tiers in the desired order.
+    /// Multiple profiles must share an agreement. The 4096-combination limit and
+    /// review checks in [`Self::compare_quantity_mix`] apply to the entire request.
+    /// Counts never move prepaid seats between subscriptions or select people.
+    pub fn compare_invoice_mix(
+        &self,
+        today: Date,
+        audit_json: &[u8],
+        sheet: &super::decisions::DecisionSheet,
+        requested: &[(&str, &[&str])],
+    ) -> Result<super::InvoiceMix, String> {
+        let mut inputs = BTreeMap::new();
+        for &(key, _) in requested {
+            let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+            inputs.insert(
+                (profile.application.clone(), profile.workspace.clone()),
+                None,
+            );
+        }
         let portfolio = self.decision_scenario(
             today,
             audit_json,
             sheet,
             false,
-            Some(Details::Quantities(profile.scope(), &mut inputs)),
+            Some(Details::Quantities(&mut inputs)),
         )?;
-        let selected = portfolio
-            .subscriptions
-            .iter()
-            .find(|s| s.application == profile.application && s.workspace == profile.workspace)
-            .ok_or("missing subscription")?;
-        Ok(super::QuantityMix::checked(
-            key,
-            licenses,
+        let mut members = Vec::new();
+        for &(key, licenses) in requested {
+            let profile = &self.profiles[key].0;
+            let summary = portfolio
+                .subscriptions
+                .iter()
+                .find(|s| s.application == profile.application && s.workspace == profile.workspace)
+                .ok_or("missing subscription")?;
+            members.push(super::QuantityMember {
+                key,
+                licenses: licenses.to_vec(),
+                contract: profile
+                    .contract
+                    .as_ref()
+                    .ok_or("expected a mapped profile with a contract")?,
+                accepted: inputs[&(profile.application.clone(), profile.workspace.clone())]
+                    .as_ref()
+                    .ok_or("expected a mapped subscription")?,
+                summary,
+            });
+        }
+        Ok(super::InvoiceMix::checked(
+            &members,
             sheet,
-            profile
-                .contract
-                .as_ref()
-                .ok_or("expected a mapped profile with a contract")?,
-            &inputs.ok_or("expected a mapped subscription")?,
-            selected,
             portfolio.subscriptions.iter(),
         )?)
     }

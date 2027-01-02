@@ -154,7 +154,9 @@ Use `seatwise contracts outlook --from portfolio.json --within 90` to [group for
 
 After reviewers respond, add `--preview --notice-within 90` to `review --all --from proposals.json --decisions reviewed.decisions.json` (**24**, then `:outlook`). This [recalculates renewals from today](docs/applications.md#plan-renewals-after-review) using only accepted changes, while keeping pending and declined seats on the bill.
 
-To [compare accepted quantities](docs/applications.md#compare-accepted-quantities), use `--preview --quantities sample:pro` instead (**24**, then `:quantities`). See which count offers the largest reduction at renewal and which avoids a higher bill next month. Add `--feasible` (or choose `:feasible`) to rank only counts that fit the contract. If two tiers compete for the same spare seat, [price them together](docs/applications.md#compare-competing-tiers) with `--quantities desk:pro,plus`. Seatwise reprices the complete invoice without choosing people or changing decisions.
+To [compare accepted quantities](docs/applications.md#compare-accepted-quantities), use `--preview --quantities sample:pro` instead (**24**, then `:quantities`). See which count offers the largest reduction at renewal and which avoids a higher bill next month. Add `--feasible` (or choose `:feasible`) to rank only counts that fit the contract.
+
+If two tiers compete for the same spare seat, [price them together](docs/applications.md#compare-competing-tiers) with `--quantities desk:pro,plus`. For [subscriptions sharing an invoice](docs/applications.md#compare-subscriptions-on-one-invoice), use `--quantities east:pro --quantities west:pro`. Seatwise keeps each subscription's stock separate without choosing people or changing decisions.
 
 [Reconcile paid invoices](docs/applications.md#reconcile-paid-invoices) independently of projections. Use `contracts reconcile --invoices paid.csv --from-month 2025-01 --through-month 2025-03` to spot missing months and total confirmed savings by currency. Before regrouping subscriptions, [save the old billing scope](docs/applications.md#when-invoices-change) so earlier months still count the right invoices.
 

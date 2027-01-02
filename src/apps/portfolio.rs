@@ -28,8 +28,9 @@ pub use history::{
 pub use notices::{DecisionForecast, Notice, NoticeBand, Notices, RenewalOutlook};
 pub use ownership::{AssignmentComparison, PortfolioOwnership};
 pub use proposals::{Proposal, Review};
+pub(crate) use quantities::QuantityMember;
 pub use quantities::{
-    BlockedMix, BlockedQuantity, FeasibleQuantities, MixEstimate, QuantityComparison,
+    BlockedMix, BlockedQuantity, FeasibleQuantities, InvoiceMix, MixEstimate, QuantityComparison,
     QuantityEstimate, QuantityMix, QuantitySource,
 };
 use readiness::EvaluationError;
@@ -175,7 +176,7 @@ enum Details<'a> {
     Proposals(&'a mut BySubscription<Proposal>),
     FollowUps(&'a mut BySubscription<FollowUp>),
     Records(Scope<'a>, &'a mut Vec<serde_json::Value>),
-    Quantities(Scope<'a>, &'a mut Option<PricingInputs>),
+    Quantities(&'a mut BTreeMap<(String, String), Option<PricingInputs>>),
     Baselines(&'a mut Baselines),
     Archive(&'a mut decisions::ArchiveBuilder),
 }
@@ -228,11 +229,9 @@ fn evaluate(
                         records.extend(rows.iter().map(|row| handoff::audit_record(row, false)));
                     }
                 }
-                Details::Quantities(target, inputs) => {
-                    if target.application == m.scope.application
-                        && target.workspace == m.scope.workspace
-                    {
-                        **inputs = Some(
+                Details::Quantities(targets) => {
+                    if let Some(inputs) = targets.get_mut(&scope) {
+                        *inputs = Some(
                             summary.quantity_inputs(
                                 m.contract
                                     .ok_or("expected a mapped profile with a contract")?,

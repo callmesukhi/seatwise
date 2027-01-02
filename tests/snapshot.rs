@@ -140,6 +140,95 @@ fn quantity_mix_competes_for_one_destination_and_limits_the_full_grid() {
 }
 
 #[test]
+fn invoice_quantities_share_the_cap_but_not_the_destination_inventory() {
+    use seatwise::apps::{contracts::AllocationLimit, portfolio::Workspace};
+
+    let day = "2026-12-20".parse().unwrap();
+    let compare = |requested: &[(&str, &[&str])], maximum: u32, spare: u32, west_date: &str| {
+        let terms = format!(
+            "id='suite'\ncurrency='USD'\nfixed_monthly_cents=200\n\
+            members=['custom/east','custom/west','custom/held']\n\
+            [commitment]\nmaximum={maximum}\n\
+            tiers=['custom/east/pro','custom/west/pro','custom/east/basic','custom/west/basic']"
+        );
+        let mut files = BTreeMap::from([("seatwise.d/agreements/suite.toml".to_owned(), terms)]);
+        for (key, price, stock) in [
+            ("east", 2000, spare),
+            ("west", 3500, 0),
+            ("held", 1000, 0),
+            ("outside", 1500, 0),
+        ] {
+            let date = if key == "west" {
+                west_date
+            } else {
+                "2026-12-20"
+            };
+            let binding = if key == "outside" {
+                ""
+            } else {
+                "agreement='suite'\n"
+            };
+            files.insert(format!("seatwise.d/{key}.toml"), format!(
+                "version=1\napplication='custom'\nworkspace='{key}'\nas_of='{date}'\ncsv='{key}.csv'\n{binding}\
+                policy.owner='manual'\npolicy.licenses.basic.inactive='keep'\n\
+                policy.licenses.pro={{inactive='downgrade',target='basic'}}\n\
+                contract.currency='USD'\ncontract.model='prepaid'\n\
+                contract.tiers.pro={{monthly_cents={price},purchased=1}}\n\
+                contract.tiers.basic={{monthly_cents=500,purchased={stock}}}"
+            ));
+            files.insert(format!("{key}.csv"), format!(
+                "email,license,protected,assigned_on,last_active\n{key}@example.com,pro,false,2020-01-01,2020-02-02\n"
+            ));
+        }
+        let workspace = Workspace::from_files(
+            files
+                .iter()
+                .map(|(path, bytes)| (path.as_str(), bytes.as_bytes())),
+        )
+        .unwrap();
+        let mut review = workspace.decision_template(day).unwrap();
+        for key in ["east", "west", "outside"] {
+            review
+                .sheet
+                .record(key, 2, Decision::Accepted, Some("case-7"))
+                .unwrap();
+        }
+        workspace.compare_invoice_mix(day, &review.audit_json, &review.sheet, requested)
+    };
+    let east = ("east", &["pro"][..]);
+    let west = ("west", &["pro"][..]);
+    let both = [east, west];
+    let date = "2026-12-20";
+    let invoice = compare(&both, 3, 0, date).unwrap();
+    assert_eq!(invoice.source_members, [1, 2]);
+    let mix = invoice.comparison;
+    assert_eq!(mix.subscriptions, 3);
+    assert_eq!(mix.current_monthly_cents, 6700);
+    assert_eq!(mix.best_renewal_quantities, [0, 1]);
+    assert_eq!(mix.best_without_increase, Some(vec![0, 0]));
+    assert_eq!(mix.estimates.len(), 3);
+    assert_eq!(mix.estimates[1].total.renewal_annual_savings_cents, 36000);
+    assert_eq!(mix.estimates[2].total.renewal_annual_savings_cents, 18000);
+    assert_eq!(mix.above_cap[0].quantities, [1, 1]);
+    assert_eq!(mix.above_cap[0].limit, AllocationLimit::Agreement);
+    assert!(mix.require_all().is_err());
+
+    let roomy = compare(&both, 4, 0, date).unwrap().comparison;
+    roomy.require_all().unwrap();
+    assert_eq!(roomy.estimates[3].total.destination_purchases, 2);
+    assert_eq!(roomy.estimates[3].total.next_month_savings_cents, -1000);
+    let local = compare(&[west, east], 4, 1, date).unwrap().comparison;
+    assert_eq!(local.best_without_increase, Some(vec![0, 1]));
+    assert_eq!(local.estimates[2].total.destination_purchases, 1);
+    assert_eq!(local.estimates[3].total.destination_purchases, 1);
+    assert!(compare(&[east, ("outside", &["pro"])], 4, 0, date).is_err());
+    assert!(compare(&[east, east], 4, 0, date).is_err());
+    assert!(compare(&[east, ("held", &["pro"])], 4, 0, date).is_err());
+    assert!(compare(&both, 4, 0, "2026-12-19").is_err());
+    assert!(compare(&[], 4, 0, date).is_err());
+}
+
+#[test]
 fn feasible_quantities_require_a_priced_baseline_and_distinguish_contract_limits() {
     use seatwise::apps::{contracts::AllocationLimit, portfolio::Workspace};
 

@@ -19,7 +19,7 @@ use super::{
 use crate::apps::contracts::{Contract, PricingInputs};
 use crate::apps::evidence::retain_proposals;
 use crate::apps::portfolio::{
-    PORTFOLIO_LIMIT, Proposal, QuantityMix,
+    InvoiceMix, PORTFOLIO_LIMIT, Proposal, QuantityMember,
     decisions::{Decision, DecisionSheet, Item, Movement},
 };
 use crate::cli::managed::{hex_digest, read_artifact};
@@ -106,7 +106,7 @@ pub(super) enum Capture<'a> {
 
 enum Mode<'a> {
     Review {
-        quantity_profile: Option<&'a str>,
+        quantities: &'a [(String, String)],
     },
     Snapshot {
         middleware: bool,
@@ -238,25 +238,31 @@ enum Output<'a> {
     Quantities {
         json: bool,
         feasible: bool,
-        profile: String,
-        licenses: String,
+        groups: Vec<(String, String)>,
     },
     Export(&'a Path),
     Guided,
 }
 
-fn quantities(value: &str, json: bool, feasible: bool) -> Result<Output<'static>> {
-    let (profile, licenses) = value
-        .split_once(':')
-        .filter(|(key, tiers)| {
-            crate::apps::valid_key(key) && tiers.split(',').all(crate::apps::valid_key)
-        })
-        .ok_or("expected profile:license or profile:license,license for mapped source tiers")?;
+fn quantities<'a>(
+    values: impl Iterator<Item = &'a str>,
+    json: bool,
+    feasible: bool,
+) -> Result<Output<'static>> {
+    let mut groups = Vec::new();
+    for value in values {
+        let (profile, licenses) = value
+            .split_once(':')
+            .filter(|(key, tiers)| {
+                crate::apps::valid_key(key) && tiers.split(',').all(crate::apps::valid_key)
+            })
+            .ok_or("expected profile:license or profile:license,license for mapped source tiers")?;
+        groups.push((profile.into(), licenses.into()));
+    }
     Ok(Output::Quantities {
         json,
         feasible,
-        profile: profile.into(),
-        licenses: licenses.into(),
+        groups,
     })
 }
 
@@ -287,13 +293,17 @@ pub(super) fn run(ui: &mut Terminal<'_>, from: &Path, options: &Handoff) -> Resu
             replies: Replies::parse(&options.collect_decisions)?,
         },
         (false, Some(path)) => Output::Export(path),
-        (false, None) if options.preview => match (options.notice_within, &options.quantities) {
-            (_, Some(tier)) => quantities(tier, options.json, options.feasible)?,
-            (Some(within), None) => Output::Outlook {
+        (false, None) if options.preview && !options.quantities.is_empty() => quantities(
+            options.quantities.iter().map(String::as_str),
+            options.json,
+            options.feasible,
+        )?,
+        (false, None) if options.preview => match options.notice_within {
+            Some(within) => Output::Outlook {
                 json: options.json,
                 within,
             },
-            (None, None) => Output::Preview {
+            None => Output::Preview {
                 json: options.json,
                 by_application: options.by_application,
             },
@@ -390,9 +400,9 @@ fn process(
         include_access_loss,
         &mut summary,
         Mode::Review {
-            quantity_profile: match &output {
-                Output::Quantities { profile, .. } => Some(profile),
-                _ => None,
+            quantities: match &output {
+                Output::Quantities { groups, .. } => groups,
+                _ => &[],
             },
         },
     )?;
@@ -438,21 +448,27 @@ fn process(
         Output::Quantities {
             json,
             feasible,
-            profile,
-            licenses,
+            groups,
         } => {
-            let selected = scenarios
-                .get(profile.as_str())
-                .ok_or("profile not in this audit")?;
-            let (contract, inputs) =
-                quantity_inputs.ok_or("expected a mapped profile with a contract")?;
-            let report = QuantityMix::checked(
-                &profile,
-                &licenses.split(',').collect::<Vec<_>>(),
+            let mut members = Vec::new();
+            for (key, licenses) in &groups {
+                let selected = scenarios
+                    .get(key.as_str())
+                    .ok_or("profile not in this audit")?;
+                let (contract, accepted) = quantity_inputs
+                    .get(key.as_str())
+                    .ok_or("expected a mapped profile with a contract")?;
+                members.push(QuantityMember {
+                    key,
+                    licenses: licenses.split(',').collect(),
+                    contract,
+                    accepted,
+                    summary: &selected.summary,
+                });
+            }
+            let invoice = InvoiceMix::checked(
+                &members,
                 sheet.as_ref().ok_or(MISMATCH)?,
-                &contract,
-                &inputs,
-                &selected.summary,
                 scenarios.values().map(|s| &s.summary),
             )?;
             if super::today() != review_day {
@@ -461,12 +477,12 @@ fn process(
                 );
             }
             if !feasible {
-                report.require_all()?;
+                invoice.comparison.require_all()?;
             }
-            if report.sources.len() > 1 {
-                return portfolio::display_quantity_mix(ui, &summary, &report, json);
+            if invoice.comparison.sources.len() > 1 {
+                return portfolio::display_quantity_mix(ui, &summary, &invoice, json);
             }
-            let report = report.single()?;
+            let report = invoice.comparison.single()?;
             return portfolio::display_quantities(
                 ui,
                 &summary,
@@ -588,7 +604,7 @@ struct Checked<'a> {
     scenarios: BTreeMap<&'a str, portfolio::Scenario>,
     worklists: BTreeMap<&'a str, Value>,
     profiles: BTreeMap<String, snapshot::Entry>,
-    quantity_inputs: Option<(Contract, PricingInputs)>,
+    quantity_inputs: BTreeMap<&'a str, (Contract, PricingInputs)>,
 }
 
 fn recheck<'a>(
@@ -727,18 +743,18 @@ fn recheck<'a>(
             checked.worklists.insert(key.as_str(), work);
             projection
         };
-        if matches!(mode, Mode::Review { quantity_profile: Some(target) } if target == key) {
+        if matches!(mode, Mode::Review { quantities } if quantities.iter().any(|(target, _)| target == key))
+        {
             let contract = profile
                 .contract
-                .as_ref()
                 .ok_or("expected a mapped profile with a contract")?;
             let inputs = projection.quantity_inputs(
-                contract,
+                &contract,
                 &evaluation.rows,
                 date,
                 evaluation.usage.as_deref(),
             )?;
-            checked.quantity_inputs = profile.contract.map(|contract| (contract, inputs));
+            checked.quantity_inputs.insert(key, (contract, inputs));
         }
         checked.scenarios.insert(
             key.as_str(),
@@ -808,12 +824,16 @@ pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, by_profile: bool) -> R
             }
             let output = if matches!(response.as_str(), ":quantities" | ":feasible") {
                 let tier = ui.prompt(
-                    "Profile and source tiers (profile:pro or profile:pro,plus, Enter to cancel):",
+                    "Source tiers on one invoice (desk:pro,plus or east:pro west:pro, Enter to cancel):",
                 )?;
                 if tier.is_empty() {
                     return Ok(());
                 }
-                quantities(&tier, false, response == ":feasible")?
+                quantities(
+                    tier.split_ascii_whitespace(),
+                    false,
+                    response == ":feasible",
+                )?
             } else if response == ":outlook" {
                 Output::Outlook {
                     json: false,

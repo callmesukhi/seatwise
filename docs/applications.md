@@ -379,7 +379,23 @@ The USD 60 baseline comes from not renewing the unused Basic seat. Moving only P
 
 Each listed tier must be distinct and have at least one accepted change. All other decisions stay fixed on the complete invoice. Seatwise prices every combination up to **4,096**, counting zero on each tier: two tiers with 63 acceptances each give 64 x 64 combinations. Larger requests fail without sampling. Choose fewer tiers to narrow the question. All zeros must fit, and without `--feasible` any cap violation stops the preview.
 
-With multiple tiers, `--json` returns `decision_quantity_mix` v1. `comparison.sources` gives the order for every `quantities` array, including those in `comparison.above_cap`. Each row in `comparison.estimates` includes the total `quantity`, counts purchases once per distinct destination and measures incremental savings against all zeros. `best_renewal_quantities` and `best_without_increase` use the single-tier ranking with the fewest total moves, then the smaller count at the first differing position. The screen summarizes large comparisons. Neither format identifies people or changes their approvals.
+With multiple tiers on one profile, `--json` returns `decision_quantity_mix` v1. `comparison.sources` gives the order for every `quantities` array, including those in `comparison.above_cap`. Each row in `comparison.estimates` includes the total `quantity`, counts purchases once per distinct destination and measures incremental savings against all zeros. `best_renewal_quantities` and `best_without_increase` use the single-tier ranking with the fewest total moves, then the smaller count at the first differing position. The screen summarizes large comparisons. Neither format identifies people or changes their approvals.
+
+### Compare subscriptions on one invoice
+
+When two subscriptions compete for the last unit under a [shared cap](#quantity-commitments-across-subscriptions), separate previews can each recommend zero because they assume the other subscription has already used it. Repeat `--quantities` once per profile to price both decisions together. In **24** after `:feasible`, enter `east:pro west:pro` on one line.
+
+```sh
+seatwise review --all --from proposals.json --decisions reviewed.decisions.json \
+  --sheet-sha256 RESPONSE_SHA256 --preview \
+  --quantities east:pro --quantities west:pro --feasible --json
+```
+
+Suppose East and West each have one prepaid Pro seat, at USD 20 and USD 35 per month respectively. Each accepted downgrade needs a USD 5 Basic seat. The two prepaid seats still count against a shared maximum of three, so only one purchase fits. The best renewal mix is `0,1`: moving West offers USD 360 a year at renewal versus USD 180 for East. **Both raise next month's bill by USD 5.** Only `0,0` avoids that increase. With a cap of four, `1,1` needs two purchases. A spare in East cannot cover West.
+
+All requested profiles must belong to the same agreement. Include every member in the original audit, with inventories dated the same day. Unlisted members keep their reviewed assignments. The invoice floor, fees and pooled commitment apply once. The 4,096 combination limit covers the entire request, and the all-zero option must fit. Omit `--feasible` to reject the whole comparison if any combination exceeds a cap.
+
+With multiple profiles, `decision_quantity_mix` v2 sets `comparison.application` to `agreement`. `comparison.source_members` identifies which selector each source belongs to, starting at one. For `--quantities east:pro,plus --quantities west:pro`, `[1,1,2]` means East Pro, East Plus, West Pro. Keep the request order with the results: neither the JSON nor the screen includes profile, workspace or agreement names.
 
 ### Check a reply without the workspace
 

@@ -25,7 +25,7 @@ use crate::apps::{
     evidence::{Action, Finding, Outcome},
     portfolio::{
         ApplicationHistory, ApplicationOverview, BlockedQuantity, CostChange, Costs, History,
-        InputStatus, PortfolioOwnership, Prepaid, Proposal, QuantityComparison, QuantityMix,
+        InputStatus, InvoiceMix, PortfolioOwnership, Prepaid, Proposal, QuantityComparison,
         RenewalOutlook, ScheduleChecks, ScheduleGuard, Totals, Trend,
         document::{Document, SUMMARY_LIMIT_MIB},
         figma, report_versions, totals,
@@ -1075,24 +1075,36 @@ const ALLOCATION_LIMITS: [(AllocationLimit, &str); 3] = [
 pub(super) fn display_quantity_mix(
     ui: &mut Terminal<'_>,
     decisions: &super::handoff::decisions::Summary,
-    report: &QuantityMix,
+    invoice: &InvoiceMix,
     json: bool,
 ) -> Result<()> {
+    let report = &invoice.comparison;
+    let multiple = invoice.source_members.last().is_some_and(|&n| n > 1);
     if json {
         #[derive(Serialize)]
-        struct Preview<'a> {
+        struct Preview<'a, T> {
             kind: &'static str,
             version: u8,
             decisions: &'a super::handoff::decisions::Summary,
-            comparison: &'a QuantityMix,
+            comparison: &'a T,
         }
-        let preview = Preview {
-            kind: "decision_quantity_mix",
-            version: 1,
-            decisions,
-            comparison: report,
+        let kind = "decision_quantity_mix";
+        let preview = if multiple {
+            serde_json::to_string(&Preview {
+                kind,
+                version: 2,
+                decisions,
+                comparison: invoice,
+            })?
+        } else {
+            serde_json::to_string(&Preview {
+                kind,
+                version: 1,
+                decisions,
+                comparison: report,
+            })?
         };
-        writeln!(ui.out, "{}", serde_json::to_string(&preview)?)?;
+        writeln!(ui.out, "{preview}")?;
         return Ok(());
     }
     decisions.display(ui)?;
@@ -1109,10 +1121,15 @@ pub(super) fn display_quantity_mix(
         ui.out,
         "Counts in this order (other accepted changes stay fixed):"
     )?;
-    for source in &report.sources {
+    for (source, member) in report.sources.iter().zip(&invoice.source_members) {
+        let label = if multiple {
+            format!("Subscription {member}: ")
+        } else {
+            String::new()
+        };
         writeln!(
             ui.out,
-            "  {} {}{} | {} accepted",
+            "  {label}{} {}{} | {} accepted",
             source.action.key(),
             source.license,
             source
