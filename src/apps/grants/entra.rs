@@ -2,6 +2,10 @@
 
 mod groups;
 pub use groups::EntraGroupComparison;
+#[cfg(feature = "cli")]
+mod live;
+#[cfg(feature = "cli")]
+pub(crate) use live::EntraReader;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -55,6 +59,8 @@ impl Mapping {
             return Err(MAPPING);
         }
         let mapping: Self = table.try_into().map_err(|_| MAPPING)?;
+        let mut ids = BTreeSet::new();
+        let mut values = BTreeSet::new();
         if mapping.version != 1
             || mapping.application != scope.application
             || mapping.workspace != scope.workspace
@@ -62,6 +68,17 @@ impl Mapping {
             || mapping.service_principal_id == mapping.tenant_id
             || policy.is_some_and(|p| mapping.roles.keys().ne(p.licenses.keys()))
             || mapping.roles.keys().any(|tier| !valid_key(tier))
+            || mapping.roles.values().any(|role| {
+                role.value.is_empty()
+                    || role.value.starts_with('.')
+                    || role.value.len() > 120
+                    || !role
+                        .value
+                        .bytes()
+                        .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'))
+                    || !values.insert(role.value.to_ascii_lowercase())
+                    || !ids.insert(&role.id)
+            })
             || !direct::supports(scope.application)
         {
             return Err(MAPPING);
@@ -140,6 +157,33 @@ impl EntraRoles {
     }
 }
 
+impl Resource {
+    fn validate(&self, mapping: &Mapping) -> Result<BTreeSet<&ObjectId>, &'static str> {
+        if self.id != mapping.service_principal_id
+            || self.service_principal_type != "Application"
+            || !self.account_enabled
+            || !self.app_role_assignment_required
+        {
+            return Err(INVALID);
+        }
+        let expected: BTreeMap<_, _> = mapping.roles.values().map(|r| (&r.id, &r.value)).collect();
+        let mut ids = BTreeSet::new();
+        for role in &self.app_roles {
+            if !role.is_enabled
+                || role.allowed_member_types != ["User"]
+                || !ids.insert(&role.id)
+                || expected.get(&role.id).copied() != Some(&role.value)
+            {
+                return Err(MAPPING);
+            }
+        }
+        if ids.len() != expected.len() {
+            return Err(MAPPING);
+        }
+        Ok(ids)
+    }
+}
+
 impl Export {
     fn named(raw: &serde_json::Value) -> bool {
         raw["service_principal"]["appRoles"]
@@ -171,47 +215,17 @@ impl Export {
             || self.as_of != date.to_string()
             || !self.complete
             || self.tenant_id != mapping.tenant_id
-            || resource.id != mapping.service_principal_id
-            || resource.service_principal_type != "Application"
-            || !resource.account_enabled
-            || !resource.app_role_assignment_required
         {
             return Err(INVALID);
         }
-        let mut definitions = BTreeMap::new();
-        let mut values = BTreeSet::new();
-        for role in resource.app_roles {
-            if !role.is_enabled
-                || role.allowed_member_types != ["User"]
-                || role.value.is_empty()
-                || role.value.starts_with('.')
-                || role.value.len() > 120
-                || !role
-                    .value
-                    .bytes()
-                    .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'))
-                || !values.insert(role.value.to_ascii_lowercase())
-                || definitions.insert(role.id, role.value).is_some()
-            {
-                return Err(MAPPING);
-            }
-        }
-        let mut mapped = BTreeSet::new();
-        for role in mapping.roles.values() {
-            if definitions.get(&role.id) != Some(&role.value) || !mapped.insert(&role.id) {
-                return Err(MAPPING);
-            }
-        }
-        if mapped.len() != definitions.len() {
-            return Err(MAPPING);
-        }
+        let definitions = resource.validate(mapping)?;
         let mut observed = BTreeMap::new();
         for grant in direct::records(self.pages, self.total).ok_or(INVALID)? {
             if grant.principal_type != principal_type
                 || grant.resource_id != resource.id
                 || grant.principal_id == resource.id
                 || grant.principal_id == self.tenant_id
-                || !definitions.contains_key(&grant.app_role_id)
+                || !definitions.contains(&grant.app_role_id)
                 || observed
                     .insert(grant.principal_id.to_string(), grant)
                     .is_some()

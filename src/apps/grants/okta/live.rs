@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use ureq::Agent;
 
-use super::{BTreeSet, Date, Deserialize, Export, MapAccess, Mapping, Owner, Visitor, de};
+use super::{BTreeSet, Date, Deserialize, Export, MapAccess, Mapping, Owner, Visitor, de, direct};
 use crate::{apps::Profile, http};
 
 const RESPONSE: &str = "invalid or incomplete Okta application response";
@@ -89,28 +89,12 @@ fn cursor(url: &str) -> Result<&str, &'static str> {
 
 impl OktaReader {
     pub(crate) fn new(profile: &Profile, bytes: &[u8]) -> Result<Self, &'static str> {
-        let policy = profile
-            .policy
-            .as_ref()
-            .filter(|p| p.owner == Owner::Okta)
-            .ok_or("expected a mapped profile with an Okta owner")?;
-        profile
-            .direct_check
-            .as_ref()
-            .ok_or("configure a pinned direct_check for Okta first")?
-            .check_map(bytes)?;
+        let policy = direct::reader_policy(profile, Owner::Okta, bytes)?;
         Ok(Self(Mapping::parse(bytes, profile.scope(), Some(policy))?))
     }
 
     pub(crate) fn account(&self) -> String {
         format!("{} / app {}", self.0.domain, self.0.app_id)
-    }
-
-    pub(crate) fn check_count(count: usize) -> Result<(), &'static str> {
-        if !(1..=MAX_PAGES * 500).contains(&count) {
-            return Err("provide an independent total of 1 to 50000 direct Okta app users");
-        }
-        Ok(())
     }
 
     pub(crate) fn fetch(
@@ -120,26 +104,15 @@ impl OktaReader {
         day: Date,
         expected: usize,
     ) -> Result<Vec<u8>, &'static str> {
-        Self::check_count(expected)?;
+        direct::check_reader_count(expected)?;
         let auth = http::authorization("Bearer", token).ok_or("invalid Okta OAuth token")?;
         let get = |url: &str| {
-            let response = agent
-                .get(url)
-                .header("Authorization", auth.clone())
-                .header("Accept", "application/json")
-                .header(
-                    "User-Agent",
-                    concat!("Seatwise/", env!("CARGO_PKG_VERSION")),
-                )
-                .header("Cache-Control", "no-cache, no-store")
-                .call()
-                .map_err(|_| "Okta request failed; check connectivity and TLS")?;
-            match response.status().as_u16() {
-                200 => Ok(response),
-                401 | 403 => Err("Okta denied access; check org, app and okta.apps.read"),
-                429 => Err("Okta rate limit reached; try later"),
-                _ => Err("unexpected Okta response"),
-            }
+            direct::get(
+                agent,
+                &auth,
+                url,
+                "Okta denied access; check org, app and okta.apps.read",
+            )
         };
         let map = &self.0;
         let app = format!("https://{}/api/v1/apps/{}", map.domain, map.app_id);

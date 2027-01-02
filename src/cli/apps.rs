@@ -29,12 +29,12 @@ use crate::people::ScheduledDay;
 pub(super) mod agreements;
 mod calendar;
 pub(super) mod capacity;
+mod directory_reader;
 mod discovery;
 mod grants;
 pub(super) mod handoff;
 pub(super) mod invoices;
 pub use invoices::ContractCommand;
-mod okta_users;
 pub(super) mod portfolio;
 mod reader;
 mod wizard;
@@ -217,8 +217,10 @@ pub enum AppCommand {
     CompareConnector(Box<CompareConnector>),
     /// Check a signals-v2 request or response without a profile or full roster.
     CheckCollector(Box<CheckCollector>),
-    /// Collect direct Okta app user evidence for a pinned direct_check. Only --out contacts Okta.
-    OktaUsers(okta_users::Options),
+    /// Collect direct Okta app users with okta.apps.read. Only --out contacts Okta.
+    OktaUsers(directory_reader::Options),
+    /// Collect direct Entra app roles with Graph read access. Only --out contacts Graph.
+    EntraRoles(directory_reader::Options),
     /// Compare a mapped inventory with independent grant evidence. Exit 3 for unresolved assignments.
     Ownership {
         /// Local profile key with a configured grant source.
@@ -2499,7 +2501,8 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
         },
         Some(AppCommand::CompareConnector(args)) => return args.run(ui, &load(&args.profile)?),
         Some(AppCommand::CheckCollector(args)) => args.run(ui),
-        Some(AppCommand::OktaUsers(args)) => args.run(ui),
+        Some(AppCommand::OktaUsers(args)) => args.run(ui, directory_reader::Provider::Okta),
+        Some(AppCommand::EntraRoles(args)) => args.run(ui, directory_reader::Provider::Entra),
         Some(AppCommand::Ownership {
             profile,
             csv,
@@ -3221,11 +3224,13 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             "20" => {
                 writeln!(
                     ui.out,
-                    "  Saved checks: :saved (direct) or :saved-groups (groups)\n  Separate files: :entra, :entra-groups, :okta or :okta-groups\n  Collect direct Okta app users: :okta-read"
+                    "  Saved checks: :saved (direct) or :saved-groups (groups)\n  Separate files: :entra, :entra-groups, :okta or :okta-groups\n  Collect direct assignments: :entra-read or :okta-read"
                 )?;
                 let key = ui.prompt("Profile with independent grants, * for all, or a check above (Enter to cancel):")?;
                 if key == ":okta-read" {
-                    okta_users::guided(ui)?;
+                    directory_reader::guided(ui, directory_reader::Provider::Okta)?;
+                } else if key == ":entra-read" {
+                    directory_reader::guided(ui, directory_reader::Provider::Entra)?;
                 } else if matches!(key.as_str(), ":saved" | ":saved-groups") {
                     let check = if key == ":saved" {
                         grants::Check::SavedDirect

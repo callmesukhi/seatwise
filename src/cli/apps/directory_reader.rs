@@ -7,16 +7,16 @@ use clap::Args;
 use sha2::{Digest, Sha256};
 
 use super::{Profile, Result, Terminal, check_collection_profile, load, write_private_file};
-use crate::apps::grants::OktaReader;
+use crate::apps::grants::{EntraReader, OktaReader, check_reader_count};
 use crate::cli::{credential::Credential, managed};
 use crate::people::today;
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 #[command(group(clap::ArgGroup::new("operation").required(true).args(["login", "logout", "check_only", "out"])))]
 pub struct Options {
-    /// Mapped profile with an Okta owner and a reviewed [direct_check] map.
+    /// Mapped profile with the matching directory owner and a reviewed [direct_check] map.
     profile: String,
-    /// Store a separate okta.apps.read OAuth access token in the OS credential manager.
+    /// Store a separate read-only OAuth access token in the OS credential manager.
     #[arg(long)]
     login: bool,
     /// Forget this org and app's local reader token without revoking it.
@@ -25,7 +25,7 @@ pub struct Options {
     /// Check local settings and count limits, without credentials, network or output files.
     #[arg(long, requires = "expect_count")]
     check_only: bool,
-    /// Read all direct assignments and save a new private okta_app_users v1 JSON file.
+    /// Read all direct assignments and save a new private v1 JSON file.
     #[arg(long, requires = "expect_count")]
     out: Option<PathBuf>,
     /// Independently confirmed total app users including protected people (1 to 50000).
@@ -33,9 +33,31 @@ pub struct Options {
     expect_count: Option<usize>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Provider {
+    Okta,
+    Entra,
+}
+
+impl Provider {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Okta => "Okta",
+            Self::Entra => "Entra",
+        }
+    }
+
+    fn report(self) -> &'static str {
+        match self {
+            Self::Okta => "Okta app users",
+            Self::Entra => "Entra app roles",
+        }
+    }
+}
+
 impl Options {
-    pub(super) fn run(&self, ui: &mut Terminal<'_>) -> Result<()> {
-        let reader = Reader::open(&self.profile)?;
+    pub(super) fn run(&self, ui: &mut Terminal<'_>, provider: Provider) -> Result<()> {
+        let reader = Reader::open(&self.profile, provider)?;
         match (
             self.login,
             self.logout,
@@ -45,42 +67,64 @@ impl Options {
         ) {
             (true, false, false, None, None) => reader.login(ui),
             (false, true, false, None, None) => reader.credential.forget(ui),
-            (false, false, true, None, Some(count)) => preflight(ui, count),
+            (false, false, true, None, Some(count)) => preflight(ui, provider, count),
             (false, false, false, Some(out), Some(count)) => reader.collect(ui, count, out),
             _ => Err("choose --login, --logout, or --check-only/--out with --expect-count".into()),
         }
     }
 }
 
-fn preflight(ui: &mut Terminal<'_>, count: usize) -> Result<()> {
-    OktaReader::check_count(count)?;
+fn preflight(ui: &mut Terminal<'_>, provider: Provider, count: usize) -> Result<()> {
+    check_reader_count(count)?;
     writeln!(
         ui.out,
-        "Pinned Okta map checked locally. Expecting {count} direct app users.\nNo credential read or vendor contacted. Count, assignments and permissions not verified."
+        "Pinned {} map checked locally. Expecting {count} direct app users.\nNo credential read or vendor contacted. Count, assignments and permissions not verified.",
+        provider.name()
     )?;
     Ok(())
+}
+
+enum Source {
+    Okta(OktaReader),
+    Entra(EntraReader),
 }
 
 struct Reader<'a> {
     key: &'a str,
     profile: Profile,
-    source: OktaReader,
+    source: Source,
     credential: Credential,
 }
 
 impl<'a> Reader<'a> {
-    fn open(key: &'a str) -> Result<Self> {
+    fn open(key: &'a str, provider: Provider) -> Result<Self> {
         let profile = load(key)?;
-        let check = profile.direct_check.as_ref().ok_or(
-            "configure a pinned Okta direct_check with `seatwise app edit PROFILE` setting 18",
-        )?;
-        let map = managed::read_artifact(&check.map, "Okta profile map", 1)?;
-        let source = OktaReader::new(&profile, &map)?;
-        let credential = Credential {
-            service: "seatwise.app.okta-users",
-            account: source.account(),
-            label: "Okta app users OAuth access",
-            login: "app okta-users <profile> --login",
+        let check = profile
+            .direct_check
+            .as_ref()
+            .ok_or("configure a pinned direct_check with `seatwise app edit PROFILE` setting 18")?;
+        let map = managed::read_artifact(&check.map, "directory assignment map", 1)?;
+        let (source, credential) = match provider {
+            Provider::Okta => {
+                let reader = OktaReader::new(&profile, &map)?;
+                let credential = Credential {
+                    service: "seatwise.app.okta-users",
+                    account: reader.account(),
+                    label: "Okta app users OAuth access",
+                    login: "app okta-users <profile> --login",
+                };
+                (Source::Okta(reader), credential)
+            }
+            Provider::Entra => {
+                let reader = EntraReader::new(&profile, &map)?;
+                let credential = Credential {
+                    service: "seatwise.app.entra-roles",
+                    account: reader.account(),
+                    label: "Entra app roles Graph access",
+                    login: "app entra-roles <profile> --login",
+                };
+                (Source::Entra(reader), credential)
+            }
         };
         Ok(Self {
             key,
@@ -93,7 +137,7 @@ impl<'a> Reader<'a> {
     fn login(&self, ui: &mut Terminal<'_>) -> Result<()> {
         self.credential.save(
             ui,
-            "Token not verified. Only an explicit read contacts Okta.",
+            "Token not verified. Only an explicit read contacts the provider.",
         )
     }
 
@@ -110,40 +154,59 @@ impl<'a> Reader<'a> {
         out: &Path,
         connect: impl FnOnce() -> Result<(ureq::Agent, zeroize::Zeroizing<String>)>,
     ) -> Result<()> {
-        OktaReader::check_count(count)?;
+        check_reader_count(count)?;
         managed::check_new_json(out, "out")?;
+        if out.is_symlink()
+            || out
+                .parent()
+                .is_some_and(|p| !p.as_os_str().is_empty() && !p.is_dir())
+        {
+            return Err("choose a new .json file in an existing private directory".into());
+        }
         let day = today();
-        let report = {
+        let (provider, report) = {
             let (agent, token) = connect()?;
-            self.source.fetch(&agent, &token, day, count)?
+            match &self.source {
+                Source::Okta(source) => (Provider::Okta, source.fetch(&agent, &token, day, count)?),
+                Source::Entra(source) => {
+                    (Provider::Entra, source.fetch(&agent, &token, day, count)?)
+                }
+            }
         };
         // Reopening also verifies the exact map against the configured digest.
-        let current = Self::open(self.key)?;
+        let current = Self::open(self.key, provider)?;
         check_collection_profile(Some(&self.profile), &current.profile)?;
         if today() != day {
-            return Err("UTC date changed during Okta collection; report not saved".into());
+            return Err("UTC date changed during directory collection; report not saved".into());
         }
-        write_private_file(out, "Okta app users", |mut file| {
+        write_private_file(out, provider.report(), |mut file| {
             file.write_all(&report)?;
             file.sync_all()?;
             Ok(())
         })?;
         writeln!(
             ui.out,
-            "Saved {count} direct Okta app users for {day} UTC. Compare independently with `seatwise app ownership`.\nSHA-256: {}",
+            "Saved {count} direct {} for {day} UTC. Compare independently with `seatwise app ownership`.\nSHA-256: {}",
+            provider.report(),
             crate::hex_digest(Sha256::digest(&report))
         )?;
         Ok(())
     }
 }
 
-pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
-    let key = ui.prompt("Profile with a pinned direct Okta map (Enter to cancel):")?;
+pub(super) fn guided(ui: &mut Terminal<'_>, provider: Provider) -> Result<()> {
+    let key = ui.prompt(&format!(
+        "Profile with a pinned direct {} map (Enter to cancel):",
+        provider.name()
+    ))?;
     if key.is_empty() {
         return Ok(());
     }
-    let reader = Reader::open(&key)?;
-    ui.step("1 Check settings offline   2 Save read-only OAuth token   3 Read Okta app users   4 Forget token")?;
+    let reader = Reader::open(&key, provider)?;
+    ui.step(&format!(
+        "1 Check settings offline   2 Save read-only OAuth token   3 Read {}   4 Forget token",
+        provider.report()
+    ))?;
     match ui.prompt("Choose 1-4 (Enter to cancel):")?.as_str() {
         "" => Ok(()),
         "2" => reader.login(ui),
@@ -154,14 +217,18 @@ pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
                 return Ok(());
             }
             let count = count.parse().map_err(|_| "expected a whole user count")?;
-            preflight(ui, count)?;
+            preflight(ui, provider, count)?;
             if choice == "3" {
                 let path = ui.prompt("New private .json path (Enter to cancel):")?;
                 if path.is_empty() {
                     return Ok(());
                 }
                 if ui.confirm(
-                    &format!("Read all app users from {} now?", reader.credential.account),
+                    &format!(
+                        "Read all {} from {} now?",
+                        provider.report(),
+                        reader.credential.account
+                    ),
                     false,
                 )? {
                     reader.collect(ui, count, Path::new(&path))?;
@@ -176,7 +243,10 @@ pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+mod entra_tests;
+
+#[cfg(test)]
+mod okta_tests {
     use std::fs;
 
     use super::*;
@@ -232,7 +302,8 @@ mod tests {
             fs::create_dir("incoming").unwrap();
             fs::write("seatwise.d/desk.toml", profile()).unwrap();
             fs::write("map.toml", MAP).unwrap();
-            let reader = Reader::open("desk").unwrap();
+            let reader = Reader::open("desk", Provider::Okta).unwrap();
+            assert!(Reader::open("desk", Provider::Entra).is_err());
             let path = Path::new("incoming/observed.json");
             let mut screen = Vec::new();
             let mut ui = Terminal {
@@ -260,6 +331,11 @@ mod tests {
                         .is_err()
                 );
             }
+            reader
+                .collect_with(&mut ui, 2, Path::new("missing/test.json"), || {
+                    panic!("read credential")
+                })
+                .unwrap_err();
             reader
                 .collect_with(&mut ui, 2, path, || {
                     fs::write("map.toml", format!("{MAP}\n")).unwrap();
@@ -342,11 +418,14 @@ mod tests {
             }
             let mut input = &b"desk\n3\n2\nnew.json\n\n"[..];
             let mut output = Vec::new();
-            guided(&mut Terminal {
-                input: Some(&mut input),
-                out: &mut output,
-                color: false,
-            })
+            guided(
+                &mut Terminal {
+                    input: Some(&mut input),
+                    out: &mut output,
+                    color: false,
+                },
+                Provider::Okta,
+            )
             .unwrap();
             assert!(
                 String::from_utf8(output)

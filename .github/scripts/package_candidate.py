@@ -281,6 +281,23 @@ def require_directory_evidence(directory, run, key, report, setting="direct_chec
     run("audit", "--app", key)
 
 
+def check_directory_reader(directory, run, command, other, key, private):
+    preflight = ("app", command, key, "--check-only", "--expect-count", "2")
+    checked = run(*preflight)
+    if "Expecting 2 direct app users" not in checked or "No credential read" not in checked:
+        raise SystemExit(f"Expected offline {command} preflight")
+    run("app", other, *preflight[2:], expected=1)
+    run(*preflight, "--out", "unexpected-users.json", expected=2)
+    run(*preflight[:-1], "0", expected=1)
+    mapping = directory / f"{key}-map.toml"
+    reviewed = mapping.read_bytes()
+    mapping.write_bytes(reviewed + b"\n")
+    run(*preflight, expected=1)
+    mapping.write_bytes(reviewed)
+    if any(value in checked for value in private):
+        raise SystemExit(f"{command} preflight disclosed private settings")
+
+
 def check_entra_roles(directory, run, guide):
     write_direct_example(directory, guide, "Entra app roles", "art", "art-roles.csv", "art-graph.json")
     args = ("app", "ownership", "art", "--entra-roles", "art-map.toml", "art-graph.json", "--json")
@@ -290,6 +307,8 @@ def check_entra_roles(directory, run, guide):
     if result["kind"] != "entra_role_comparison" or not result["reconciled"] or result["counts"] != expected:
         raise SystemExit("Expected two independently matched direct Entra grants")
     require_directory_evidence(directory, run, "art", "art-graph.json")
+    check_directory_reader(directory, run, "entra-roles", "okta-users", "art",
+                           ("art42", "aaaaaaaa-", "dddddddd-", "Studio.Pro", "art-map"))
     saved = ("app", "ownership", "art", "--saved-direct", "--json")
     if run(*saved) != output:
         raise SystemExit("Saved and explicit Entra comparisons disagree")
@@ -362,19 +381,8 @@ def check_okta_users(directory, run, guide):
     if result["kind"] != "okta_user_comparison" or not result["reconciled"] or result["counts"] != expected:
         raise SystemExit("Expected two independent Okta account and tier matches")
     require_directory_evidence(directory, run, "desk", "desk-users.json")
-    preflight = ("app", "okta-users", "desk", "--check-only", "--expect-count", "2")
-    checked = run(*preflight)
-    if "Expecting 2 direct app users" not in checked or "No credential read" not in checked:
-        raise SystemExit("Expected offline Okta reader preflight")
-    run(*preflight, "--out", "unexpected-users.json", expected=2)
-    run(*preflight[:-1], "0", expected=1)
-    mapping = directory / "desk-map.toml"
-    reviewed = mapping.read_bytes()
-    mapping.write_bytes(reviewed + b"\n")
-    run(*preflight, expected=1)
-    mapping.write_bytes(reviewed)
-    if any(private in checked for private in ("desk", "00u", "0oa", "okta.com", "licenseTier")):
-        raise SystemExit("Okta reader preflight disclosed private settings")
+    check_directory_reader(directory, run, "okta-users", "entra-roles", "desk",
+                           ("desk", "00u", "0oa", "okta.com", "licenseTier"))
     saved = ("app", "ownership", "desk", "--saved-direct", "--json")
     if run(*saved) != output:
         raise SystemExit("Saved and explicit Okta comparisons disagree")

@@ -102,6 +102,8 @@ Split one shared group between two configured exports of the same directory. Eve
 
 For [direct Entra app roles](applications.md#compare-direct-entra-app-roles), keep both CSV exports unchanged. Change only a protected user's role in Graph, then separately replace the assignment ID. Expect exit 3 with different counts. A wrong resource, group assignment or unfinished page chain must fail without a summary. Never use role agreement to assert that Entra supports an in-place change.
 
+For [Entra collection](applications.md#collect-direct-entra-app-roles), intercept all Graph requests. A different organization ID must stop before reading the app. Try an empty page with a continuation, a changed role definition on the second read, a group assignment and a missing `deletedDateTime`. Only the complete direct assignment list should produce a file. Check that the assignment ID survives and display names do not.
+
 For [Entra assignment groups](applications.md#compare-entra-assignment-groups), swap two members without changing totals. Expect exit 3 and two different groups. Restore membership and change a group's role in both Graph views. Expect one role discrepancy. A contradiction between the two views, shared use, nested membership or an unchecked service principal population must stop the comparison.
 
 With [required group evidence](applications.md#require-entra-group-evidence-for-audits), repeat the swap. `--saved-groups` must show the same counts, while ordinary ownership, delivery, reviews and scheduled forecasts must stop. A passing comparison of an alternate report must not unblock the saved one. Removing the requirement must invalidate the scheduled settings pin.

@@ -71,6 +71,59 @@ pub(super) fn supports(application: &str) -> bool {
     )
 }
 
+#[cfg(feature = "cli")]
+pub(super) fn get(
+    agent: &ureq::Agent,
+    auth: &ureq::http::HeaderValue,
+    url: &str,
+    denied: &'static str,
+) -> Result<ureq::http::Response<ureq::Body>, &'static str> {
+    let response = agent
+        .get(url)
+        .header("Authorization", auth.clone())
+        .header("Accept", "application/json")
+        .header(
+            "User-Agent",
+            concat!("Seatwise/", env!("CARGO_PKG_VERSION")),
+        )
+        .header("Cache-Control", "no-cache, no-store")
+        .call()
+        .map_err(|_| "directory request failed; check connectivity and TLS")?;
+    match response.status().as_u16() {
+        200 => Ok(response),
+        401 | 403 => Err(denied),
+        429 => Err("directory rate limit reached; try later"),
+        _ => Err("unexpected directory response"),
+    }
+}
+
+#[cfg(feature = "cli")]
+pub(crate) fn check_reader_count(count: usize) -> Result<(), &'static str> {
+    if !(1..=50_000).contains(&count) {
+        return Err("provide an independent total of 1 to 50000 direct app users");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "cli")]
+pub(super) fn reader_policy<'a>(
+    profile: &'a Profile,
+    owner: Owner,
+    map: &[u8],
+) -> Result<&'a Policy, &'static str> {
+    let policy = profile
+        .policy
+        .as_ref()
+        .filter(|p| p.owner == owner)
+        .ok_or("the selected reader must match the profile's directory owner")?;
+    profile
+        .direct_check
+        .as_ref()
+        .ok_or("configure a pinned direct_check first")?
+        .check_map(map)?;
+    Ok(policy)
+}
+
 impl DirectoryCheck {
     // Require named settings, not a positional list of paths and a digest.
     pub(crate) fn from_table<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Self>, D::Error> {

@@ -795,6 +795,31 @@ Unreconciled CSVs, inconsistent page markers or totals, a disabled or optional-a
 
 Seatwise cannot detect omissions shared by all exports. Agreement does not establish effective access, a paid license, permission to change a grant or support for an in-place role change. This report cannot replace independent before or after observations.
 
+#### Collect direct Entra app roles
+
+Use `app entra-roles` to produce the private `entra_app_roles` v1 file above. This reader is for **direct user assignments to one enterprise application** in the commercial Microsoft cloud. It does not read group memberships, infer Microsoft 365 licenses or change access.
+
+Start with a mapped Entra profile, independent directory grant settings and a [pinned direct check](#require-direct-idp-evidence-for-audits). If you don't yet have the first report, add the table manually with a new path. Confirm the assignment count independently, including protected users. Offline preflight checks the profile, map digest, role definitions in the map and count limits. It doesn't load inventory or grants, or verify permissions or actual counts.
+
+```sh
+seatwise app entra-roles art --check-only --expect-count 2
+```
+
+For an authorized directory, use task **20** then `:entra-read`, or substitute the real profile and count below. Use a short-lived Graph OAuth access token with `Application.Read.All` for [the service principal](https://learn.microsoft.com/graph/api/serviceprincipal-get?view=graph-rest-1.0) and its [incoming assignments](https://learn.microsoft.com/graph/api/serviceprincipal-list-approleassignedto?view=graph-rest-1.0). To confirm the [organization ID](https://learn.microsoft.com/graph/api/organization-list?view=graph-rest-1.0), also use `User.Read` for delegated work or school access or `Organization.Read.All` for app-only access. Delegated users need a supported directory role with visibility of **all** assignments, not just users.
+
+```sh
+seatwise app entra-roles art --login
+seatwise app entra-roles art --out fresh.json --expect-count 2
+seatwise app ownership art --entra-roles art-map.toml fresh.json --json
+seatwise app entra-roles art --logout
+```
+
+`--login` stores the token unverified in the OS credential manager for this tenant and service principal, separate from Figma and activity readers. Forget it with `--logout` before removing the profile or changing tenants or apps. This does not revoke access upstream.
+
+Only `--out` or a confirmed guided read contacts Graph. GET requests first confirm the tenant, then check the enabled, assignment-required app and its complete user-only role set before and after listing `appRoleAssignedTo`. The reader follows same-collection skip-token links, including after empty pages. It rejects redirects, filters, duplicate grants, missing deletion status, mixed assignment types, mismatched totals, changes to the reviewed settings and UTC rollover. Limits: 1 to 50,000 assignments, 1,000 pages, 10 MiB per response and 16 MiB for the saved report.
+
+Choose a new `.json` path in a private directory. Retain the printed SHA-256 separately for [routing](#recheck-okta-or-entra-before-routing) or [replay](#replay-independent-provider-reports). The report contains IDs and role values, not display names, credentials or continuation URLs. Counts and role checks do not guarantee an atomic or current snapshot. Allow for replication delays and compare against independent, same-day inventory and grant evidence. Collection alone never confirms a downgrade.
+
 ### Compare Entra assignment groups
 
 For enterprise apps where one static security group grants each tier, check the directory CSVs against an independent Graph export. This is **not** the direct user check, a Microsoft 365 SKU check or a Figma workflow. [Group-based app assignment](https://learn.microsoft.com/entra/identity/enterprise-apps/assign-user-or-group-access-portal) requires Entra ID P1 or P2. Only direct user members inherit the role, not users in nested groups.

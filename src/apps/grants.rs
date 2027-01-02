@@ -10,7 +10,11 @@ pub mod schema;
 mod snapshots;
 
 pub(crate) use direct::DirectoryCheck;
+#[cfg(feature = "cli")]
+pub(crate) use direct::check_reader_count;
 pub use direct::{DirectComparison, GroupComparison};
+#[cfg(feature = "cli")]
+pub(crate) use entra::EntraReader;
 pub use entra::{EntraGroupComparison, EntraRoles};
 #[cfg(feature = "cli")]
 pub(crate) use okta::OktaReader;
