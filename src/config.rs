@@ -14,7 +14,6 @@ mod provider;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -421,7 +420,7 @@ impl Config {
         validate(raw).map_err(ConfigError::Invalid)
     }
 
-    /// Reads, parses and validates a configuration file.
+    /// Reads, parses and validates a regular UTF-8 configuration file up to 1 MiB.
     ///
     /// # Errors
     ///
@@ -429,7 +428,7 @@ impl Config {
     /// errors of [`Config::from_toml_str`].
     pub fn load(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
         let path = path.as_ref();
-        let text = fs::read_to_string(path).map_err(|source| ConfigError::Read {
+        let text = crate::artifact::read_settings(path).map_err(|source| ConfigError::Read {
             path: path.to_path_buf(),
             source,
         })?;

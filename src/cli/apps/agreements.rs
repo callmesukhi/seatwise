@@ -7,10 +7,11 @@ use std::io::Write;
 use std::path::Path;
 
 use super::{
-    Agreement, Agreements, Profile, ROOT, Result, Terminal, parse_profile, portfolio::Coverage,
-    profile_keys, setup::number, wizard::backup_and_save, write_private_file,
+    Agreement, Agreements, Profile, ROOT, Result, Terminal, encode_settings, parse_profile,
+    portfolio::Coverage, profile_keys, setup::number, wizard::backup_and_save, write_private_file,
 };
 use crate::apps::{contracts::Renewal, valid_key};
+use crate::artifact::read_settings;
 
 pub(in crate::cli) fn manage(ui: &mut Terminal<'_>, id: &str, members: bool) -> Result<()> {
     if ui.input.is_none() {
@@ -26,7 +27,7 @@ fn originals(root: &Path) -> Result<BTreeMap<String, String>> {
         if !path.symlink_metadata()?.is_file() {
             return Err("manage agreements only with regular profile files".into());
         }
-        files.insert(key, fs::read_to_string(path)?);
+        files.insert(key, read_settings(&path)?);
     }
     Ok(files)
 }
@@ -99,7 +100,7 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
         if !path.symlink_metadata()?.is_file() {
             return Err("edit only a regular agreement file".into());
         }
-        Some(fs::read_to_string(&path)?)
+        Some(read_settings(&path)?)
     } else {
         None
     };
@@ -191,7 +192,7 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
                 if already_detached {
                     None
                 } else {
-                    Some(toml::to_string_pretty(profile)?)
+                    Some(encode_settings(profile)?)
                 },
             );
         }
@@ -227,7 +228,7 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
             }
             p.agreement = Some(id.to_owned());
             p.validate()?;
-            updates.insert(key, toml::to_string_pretty(p)?);
+            updates.insert(key, encode_settings(p)?);
         }
     }
     if !change_members && existing.is_some() && !updates.is_empty() {
@@ -307,8 +308,7 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
         if files != originals(root)?
             || book.terms != saved.terms
             || (original.is_some()
-                && (!path.symlink_metadata()?.is_file()
-                    || Some(fs::read_to_string(&path)?) != original))
+                && (!path.symlink_metadata()?.is_file() || Some(read_settings(&path)?) != original))
         {
             return Err("profiles or agreements changed during editing; start again".into());
         }
@@ -354,9 +354,7 @@ fn edit(ui: &mut Terminal<'_>, id: &str, root: &Path, change_members: bool) -> R
         }
     }
     checked_settings()?;
-    let updated = (!split)
-        .then(|| toml::to_string_pretty(&terms))
-        .transpose()?;
+    let updated = (!split).then(|| encode_settings(&terms)).transpose()?;
     for (key, text) in departures {
         let member = root.join(format!("{key}.toml"));
         if let Some(text) = text {
@@ -618,6 +616,25 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn oversized_formatted_member_stops_the_whole_invoice_before_writing() {
+        let d = Workspace::new("member-limit");
+        let profile = "version=1\napplication='custom'\nworkspace='west'\ninbox=''\n\
+                       [policy]\n[contract]\ncurrency='USD'\nmodel='per_assignment'\n\
+                       tiers.pro={monthly_cents=1000}";
+        // Compact TOML fits exactly; the new binding and formatting do not.
+        let full = profile.replace(
+            "''",
+            &format!("'{}'", "a".repeat(1024 * 1024 - profile.len())),
+        );
+        fs::write(d.0.join("second.toml"), &full).unwrap();
+        let before = originals(&d.0).unwrap();
+        let error = d.run("first,second\n15000\n500\n\n\n\ny\n").unwrap_err();
+        assert!(error.to_string().contains("1 MiB"), "{error}");
+        assert_eq!(originals(&d.0).unwrap(), before);
+        assert_eq!(fs::read_dir(&d.0).unwrap().count(), 2);
     }
 
     #[test]

@@ -2,7 +2,6 @@
 //! without opening their inventories, impact checks or credentials.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -1259,8 +1258,8 @@ fn other_sources(
     let mut sources = BTreeSet::new();
     let mut malformed = false;
     for key in profile_keys(Path::new(ROOT))? {
-        let text = fs::read_to_string(path(&key)?)
-            .map_err(|_| format!("cannot read grant settings for profile {key}"))?;
+        let text = crate::artifact::read_settings(&path(&key)?)
+            .map_err(|e| format!("cannot read grant settings for profile {key}: {e}"))?;
         let binding = match toml::from_str::<Binding>(&text) {
             Ok(binding) => binding,
             // A filtered, declaration-only audit does not require unrelated

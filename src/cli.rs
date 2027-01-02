@@ -1038,7 +1038,7 @@ fn load_config(path: &Path) -> Result<Config> {
 
 fn config_text(path: &Path) -> Result<String> {
     let file = path.to_string_lossy();
-    fs::read_to_string(path).map_err(|error| {
+    crate::artifact::read_settings(path).map_err(|error| {
         format!(
             "cannot read {}: {error}. Check --config or run `seatwise init`.",
             file.escape_debug()
@@ -1048,6 +1048,7 @@ fn config_text(path: &Path) -> Result<String> {
 }
 
 fn parse_config(text: &str, file: &str) -> Result<Config> {
+    crate::artifact::check_settings_size(text.as_bytes())?;
     // TOML's default diagnostic can echo an entire line, including a pasted secret.
     Config::from_toml_str(text).map_err(|error| {
         let detail = match error {
@@ -1076,7 +1077,11 @@ fn parse_config(text: &str, file: &str) -> Result<Config> {
 }
 
 fn open_csv(path: &Path) -> Result<impl Read> {
-    managed::open_artifact(path, "People CSV", crate::apps::EVIDENCE_MIB)
+    Ok(managed::open_artifact(
+        path,
+        "People CSV",
+        crate::apps::EVIDENCE_MIB,
+    )?)
 }
 
 fn load_people(path: &Path, reader: impl Read) -> Result<People> {

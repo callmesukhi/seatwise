@@ -1,6 +1,5 @@
 //! Connect Figma subscriptions and manage their local policies.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use jiff::civil::Date;
@@ -53,13 +52,21 @@ fn choose_policy(
                 Ok(false) => break default.to_owned(),
                 Err(_) => continue,
             },
-            ":new" if dedicated.try_exists()? => {
-                writeln!(
+            ":new" => match dedicated.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break dedicated,
+                Ok(info) if info.is_file() => writeln!(
                     ui.out,
                     "That policy already exists. Use :file to review it."
-                )?;
-            }
-            ":new" => break dedicated,
+                )?,
+                Ok(_) => writeln!(
+                    ui.out,
+                    "The new policy path is occupied. Choose another policy."
+                )?,
+                Err(error) => writeln!(
+                    ui.out,
+                    "Cannot inspect the new policy path ({error}). Choose another policy."
+                )?,
+            },
             _ => writeln!(ui.out, "Choose Enter, :file, :new or -.")?,
         }
     };
@@ -322,7 +329,7 @@ pub(super) fn edit_pricing(
         return Ok(());
     }
     if !settings.symlink_metadata()?.is_file()
-        || fs::read_to_string(settings)? != original
+        || crate::artifact::read_settings(settings)? != original
         || editable_policy(key, file)? != policy
         || config_text(&policy)? != text
     {

@@ -786,6 +786,15 @@ fn saved_workspace_never_falls_back_to_disk_or_echoes_invalid_settings() {
         assert!(saved.billing_scope().is_err());
     }
     let files = [native, people, ("policy.toml", EXAMPLE_CONFIG)];
+    let too_large = format!("#private-value{}", "x".repeat(1024 * 1024));
+    for path in [profile.0, "seatwise.d/agreements/team.toml"] {
+        let error = workspace(&[(path, &too_large)]).err().unwrap();
+        assert!(error.contains("1 MiB") && !error.contains("private-value"));
+    }
+    let oversized = workspace(&[native, people, ("policy.toml", &too_large)]).unwrap();
+    assert!(oversized.collection_plan().is_err());
+    assert!(oversized.scheduled(day).is_err());
+    assert!(!oversized.check_scheduled(day, None, None).unwrap().ready());
     let saved = workspace(&[
         files[0],
         files[1],

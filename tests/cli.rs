@@ -835,6 +835,48 @@ fn unsupported_evidence_is_rejected_before_opening_files_or_reading_credentials(
 }
 
 #[test]
+fn saved_settings_must_fit_the_replay_limit_without_exposing_the_contents() {
+    let dir = shared_agreement("settings-limit");
+    fs::write(dir.0.join("seatwise.toml"), "mode='audit_only'").unwrap();
+    fs::write(
+        dir.0.join("people.csv"),
+        include_bytes!("../examples/people.sample.csv"),
+    )
+    .unwrap();
+    for (file, args) in [
+        ("seatwise.toml", &["doctor", "people.csv"][..]),
+        ("seatwise.d/east.toml", &["app", "check", "east"]),
+        (
+            "seatwise.d/agreements/suite.toml",
+            &["contracts", "list", "--json"],
+        ),
+    ] {
+        let path = dir.0.join(file);
+        let original = fs::read_to_string(&path).unwrap();
+        let mut text = format!("{original}\n# private-value ");
+        text.push_str(&"x".repeat(1024 * 1024 - text.len()));
+        fs::write(&path, &text).unwrap();
+        let accepted = run_in(&dir.0, args);
+        assert!(
+            accepted.status.success(),
+            "{}",
+            String::from_utf8_lossy(&accepted.stderr)
+        );
+        text.push('x');
+        fs::write(&path, &text).unwrap();
+        let refused = run_in(&dir.0, args);
+        assert_eq!(refused.status.code(), Some(1));
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            error.contains("1 MiB") && !error.contains("private-value"),
+            "{error}"
+        );
+        assert!(refused.stdout.is_empty());
+        fs::write(path, original).unwrap();
+    }
+}
+
+#[test]
 fn invalid_config_is_not_ignored_or_echoed() {
     let dir = Workspace::new("config");
     let path = dir.0.join("other.toml");

@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Workspace settings](docs/applications.md) now require regular UTF-8 files up to 1 MiB each, matching the Figma policy replay limit. Guided editing checks the serialized replacement before saving.
 - [Inventory checks](docs/applications.md#evidence-contract) enforce 64 MiB per input and joined CSV across imports, live reader rosters, deliveries, audits and review. `app import --out` now checks the same mapped columns as `--verify` before saving. Oversized deliveries leave the inbox slot free.
 - [Check a single pilot move](docs/approvals.md#check-a-single-pilot-move) offline with `check-receipt --pilot PROVIDER:FROM:TO` or **34**, then **7**. Check the original safeguards and decisions, execution, whole Figma population and required Okta or Entra grants together. Skips require review. Ordinary receipt replay is unchanged.
 - [Compare contract offers](docs/applications.md#compare-contract-offers) in guided task **37**, `contracts compare` or the offline Rust engine. Copy saved rates, Figma billing or shared charges with `contracts template`. Compare the full invoice with all proposals, unchanged assignments or only accepted decisions from a rechecked workspace audit and independently pinned response. No settings or access change.

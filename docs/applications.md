@@ -2,6 +2,8 @@
 
 Run `seatwise` in a terminal, or search `seatwise app catalog [text]`. Work in a trusted private directory per organization. Keep the `seatwise.d` subdirectory and all reports outside source control. Profile and CSV paths are relative to the **working directory**, not the profile. Profiles contain no credentials. Keep the same working directory in scheduled jobs.
 
+Save each profile, shared agreement and Figma policy as a regular UTF-8 TOML file up to **1 MiB** including comments. This keeps Figma policies within the [receipt replay limit](approvals.md#reproduce-original-audit-decisions). If a file is too large, keep the original privately and remove redundant comments from a working copy, not protections or ownership rules. Recheck settings pins and review any prior decisions before using the copy.
+
 ### Choose an application in the terminal
 
 Choose **0** to compare plans without creating a profile or **1** to connect. Search by name, key or category, or press Enter to browse eight results at a time. Use `n` and `p` to page, `/` to search again, or Enter at the selection prompt to cancel. Choose a displayed number or type a matching key. If nothing matches, `custom` starts with your own CSV and rules. For CrowdStrike, Jamf and Workday, **1** opens a [quantity comparison](#compare-contract-quantities) instead of creating a profile.

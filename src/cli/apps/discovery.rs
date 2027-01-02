@@ -1291,6 +1291,10 @@ mod tests {
             fs::create_dir_all("incoming/west").unwrap();
             let connect = "1\nfigma\n1\nwest\n:new\n";
             let dedicated = Path::new("seatwise.figma.west.toml");
+            fs::create_dir(dedicated).unwrap();
+            let screen = run_home(&format!("{connect}-\n\n")).unwrap();
+            assert!(screen.contains("path is occupied") && dedicated.is_dir());
+            fs::remove_dir(dedicated).unwrap();
             let screen = run_home(&format!("{connect}professional\n\n")).unwrap();
             assert!(screen.contains("Cannot connect") && !dedicated.exists());
             let screen = run_home(&format!(
@@ -1355,6 +1359,13 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             let prepaid = "10\nwest\n4\n2\ninvalid-currency\nusd\n2450\n1000\n500\n8\n2\n2\n";
+            let full = format!("{policy}\n#{}", "x".repeat(1024 * 1024 - policy.len() - 2));
+            fs::write("west.toml", &full).unwrap();
+            let error = run_home(prepaid).unwrap_err();
+            assert!(error.to_string().contains("1 MiB"), "{error}");
+            assert_eq!(fs::read_to_string("west.toml").unwrap(), full);
+            assert!(backups().is_empty() && !Path::new("west.toml.tmp").exists());
+            fs::write("west.toml", policy).unwrap();
             let screen = run_home(&format!("{prepaid}y\n\n\n")).unwrap();
             assert!(screen.contains("Enter three letters") && !screen.contains("invalid-currency"));
             assert!(

@@ -1017,9 +1017,15 @@ fn path(key: &str) -> Result<PathBuf> {
 
 pub(super) fn load(key: &str) -> Result<Profile> {
     let file = path(key)?;
-    let text = fs::read_to_string(file)
-        .map_err(|_| format!("cannot read profile {key}; see `seatwise app list`"))?;
+    let text = crate::artifact::read_settings(&file)
+        .map_err(|e| format!("cannot read profile {key}: {e}; see `seatwise app list`"))?;
     parse_profile(key, &text)
+}
+
+fn encode_settings(value: &impl Serialize) -> Result<String> {
+    let text = toml::to_string_pretty(value)?;
+    crate::artifact::check_settings_size(text.as_bytes())?;
+    Ok(text)
 }
 
 fn parse_profile(key: &str, text: &str) -> Result<Profile> {
@@ -1073,8 +1079,8 @@ impl Agreements {
                 .and_then(|s| s.to_str())
                 .filter(|k| apps::valid_key(k))
                 .ok_or("invalid agreement filename")?;
-            let text =
-                fs::read_to_string(&path).map_err(|_| format!("cannot read agreement {key}"))?;
+            let text = crate::artifact::read_settings(&path)
+                .map_err(|e| format!("cannot read agreement {key}: {e}"))?;
             book.insert(key, &text)?;
         }
         Ok(book)
@@ -1152,8 +1158,8 @@ fn save(
     let sources = (needs_inventory && profile.policy.is_some())
         .then(|| profile.sources())
         .transpose()?;
+    let text = encode_settings(profile)?;
     fs::create_dir_all(ROOT)?;
-    let text = toml::to_string_pretty(profile)?;
     write_private_file(&file, "profile", |mut f| {
         f.write_all(text.as_bytes())?;
         f.sync_all()?;

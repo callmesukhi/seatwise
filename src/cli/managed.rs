@@ -6,7 +6,6 @@ mod plan;
 pub(super) mod receipt;
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 
@@ -15,6 +14,7 @@ use jiff::civil::Date;
 use serde_json::Value;
 
 use super::{AnsiColor, Result, Terminal, review::Review, write_private_file};
+pub(super) use crate::artifact::open_artifact;
 use crate::figma::{Candidate, Outcome, Preview};
 pub(super) use crate::hex_digest;
 use crate::snapshot::Verification;
@@ -146,39 +146,6 @@ pub(super) fn check_new_json(path: &Path, flag: &str) -> Result<()> {
         return Err(format!("file already exists. Choose a new --{flag} path.").into());
     }
     Ok(())
-}
-
-struct BoundedFile {
-    file: std::io::Take<File>,
-    max_mib: u64,
-}
-
-impl Read for BoundedFile {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let count = self.file.read(buf)?;
-        // A file can grow after the metadata check. Never return EOF at a
-        // valid CSV boundary when the file actually contains more records.
-        if self.file.limit() == 0 {
-            return Err(std::io::Error::other(format!(
-                "file exceeds {} MiB",
-                self.max_mib
-            )));
-        }
-        Ok(count)
-    }
-}
-
-pub(super) fn open_artifact(path: &Path, kind: &str, max_mib: u64) -> Result<impl Read> {
-    let limit = max_mib * 1024 * 1024;
-    let info = fs::metadata(path).map_err(|_| format!("cannot open {kind}"))?;
-    if !info.is_file() || info.len() > limit {
-        return Err(format!("{kind} must be a regular file of at most {max_mib} MiB").into());
-    }
-    let file = File::open(path).map_err(|_| format!("cannot open {kind}"))?;
-    Ok(BoundedFile {
-        file: file.take(limit + 1),
-        max_mib,
-    })
 }
 
 pub(super) fn read_artifact(path: &Path, kind: &str, max_mib: u64) -> Result<Vec<u8>> {

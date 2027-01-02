@@ -65,7 +65,7 @@ pub struct PolicyInputs<'a> {
 
 impl PolicyInputs<'_> {
     fn parse(self, date: Date) -> Result<Config, &'static str> {
-        if self.config.len() > 1024 * 1024
+        if crate::artifact::check_settings_size(self.config.as_bytes()).is_err()
             || self.directory.is_some_and(|b| b.len() > 64 * 1024 * 1024)
         {
             return Err("expected a policy up to 1 MiB and directory up to 64 MiB");

@@ -22,6 +22,7 @@
 #![forbid(unsafe_code)]
 
 pub mod apps;
+mod artifact;
 pub mod audit;
 pub mod change;
 #[cfg(feature = "cli")]

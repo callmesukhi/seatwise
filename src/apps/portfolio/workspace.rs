@@ -223,6 +223,7 @@ impl<'a> Workspace<'a> {
     /// dependencies under their configured names. For a `grant_inbox`, supply
     /// `DIR/YYYY-MM-DD/NAME.csv` for each grant and impact file. Profile scopes and shared
     /// invoice bindings must be complete. Evidence is read at audit time.
+    /// Profiles, agreements and Figma policies are limited to 1 MiB each.
     /// Each inventory and grant CSV is limited to 64 MiB.
     pub fn from_files(
         files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
@@ -250,6 +251,7 @@ impl<'a> Workspace<'a> {
                 .and_then(|s| s.to_str())
                 .filter(|k| valid_key(k))
                 .ok_or("invalid profile or agreement filename")?;
+            crate::artifact::check_settings_size(bytes)?;
             let text =
                 std::str::from_utf8(bytes).map_err(|_| "expected UTF-8 workspace settings")?;
             if path.parent() == Some(root) {
@@ -1507,9 +1509,15 @@ impl<'a> Workspace<'a> {
             .ok_or("missing workspace input")
     }
 
+    fn policy_bytes(&self, path: &Path) -> Result<&'a [u8], &'static str> {
+        let bytes = self.file(path)?;
+        crate::artifact::check_settings_size(bytes)?;
+        Ok(bytes)
+    }
+
     fn figma_config(&self, path: &Path) -> Result<Config, &'static str> {
-        let text =
-            std::str::from_utf8(self.file(path)?).map_err(|_| "expected UTF-8 Figma policy")?;
+        let text = std::str::from_utf8(self.policy_bytes(path)?)
+            .map_err(|_| "expected UTF-8 Figma policy")?;
         Config::from_toml_str(text).map_err(|_| "invalid Figma policy")
     }
 
@@ -1678,7 +1686,7 @@ impl<'a> Workspace<'a> {
                 let policy = p
                     .config
                     .as_deref()
-                    .map(|path| self.file(path))
+                    .map(|path| self.policy_bytes(path))
                     .transpose()
                     .map_err(at)?;
                 check
@@ -1704,7 +1712,14 @@ impl<'a> Workspace<'a> {
                 if let Some(ids) = &mut ids {
                     ids.insert(
                         key.to_owned(),
-                        ReviewId::figma(key, p, as_of, self.file(path)?, &config, inventory)?,
+                        ReviewId::figma(
+                            key,
+                            p,
+                            as_of,
+                            self.policy_bytes(path)?,
+                            &config,
+                            inventory,
+                        )?,
                     );
                 }
                 people.push((p, as_of, inventory, config, records));

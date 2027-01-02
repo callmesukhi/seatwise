@@ -12,6 +12,7 @@ use crate::apps::contracts::{
 use crate::apps::evidence::{Action, Owner, Rule};
 use crate::apps::grants::DirectoryCheck;
 use crate::apps::{Application, Collection, Support, usage::Adapter, valid_key};
+use crate::artifact::read_settings;
 use crate::config::BillingModel;
 
 pub(super) mod figma;
@@ -953,7 +954,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
     if !path.symlink_metadata()?.is_file() {
         return Err("edit only a regular profile file".into());
     }
-    let original = fs::read_to_string(path)?;
+    let original = read_settings(path)?;
     let mut profile = super::parse_profile(key, &original)?;
     let app = profile.validate()?;
     let existing_conflict = if profile.scope().is_edition_account() {
@@ -1480,7 +1481,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             Adapter::for_policy(app.id, account, p)?;
         }
     }
-    let updated = toml::to_string_pretty(&profile)?;
+    let updated = super::encode_settings(&profile)?;
     if updated == before {
         writeln!(ui.out, "No settings changed.")?;
         return Ok(());
@@ -1520,7 +1521,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
     if ui.confirm("Back up and replace this profile?", false)? {
         if let Some(inputs) = reviewed {
             if !path.symlink_metadata()?.is_file()
-                || fs::read_to_string(path)? != original
+                || read_settings(path)? != original
                 || super::portfolio::pricing_preview(None, key, &original, &profile)? != inputs
             {
                 return Err("invoice settings or evidence changed; preview pricing again".into());
@@ -1639,13 +1640,13 @@ pub(super) fn first_inventory(
 ) -> Result<String> {
     let (csv, mut coverage) = first_inventory_target(key, selected, date)?;
     let settings = super::path(key)?;
-    let original = fs::read_to_string(&settings)?;
+    let original = read_settings(&settings)?;
     let mut profile = super::parse_profile(key, &original)?;
     super::check_collection_profile(Some(selected), &profile)?;
     profile.csv = Some(csv.clone());
     profile.as_of = Some(date.to_string());
     profile.validate()?;
-    let updated = toml::to_string_pretty(&profile)?;
+    let updated = super::encode_settings(&profile)?;
     let evaluate = |coverage: &mut super::portfolio::Coverage,
                     display: Option<&mut Terminal<'_>>|
      -> Result<String> {
@@ -1673,7 +1674,7 @@ pub(super) fn first_inventory(
     }
     recheck()?;
     let (_, mut current) = first_inventory_target(key, selected, date)?;
-    if fs::read_to_string(&settings)? != original {
+    if read_settings(&settings)? != original {
         return Err("settings changed since preview; review the source again".into());
     }
     if preview != evaluate(&mut current, None)? {
@@ -1711,7 +1712,7 @@ pub(super) fn backup_and_save(
             file.sync_all()?;
             Ok(())
         })?;
-        if !path.symlink_metadata()?.is_file() || fs::read_to_string(path)? != original {
+        if !path.symlink_metadata()?.is_file() || read_settings(path)? != original {
             return Err("settings changed during editing; reload before retrying".into());
         }
         if updated.is_some() {

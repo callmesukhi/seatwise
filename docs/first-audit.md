@@ -105,7 +105,7 @@ Any `--show` skips the menu. Redirected output defaults to totals, including con
 
 ## Adjust the policy
 
-Edit the existing keys in `seatwise.toml`, then run `seatwise doctor`. Unknown keys are rejected. Keep credentials out of this file. The [commented example](../examples/seatwise.toml) shows every product and the optional settings.
+Edit the existing keys in `seatwise.toml`, then run `seatwise doctor`. Use a regular UTF-8 file up to 1 MiB, including comments. Unknown keys are rejected. Keep credentials out of this file. The [commented example](../examples/seatwise.toml) shows every product and the optional settings.
 
 | Setting | Default and effect |
 |---|---|
