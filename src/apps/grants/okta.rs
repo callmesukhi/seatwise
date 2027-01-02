@@ -2,6 +2,10 @@
 
 mod groups;
 pub use groups::OktaGroupComparison;
+#[cfg(feature = "cli")]
+mod live;
+#[cfg(feature = "cli")]
+pub(crate) use live::OktaReader;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;

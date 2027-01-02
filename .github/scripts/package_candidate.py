@@ -362,6 +362,19 @@ def check_okta_users(directory, run, guide):
     if result["kind"] != "okta_user_comparison" or not result["reconciled"] or result["counts"] != expected:
         raise SystemExit("Expected two independent Okta account and tier matches")
     require_directory_evidence(directory, run, "desk", "desk-users.json")
+    preflight = ("app", "okta-users", "desk", "--check-only", "--expect-count", "2")
+    checked = run(*preflight)
+    if "Expecting 2 direct app users" not in checked or "No credential read" not in checked:
+        raise SystemExit("Expected offline Okta reader preflight")
+    run(*preflight, "--out", "unexpected-users.json", expected=2)
+    run(*preflight[:-1], "0", expected=1)
+    mapping = directory / "desk-map.toml"
+    reviewed = mapping.read_bytes()
+    mapping.write_bytes(reviewed + b"\n")
+    run(*preflight, expected=1)
+    mapping.write_bytes(reviewed)
+    if any(private in checked for private in ("desk", "00u", "0oa", "okta.com", "licenseTier")):
+        raise SystemExit("Okta reader preflight disclosed private settings")
     saved = ("app", "ownership", "desk", "--saved-direct", "--json")
     if run(*saved) != output:
         raise SystemExit("Saved and explicit Okta comparisons disagree")

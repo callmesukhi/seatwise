@@ -971,6 +971,26 @@ Run `seatwise app ownership desk --okta-users desk-map.toml desk-users.json --js
 
 Incomplete pages, pages over 500 users, conflicting IDs, unknown tiers, extra fields, unreconciled grants or an inactive application stop the check (exit 1). Every app user must be `ACTIVE` or `PROVISIONED`, with `scope = USER`, `syncState = SYNCHRONIZED` and a linked `externalId`. Do not filter out exceptions. Neither status proves effective access. Agreement cannot prove the grant was never replaced, rule out omitted dependencies or authorize changes. This comparison does not change the audit or contact Okta.
 
+#### Collect direct Okta app users
+
+To generate the report above instead of preparing it yourself, set up the [pinned direct check](#require-direct-idp-evidence-for-audits) for an Okta-owned profile. For a first collection without a saved report, add the table manually with a new report path. The reader checks the profile and map, not the existing report, roster or grants. You can collect after a change without overwriting the original evidence.
+
+Confirm the org, app instance and full assignment count independently, including protected people. Replace `2` with that count. Only the first command is suitable for the synthetic example. For an authorized tenant, use task **20** then `:okta-read`, or:
+
+```sh
+seatwise app okta-users desk --check-only --expect-count 2
+seatwise app okta-users desk --login
+seatwise app okta-users desk --out fresh.json --expect-count 2
+seatwise app ownership desk --okta-users desk-map.toml fresh.json --json
+seatwise app okta-users desk --logout
+```
+
+`--check-only` checks local settings and count limits, not permissions or live assignments. Use a short-lived [org authorization server OAuth token](https://developer.okta.com/docs/guides/implement-oauth-for-okta/main/) with only `okta.apps.read` and read access to the entire app. `--login` saves it unverified through a hidden prompt in the OS credential manager, separate from Figma and activity credentials. Profiles for the same org and app instance share this entry. Use `--logout` before changing the map or removing the profile. This forgets the local token, not the upstream grant.
+
+Only `--out` (or the confirmed guided read) contacts Okta. It checks the active app ID and `lastUpdated` before and after the unfiltered user list. It follows only same-collection `next` links with an opaque `after` cursor and optional `limit=500`, without redirects. Limits: 1 to 50,000 users, 100 nonempty pages, 500 users per page, 10 MiB per response and 16 MiB for the report. A changed count, app update, invalid assignment, changed settings or UTC rollover stops collection. There are no membership or profile writes.
+
+Use a new `.json` file in a private directory. The report contains the org, app, linked IDs, statuses and mapped tier, not full profiles, credentials or pagination links. Keep its printed SHA-256 separately for [routing](#recheck-okta-or-entra-before-routing) or [replay](#replay-independent-provider-reports). The digest detects byte changes, not provenance. Pagination is not an atomic snapshot. A matching count cannot prove that all the right users were visible. Compare independently with the same day's inventory and grants before using the file for an audit.
+
 ### Compare Okta assignment groups
 
 Use this offline check when a single group profile sets a person's tier and Okta links each app user to a stable downstream account. A matching CSV grant alone cannot tell you whether Okta provisioned the right account. This is not for mixed direct and group assignments, Figma, Microsoft 365 licensing or SSO without provisioning.

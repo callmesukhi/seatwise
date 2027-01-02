@@ -135,7 +135,7 @@ fn check_snapshot(snapshot: &Path) -> Result<()> {
     Ok(())
 }
 
-fn check_new_json(path: &Path, flag: &str) -> Result<()> {
+pub(super) fn check_new_json(path: &Path, flag: &str) -> Result<()> {
     if path
         .extension()
         .is_none_or(|ext| !ext.eq_ignore_ascii_case("json"))

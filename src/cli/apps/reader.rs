@@ -373,7 +373,7 @@ fn check_date(adapter: &Adapter<'_>, as_of: Date) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -501,7 +501,7 @@ mod tests {
         fs::remove_dir(dir).unwrap();
     }
 
-    fn reader_workspace(label: &str, run: fn()) {
+    pub(in crate::cli::apps) fn reader_workspace(label: &str, run: fn()) {
         // Run the real workspace loader without changing the other tests' working directory.
         const CHILD: &str = "SEATWISE_TEST_READER_DELIVERY";
         if std::env::var_os(CHILD).is_some() {

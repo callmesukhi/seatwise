@@ -12,6 +12,8 @@ mod snapshots;
 pub(crate) use direct::DirectoryCheck;
 pub use direct::{DirectComparison, GroupComparison};
 pub use entra::{EntraGroupComparison, EntraRoles};
+#[cfg(feature = "cli")]
+pub(crate) use okta::OktaReader;
 pub use okta::{OktaGroupComparison, OktaUsers};
 pub(super) use provider::ProviderAssignments;
 pub(crate) use snapshots::Authorities;

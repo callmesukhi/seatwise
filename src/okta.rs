@@ -16,7 +16,7 @@ use crate::figma::{self, Candidate, Outcome, Preview, Reader, today};
 use crate::http::{READ_ATTEMPTS, WriteFailure, pause};
 use crate::{ChangeDirection, Config, FigmaPlan, ManagementMode, People, Seat};
 
-pub(crate) use api::Api;
+pub(crate) use api::{Api, next_page};
 use assignments::Membership;
 pub(crate) use snapshot::parse_snapshot;
 
