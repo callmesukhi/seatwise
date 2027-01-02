@@ -871,6 +871,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
             ui.step("Direct IdP grants: 18 Save one in-place downgrade against pinned decisions, 19 Recheck both systems for administrator review, 20 Replay checked routing and outcomes")?;
             ui.step("Groups or direct IdP grants: 11 Compare both exports, 12 Replay both exports, 15 Prepare blank directory observations for everyone")?;
             ui.step("Also recheck a fresh Okta or Entra report before routing: 21 Groups, 22 Direct grants")?;
+            ui.step("23 Replay a completed middleware receiver journal and both grant exports")?;
             match ui
                 .prompt("Choose a snapshot task (Enter to cancel):")?
                 .as_str()
@@ -881,6 +882,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
                 "6" => return replay::guided(ui, replay::Evidence::Application),
                 "7" => return replay::guided(ui, replay::Evidence::Grants),
                 "8" => return replay::guided(ui, replay::Evidence::Route),
+                "23" => return replay::guided(ui, replay::Evidence::Receiver),
                 choice @ ("10" | "13" | "21") => {
                     return snapshot::GroupReview::guided(ui, choice != "10", choice == "21");
                 }
@@ -908,7 +910,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
                     (true, false)
                 }
                 "" => return Ok(()),
-                _ => return Err("choose 1 through 22".into()),
+                _ => return Err("choose 1 through 23".into()),
             }
         }
         Check::Template | Check::Observed | Check::DryRun => {

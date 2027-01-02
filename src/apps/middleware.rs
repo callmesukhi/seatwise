@@ -1,7 +1,8 @@
-//! Offline comparison of workflow simulations and independently observed grants.
-//! Neither comparison approves or executes a change.
+//! Offline workflow comparisons and an opt-in [receiver] for trusted Rust hosts.
+//! No comparison, simulation or file submission calls the receiver.
 
 mod observations;
+pub mod receiver;
 mod route;
 
 pub use observations::GrantSummary;
@@ -25,7 +26,7 @@ use crate::hex_digest;
 
 pub(crate) const REVIEW: &str = "middleware_review_only";
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Item {
     record: usize,

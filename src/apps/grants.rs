@@ -313,6 +313,46 @@ impl Row {
     }
 }
 
+// The before export has already passed read_bound and matches_workflow.
+// Compare all rows, even dependencies outside the selected subscription.
+pub(super) fn workflow_transition(
+    request: &super::middleware::ReceivedSubmission,
+    before: &[u8],
+    after: &[u8],
+) -> Result<bool, &'static str> {
+    let scope = request.scope();
+    let mut expected = Records::default();
+    let mut observed = Records::default();
+    let mut moved = 0;
+    for (input, project, records) in [(before, true, &mut expected), (after, false, &mut observed)]
+    {
+        for row in schema::BOUND_FLAT.reader(input)?.deserialize::<Row>() {
+            let mut row = row.map_err(|_| "invalid workflow grant export")?;
+            row.email = UserEmail::parse(&row.email)
+                .map_err(|_| "invalid workflow principal")?
+                .as_str()
+                .to_owned();
+            if project
+                && row.application == scope.application
+                && row.workspace == scope.workspace
+                && row.account.as_deref() == scope.account
+                && row.user_id.as_deref() == Some(request.user_id())
+                && row.authority_id == request.authority_id()
+                && (row.license.as_str(), row.grant_id.as_str()) == request.source()
+            {
+                moved += 1;
+                let Some((tier, rule)) = request.destination() else {
+                    continue;
+                };
+                tier.clone_into(&mut row.license);
+                rule.clone_into(&mut row.grant_id);
+            }
+            records.record(&row.authority_id, &row)?;
+        }
+    }
+    Ok(moved == 1 && expected.finish() == observed.finish())
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Assignment {
@@ -1015,6 +1055,12 @@ impl Grants {
         self.subjects
             .iter()
             .map(|((email, _), s)| (email, s.user_id.as_str()))
+    }
+
+    pub(super) fn bound_assignments(&self) -> impl Iterator<Item = (&UserEmail, &str, &str)> {
+        self.subjects
+            .iter()
+            .map(|((email, tier), s)| (email, s.user_id.as_str(), tier.as_str()))
     }
 
     pub(super) fn bound_licenses<'a>(

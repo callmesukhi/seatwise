@@ -605,6 +605,15 @@ impl Workspace<'_> {
         today: Date,
         inputs: &middleware::SubmissionInputs<'_>,
     ) -> Result<(Portfolio, String), String> {
+        let (forecast, pin, _) = self.checked_submission(today, inputs)?;
+        Ok((forecast, pin))
+    }
+
+    pub(in crate::apps) fn checked_submission(
+        &self,
+        today: Date,
+        inputs: &middleware::SubmissionInputs<'_>,
+    ) -> Result<(Portfolio, String, snapshot::Snapshot), String> {
         let checked = inputs.bindings(today)?;
         let mut archive = ArchiveBuilder::new(Handoff::Middleware {
             worklist_sha256: checked.worklist_sha256,
@@ -623,7 +632,11 @@ impl Workspace<'_> {
             return Err("current assignments no longer reproduce the reviewed snapshot".into());
         }
         let (_, bytes) = checked.envelope;
-        Ok((rebuilt.portfolio, crate::hex_digest(Sha256::digest(bytes))))
+        Ok((
+            rebuilt.portfolio,
+            crate::hex_digest(Sha256::digest(bytes)),
+            checked.snapshot,
+        ))
     }
 
     fn archive(

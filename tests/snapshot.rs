@@ -1796,6 +1796,48 @@ fn prior_cli_middleware_simulation_and_bound_receipt_replay_without_current_sett
     let access = "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n\
         custom,ops,orgA,2027-01-01,app-1,lee@example.com,pro,true,true,false\n";
     let access_pin = "0b7b45fddaa422fb018a59a29fe1e681e5445d43d394858c9ffce052bfa927fa";
+    // Independently encoded journal v1. The application and grant observations
+    // for this comparison must cover both original users, not just the selected one.
+    let protected =
+        "2027-01-01,custom,ops,orgA,app-2,jo@example.com,pro,middleware,middleware,flowA,rule2\n";
+    let before_grants = format!("{current}{protected}");
+    let after_grants = format!("{}\n{protected}", current.lines().next().unwrap());
+    let before_app =
+        format!("{access}custom,ops,orgA,2027-01-01,app-2,jo@example.com,pro,true,true,false\n");
+    let log = concat!(
+        r#"{"attempt":{"access_sha256":"2ed9d6409cf3ae7bba78c9ca44be17c424ca0da89751a94005a7f76846abe5a0","#,
+        r#""as_of":"2027-01-01","grants_sha256":"68748d7fe44582aaa5cddeba8f8df29385c4711ee908f171197d6f3dc622364d","#,
+        r#""request_id":"dd375f00277b22ed9db67163d60166147ce43bc365437e750423e58b77377c69","#,
+        r#""submission_sha256":"10e13f0b7228c63e0e61aa84a420541a45ebd22beb80dca9dcc679f2c49ff2e0"},"event":"started","version":1}"#, "\n",
+        r#"{"access_sha256":"a26bfab38f073d096289b1ef7c66781313dbc06445739a1a71751d9e9c270861","event":"verified","#,
+        r#""grants_sha256":"121f28cd95cdd00964282941471ec5841f1df83b34692ff518e22bb8b6d29960","receipt_json":RECEIPT,"#,
+        r#""receipt_sha256":"f885821bb5630eb61af88583a0f79c6b0beeb0ec3413c694d34806d24afeb286","version":1,"#,
+        r#""workflow_sha256":"1c716258af37ea4cad60a84f5e74a61cd3f618676297851c961152cc87140375"}"#, "\n",
+    ).replace("RECEIPT", &format!("{:?}", std::str::from_utf8(receipt).unwrap()));
+    let check_journal = |original: &str, digest: &str| {
+        replay.check_receiver(
+            observed,
+            grants.as_bytes(),
+            pin,
+            route,
+            route_pin,
+            seatwise::apps::middleware::receiver::ReceiverJournal {
+                journal: log.as_bytes(),
+                journal_sha256: digest,
+                before_app: before_app.as_bytes(),
+                before_grants: original.as_bytes(),
+                after_grants: after_grants.as_bytes(),
+            },
+        )
+    };
+    let log_pin = "f6a6297920e1e470cb1abe95754d13ee0a6f69b2a2b64c3f7087a7fafb8c1a62";
+    assert!(
+        check_journal(&before_grants, log_pin)
+            .unwrap()
+            .exact_match()
+    );
+    assert!(check_journal(current, log_pin).is_err());
+    assert!(check_journal(&before_grants, route_pin).is_err());
     let compare = |csv: &str, pin| {
         received.matches_current_access(current.as_bytes(), current_pin, csv.as_bytes(), pin)
     };

@@ -7,11 +7,12 @@ use clap::Args;
 use serde::Serialize;
 
 use super::{Result, Terminal, check_directory, prompt_artifacts, read_artifact, today};
+use crate::apps::middleware::receiver::ReceiverJournal;
 use crate::apps::verification::{GroupOverlap, Outcomes, Replay, ReplaySummary};
 
 /// Historical, read-only comparison inputs. No date or scope overrides.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
-#[command(group(clap::ArgGroup::new("routing_pin").args(["group_review_sha256", "direct_review_sha256"])))]
+#[command(group(clap::ArgGroup::new("routing_pin").args(["group_review_sha256", "direct_review_sha256", "journal_sha256"])))]
 pub struct Options {
     /// Original manual worklist, bundle or private workflow request.
     #[arg(long)]
@@ -41,11 +42,16 @@ pub struct Options {
     #[arg(long, requires_all = ["directory_observed", "before_app", "before_directory"],
         conflicts_with_all = ["overlap_sha256", "overlap_app", "overlap_directory"], value_name = "SHA256")]
     direct_review_sha256: Option<String>,
-    /// Exact application CSV used when exporting checked routing.
+    /// Original pre-change application CSV from checked routing or the workflow receiver.
     #[arg(long, requires = "routing_pin", value_name = "CSV")]
     before_app: Option<PathBuf>,
     /// Exact directory JSON used when exporting checked routing.
-    #[arg(long, requires = "routing_pin", value_name = "JSON")]
+    #[arg(
+        long,
+        requires = "routing_pin",
+        conflicts_with = "journal_sha256",
+        value_name = "JSON"
+    )]
     before_directory: Option<PathBuf>,
     /// Independently saved digest of the intermediate group checkpoint.
     #[arg(long, requires_all = ["group_review_sha256", "overlap_app", "overlap_directory"], value_name = "SHA256")]
@@ -68,6 +74,18 @@ pub struct Options {
     /// Independent SHA-256 of the receiver route, not the submission.
     #[arg(long, requires = "route", value_name = "SHA256")]
     route_sha256: Option<String>,
+    /// Reproduce a completed local workflow receiver journal (v6 receipt only).
+    #[arg(long, requires_all = ["route", "journal_sha256", "before_app", "before_grants", "after_grants"], value_name = "JSONL")]
+    receiver_journal: Option<PathBuf>,
+    /// Independent digest of the complete private receiver journal.
+    #[arg(long, requires = "receiver_journal", value_name = "SHA256")]
+    journal_sha256: Option<String>,
+    /// Original complete bound-flat grant export before the workflow change.
+    #[arg(long, requires = "receiver_journal", value_name = "CSV")]
+    before_grants: Option<PathBuf>,
+    /// Original complete bound-flat grant export after the workflow change.
+    #[arg(long, requires = "receiver_journal", value_name = "CSV")]
+    after_grants: Option<PathBuf>,
     /// Print only historical dates, scope and grouped assignment counts.
     #[arg(long)]
     json: bool,
@@ -135,7 +153,24 @@ impl Options {
             &self.receipt_sha256,
             today(),
         )?;
-        self.check_directory_evidence(&replay)?;
+        let receiver = match (
+            &self.receiver_journal,
+            &self.journal_sha256,
+            &self.before_grants,
+            &self.after_grants,
+        ) {
+            (None, None, None, None) => {
+                self.check_directory_evidence(&replay)?;
+                None
+            }
+            (Some(file), Some(pin), Some(before), Some(after))
+                if self.route.is_some() && self.middleware_observed.is_some()
+                    && self.directory_observed.is_none() => {
+                let app = self.before_app.as_ref().ok_or("supply --before-app for receiver replay")?;
+                Some((file, pin, app, before, after))
+            }
+            _ => return Err("receiver replay requires a pinned journal, route, workflow observations and both grant exports".into()),
+        };
         let checked = self.group_review_sha256.is_some();
         let direct = self.direct_review_sha256.is_some();
         let overlap = self.overlap_sha256.is_some();
@@ -145,15 +180,39 @@ impl Options {
                     let effective =
                         read_artifact(&self.observed, "original effective-access CSV", 64)?;
                     let workflow = read_artifact(path, "middleware observations", 16)?;
-                    let both = match (&self.route, &self.route_sha256) {
-                        (Some(file), Some(hash)) => replay.check_with_route(
+                    let both = match (&self.route, &self.route_sha256, receiver) {
+                        (
+                            Some(file),
+                            Some(hash),
+                            Some((journal, journal_sha256, app, before, after)),
+                        ) => replay.check_receiver(
+                            &effective,
+                            &workflow,
+                            pin,
+                            &read_artifact(file, "workflow route", 1)?,
+                            hash,
+                            ReceiverJournal {
+                                journal: &read_artifact(journal, "receiver journal", 129)?,
+                                journal_sha256,
+                                before_app: &read_artifact(
+                                    app,
+                                    "pre-change application observations",
+                                    64,
+                                )?,
+                                before_grants: &read_artifact(before, "pre-change grants", 64)?,
+                                after_grants: &read_artifact(after, "post-change grants", 64)?,
+                            },
+                        )?,
+                        (Some(file), Some(hash), None) => replay.check_with_route(
                             &effective,
                             &workflow,
                             pin,
                             &read_artifact(file, "workflow route", 1)?,
                             hash,
                         )?,
-                        (None, None) => replay.check_with_middleware(&effective, &workflow, pin)?,
+                        (None, None, None) => {
+                            replay.check_with_middleware(&effective, &workflow, pin)?
+                        }
                         _ => return Err("supply both workflow route options".into()),
                     };
                     let exact = both.exact_match();
@@ -189,11 +248,20 @@ impl Options {
             };
         if self.json {
             if let Some(grants) = &middleware {
-                let version = if self.route.is_some() { 3 } else { 2 };
-                let report = serde_json::json!({
+                let version = if receiver.is_some() {
+                    7
+                } else if self.route.is_some() {
+                    3
+                } else {
+                    2
+                };
+                let mut report = serde_json::json!({
                     "kind": "historical_receipt_replay", "version": version, "exact_match": exact,
                     "effective": summary, "middleware": grants,
                 });
+                if receiver.is_some() {
+                    report["checked_receiver_journal"] = true.into();
+                }
                 writeln!(ui.out, "{report}")?;
             } else {
                 #[derive(Serialize)]
@@ -270,6 +338,12 @@ impl Options {
                 if self.route.is_some() {
                     writeln!(ui.out, "Compared against the pinned receiver route.")?;
                 }
+                if receiver.is_some() {
+                    writeln!(
+                        ui.out,
+                        "Reproduced the completed receiver journal and the full grant transition."
+                    )?;
+                }
                 writeln!(
                     ui.out,
                     "Middleware grants: {} matched | {} differ | {} incomplete | {} unexpected effects",
@@ -306,6 +380,7 @@ pub(super) enum Evidence {
     Overlap,
     Grants,
     Route,
+    Receiver,
 }
 
 pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
@@ -390,22 +465,23 @@ pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
     } else {
         (None, None, None)
     };
-    let (middleware_observed, middleware_sha256) =
-        if matches!(evidence, Evidence::Grants | Evidence::Route) {
-            let path =
-                ui.prompt("Independent middleware grant observations JSON (not a dry run):")?;
-            if path.is_empty() {
-                return Ok(());
-            }
-            let pin = ui.prompt("Middleware observations SHA-256:")?;
-            if pin.is_empty() {
-                return Ok(());
-            }
-            (Some(path.into()), Some(pin))
-        } else {
-            (None, None)
-        };
-    let (route, route_sha256) = if matches!(evidence, Evidence::Route) {
+    let (middleware_observed, middleware_sha256) = if matches!(
+        evidence,
+        Evidence::Grants | Evidence::Route | Evidence::Receiver
+    ) {
+        let path = ui.prompt("Independent middleware grant observations JSON (not a dry run):")?;
+        if path.is_empty() {
+            return Ok(());
+        }
+        let pin = ui.prompt("Middleware observations SHA-256:")?;
+        if pin.is_empty() {
+            return Ok(());
+        }
+        (Some(path.into()), Some(pin))
+    } else {
+        (None, None)
+    };
+    let (route, route_sha256) = if matches!(evidence, Evidence::Route | Evidence::Receiver) {
         let path = ui.prompt("Archived receiver route JSON:")?;
         if path.is_empty() {
             return Ok(());
@@ -418,7 +494,7 @@ pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
     } else {
         (None, None)
     };
-    let options = Options {
+    let mut options = Options {
         worklist: worklist.into(),
         snapshot: snapshot.into(),
         snapshot_sha256,
@@ -437,8 +513,32 @@ pub(super) fn guided(ui: &mut Terminal<'_>, evidence: Evidence) -> Result<()> {
         middleware_sha256,
         route,
         route_sha256,
+        receiver_journal: None,
+        journal_sha256: None,
+        before_grants: None,
+        after_grants: None,
         json: false,
     };
+    if matches!(evidence, Evidence::Receiver) {
+        let Some([file, pin, app, before, after]) = prompt_artifacts(
+            ui,
+            [
+                "Original completed receiver journal JSONL:",
+                "Independent journal SHA-256:",
+                "Original pre-change application CSV:",
+                "Original pre-change bound-flat CSV:",
+                "Original post-change bound-flat CSV:",
+            ],
+        )?
+        else {
+            return Ok(());
+        };
+        options.receiver_journal = Some(file.into());
+        options.journal_sha256 = Some(pin);
+        options.before_app = Some(app.into());
+        options.before_grants = Some(before.into());
+        options.after_grants = Some(after.into());
+    }
     if options.run(ui)? != ExitCode::SUCCESS {
         writeln!(
             ui.out,

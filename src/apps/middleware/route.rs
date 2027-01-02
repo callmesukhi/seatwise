@@ -38,6 +38,7 @@ pub struct SubmissionInputs<'a> {
 
 // These bindings still require a complete current portfolio and grant check.
 pub(crate) struct Bindings {
+    pub(crate) snapshot: Snapshot,
     pub(crate) sheet: DecisionSheet,
     pub(crate) decisions: DecisionBinding,
     pub(crate) worklist_sha256: String,
@@ -89,6 +90,7 @@ impl SubmissionInputs<'_> {
                 audit_sha256: sheet.audit_sha256().into(),
                 sheet_sha256: sheet_pin.into(),
             },
+            snapshot,
             sheet,
             worklist_sha256,
             dry_run_sha256,
@@ -161,15 +163,25 @@ impl SubmissionEvidence<'_> {
         if submission != expected {
             return Err("submission does not reproduce the reviewed request and receiver route");
         }
-        let [item] = review
-            .items
-            .try_into()
-            .map_err(|_| "expected one assignment")?;
+        review.received(id, today, route)
+    }
+}
+
+impl Review {
+    pub(in crate::apps) fn received(
+        &self,
+        id: String,
+        day: Date,
+        route: Route,
+    ) -> Result<ReceivedSubmission, &'static str> {
+        let [item] = self.items.as_slice() else {
+            return Err("expected one assignment");
+        };
         Ok(ReceivedSubmission {
             id,
-            day: today,
+            day,
             route,
-            item,
+            item: item.clone(),
         })
     }
 }
@@ -184,6 +196,10 @@ pub struct ReceivedSubmission {
 }
 
 impl ReceivedSubmission {
+    pub(super) fn day(&self) -> Date {
+        self.day
+    }
+
     /// Private deduplication key, without the filename prefix or extension.
     pub fn request_id(&self) -> &str {
         &self.id
@@ -261,7 +277,11 @@ impl ReceivedSubmission {
         )
     }
 
-    fn checked_grants(&self, bytes: &[u8], sha256: &str) -> Result<Option<Grants>, &'static str> {
+    pub(super) fn checked_grants(
+        &self,
+        bytes: &[u8],
+        sha256: &str,
+    ) -> Result<Option<Grants>, &'static str> {
         if bytes.len() > MAX_SIZE || !hex_digest(Sha256::digest(bytes)).eq_ignore_ascii_case(sha256)
         {
             return Err("current grants exceed 64 MiB or differ from the expected SHA-256");

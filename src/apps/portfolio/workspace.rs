@@ -443,6 +443,29 @@ impl<'a> Workspace<'a> {
         })
     }
 
+    pub(in crate::apps) fn reviewed_workflow_grants(
+        &self,
+        key: &str,
+        today: Date,
+    ) -> Result<Grants, &'static str> {
+        use crate::apps::grants::{FlatSource, Source};
+        let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        let Some(Source::Flat(FlatSource::Bound { bound })) = &profile.grants else {
+            return Err("workflow execution requires a bound-flat profile");
+        };
+        if profile.access_checks.is_some() {
+            return Err(
+                "workflow execution requires a bound-flat profile without other grant sources",
+            );
+        }
+        Grants::read_bound(
+            self.file(bound)?,
+            &profile.application,
+            &profile.workspace,
+            today,
+        )
+    }
+
     fn directory_inputs(
         &self,
         key: &str,

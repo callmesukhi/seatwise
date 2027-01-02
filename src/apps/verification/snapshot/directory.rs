@@ -9,13 +9,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Baseline, Coverage, Phase, Snapshot, Status};
+use super::{Baseline, Coverage, Snapshot, Status};
 use crate::apps::Profile;
 use crate::apps::evidence::{Action, Finding, Owner};
 use crate::apps::grants::{
     DirectoryCheck, GrantKind, Grants, distinct_ids, schema::DIRECTORY_OWNERS, valid_user_id,
 };
-use crate::apps::verification::{Assignment, compare_scenarios};
+use crate::apps::verification::Assignment;
 use crate::hex_digest;
 
 const SCOPE: &str =
@@ -474,22 +474,9 @@ impl Snapshot {
         application_csv: &[u8],
         directory_json: &[u8],
     ) -> Result<(), &'static str> {
-        if application_csv.len() > super::MAX_SIZE {
-            return Err("application observations exceed 64 MiB");
-        }
+        self.check_before_access(captured, application_csv)?;
         let entry = self.archive.profiles.values().next().ok_or(SELECTION)?;
         let baseline = &entry.baseline;
-        let seats = compare_scenarios(
-            baseline.scenarios_at(Coverage::WholeInventory, Phase::Before)?,
-            application_csv,
-            baseline.scope(),
-            captured,
-        )?;
-        if seats.values().any(|s| *s != Status::Matches) {
-            return Err(
-                "pre-change application evidence is incomplete or differs from the original assignments",
-            );
-        }
         let grants = entry.directory.as_ref().ok_or(SELECTION)?.compare(
             baseline,
             self,

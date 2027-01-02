@@ -10,6 +10,7 @@ use super::{
     Coverage, GroupOverlap, MAX_SIZE, Receipts, Snapshot, Status, hex_digest, parse_export_date,
 };
 use crate::apps::middleware;
+use crate::apps::middleware::receiver::{Attempt, ReceiverJournal, Verified};
 
 /// A pinned historical comparison. The private snapshot cannot be reused to
 /// create templates or issue new receipts for expired observation dates.
@@ -303,7 +304,7 @@ impl Replay {
         workflow_json: &[u8],
         workflow_sha256: &str,
     ) -> Result<WorkflowReplay, String> {
-        self.compare_workflow(application_csv, workflow_json, workflow_sha256, None)
+        self.compare_workflow(application_csv, workflow_json, workflow_sha256, None, None)
     }
 
     /// Additionally require the exact independently pinned receiver route used
@@ -322,6 +323,28 @@ impl Replay {
             workflow_json,
             workflow_sha256,
             Some((route_json, route_sha256)),
+            None,
+        )
+    }
+
+    /// Reproduce a completed local receiver journal from independently retained
+    /// historical evidence. A failed, interrupted or mismatched journal is an
+    /// error, never approval to retry. No current workspace or host is used.
+    pub fn check_receiver(
+        &self,
+        application_csv: &[u8],
+        workflow_json: &[u8],
+        workflow_sha256: &str,
+        route_json: &[u8],
+        route_sha256: &str,
+        evidence: ReceiverJournal<'_>,
+    ) -> Result<WorkflowReplay, String> {
+        self.compare_workflow(
+            application_csv,
+            workflow_json,
+            workflow_sha256,
+            Some((route_json, route_sha256)),
+            Some(evidence),
         )
     }
 
@@ -331,21 +354,25 @@ impl Replay {
         workflow_json: &[u8],
         workflow_sha256: &str,
         route: Option<(&[u8], &str)>,
+        journal: Option<ReceiverJournal<'_>>,
     ) -> Result<WorkflowReplay, String> {
         let review = self
             .workflow
             .as_ref()
             .filter(|_| matches!(self.version, 4 | 6) && self.coverage == Coverage::WholeInventory)
             .ok_or("use a whole-inventory middleware receipt (v4 or v6)")?;
-        let effective = self.check_with(None, |_| Ok(application_csv))?;
+        let (effective, receipt) = self.reproduce(None, |_| Ok(application_csv))?;
         let route = match route {
             None => None,
-            Some((bytes, pin)) if self.version == 6 => Some(review.route(
-                bytes,
+            Some((bytes, pin)) if self.version == 6 => Some((
+                review.route(
+                    bytes,
+                    pin,
+                    &self.snapshot.sha256,
+                    &self.snapshot.archive.captured_on,
+                )?,
                 pin,
-                &self.snapshot.sha256,
-                &self.snapshot.archive.captured_on,
-            )?),
+            )),
             Some(_) => return Err("a workflow route requires a decision-bound v6 receipt".into()),
         };
         let middleware = review.compare_grants(
@@ -353,19 +380,63 @@ impl Replay {
             workflow_sha256,
             &self.digest,
             &effective.observed_date,
-            route.as_ref(),
+            route.as_ref().map(|(route, _)| route),
         )?;
-        Ok(WorkflowReplay {
+        let outcome = WorkflowReplay {
             effective,
             middleware,
-        })
+        };
+        if let Some(evidence) = journal {
+            let (route, pin) = route.ok_or("receiver journal requires a dedicated route")?;
+            let day = self.snapshot.as_of;
+            self.snapshot.submission_pins()?;
+            if !outcome.exact_match() || evidence.after_grants.len() > MAX_SIZE {
+                return Err("receiver verification requires complete matching evidence".into());
+            }
+            let (id, envelope) =
+                review.submission(&route, pin, &self.snapshot.archive.worklist_sha256)?;
+            let request = review.received(id, day, route)?;
+            let (attempt, _) = Attempt::check(
+                &request,
+                &self.snapshot,
+                hex_digest(Sha256::digest(envelope)),
+                evidence.before_grants,
+                evidence.before_app,
+            )?;
+            if !crate::apps::grants::workflow_transition(
+                &request,
+                evidence.before_grants,
+                evidence.after_grants,
+            )? {
+                return Err("the recorded workflow grant change differs from the selection".into());
+            }
+            evidence.check(
+                &attempt,
+                &Verified {
+                    receipt,
+                    receipt_sha256: self.digest.clone(),
+                    access_sha256: hex_digest(Sha256::digest(application_csv)),
+                    grants_sha256: hex_digest(Sha256::digest(evidence.after_grants)),
+                    workflow_sha256: workflow_sha256.to_ascii_lowercase(),
+                },
+            )?;
+        }
+        Ok(outcome)
     }
 
     pub(crate) fn check_with<T: AsRef<[u8]>>(
         &self,
         directory: Option<&[u8]>,
-        mut read: impl FnMut(&str) -> Result<T, String>,
+        read: impl FnMut(&str) -> Result<T, String>,
     ) -> Result<ReplaySummary, String> {
+        self.reproduce(directory, read).map(|(summary, _)| summary)
+    }
+
+    fn reproduce<T: AsRef<[u8]>>(
+        &self,
+        directory: Option<&[u8]>,
+        mut read: impl FnMut(&str) -> Result<T, String>,
+    ) -> Result<(ReplaySummary, Vec<u8>), String> {
         if (self.version >= 7) != directory.is_some() {
             return Err(
                 "supply --directory-observed exactly for directory receipts (v7 or v8)".into(),
@@ -407,16 +478,20 @@ impl Replay {
             }
         }
         let comparison = receipts.finish(archive.all)?;
-        if comparison.export()?.1 != self.digest {
+        let (receipt, digest) = comparison.export()?;
+        if digest != self.digest {
             return Err("original observations did not reproduce the exact receipt".into());
         }
-        Ok(ReplaySummary {
-            observed_date: self.snapshot.as_of.to_string(),
-            receipt_version: self.version,
-            coverage: self.coverage,
-            matched: comparison.matched,
-            needs_review: comparison.needs_review,
-            applications,
-        })
+        Ok((
+            ReplaySummary {
+                observed_date: self.snapshot.as_of.to_string(),
+                receipt_version: self.version,
+                coverage: self.coverage,
+                matched: comparison.matched,
+                needs_review: comparison.needs_review,
+                applications,
+            },
+            receipt,
+        ))
     }
 }

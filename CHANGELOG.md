@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Add an [experimental Rust workflow receiver](docs/applications.md#run-a-trusted-workflow-receiver) for one independently approved, access-preserving assignment. A trusted host supplies the conditional write. [Replay the completed journal](docs/applications.md#replay-a-completed-receiver-journal) with `app replay --receiver-journal` or **27 > 23**. No CLI workflow execution.
 - Catalog v72 adds [ClickUp Enterprise read-only collection](docs/applications.md#clickup-workspace-members). Check seat counts before and after reading Last Active for up to 1,000 members. Optionally compare an independent snapshot during collection or offline. Max remains mapped only. No pricing or access changes.
 - [Compare accepted quantities](docs/applications.md#compare-accepted-quantities) with `review --all --decisions ... --preview --quantities PROFILE:LICENSE`, **24** then `:quantities`, or `Workspace::compare_quantities`. Find the best renewal count with and without a next-month bill increase, without picking people or editing decisions.
 - [Recheck Okta or Entra before routing](docs/applications.md#recheck-okta-or-entra-before-routing) with `--before-provider JSON --before-provider-sha256 PIN` on `app group-review` or `app direct-review`, guided **27 > 21/22**, or `Workspace::provider_review`. The optional check requires the original guarded workspace and leaves existing routing and replay formats unchanged.

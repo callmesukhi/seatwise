@@ -401,6 +401,61 @@ impl Snapshot {
         Ok((key, &entry.review_id, mode))
     }
 
+    pub(in crate::apps) fn check_before_access(
+        &self,
+        captured: Date,
+        application_csv: &[u8],
+    ) -> Result<(), &'static str> {
+        if application_csv.len() > MAX_SIZE {
+            return Err("application observations exceed 64 MiB");
+        }
+        let mut entries = self.archive.profiles.values();
+        let baseline = &entries.next().ok_or(MISMATCH)?.baseline;
+        if entries.next().is_some() || self.archive.captured_on != captured.to_string() {
+            return Err(MISMATCH);
+        }
+        let seats = super::compare_scenarios(
+            baseline.scenarios_at(Coverage::WholeInventory, Phase::Before)?,
+            application_csv,
+            baseline.scope(),
+            captured,
+        )?;
+        if seats.values().any(|s| *s != Status::Matches) {
+            return Err(
+                "pre-change application evidence is incomplete or differs from the original assignments",
+            );
+        }
+        Ok(())
+    }
+
+    pub(in crate::apps) fn check_before_grants(&self, grants: &Grants) -> Result<(), &'static str> {
+        let baseline = &self
+            .archive
+            .profiles
+            .values()
+            .next()
+            .ok_or(MISMATCH)?
+            .baseline;
+        let scope = baseline.scope();
+        let mut expected = baseline.scenarios_at(Coverage::WholeInventory, Phase::Before)?;
+        let mismatch = "bound grants must match every original application identity and assignment";
+        for (email, id, tier) in grants.bound_assignments() {
+            let member = expected.get_mut(id).ok_or(mismatch)?;
+            if member.email_sha256 != super::email_digest(scope, email)
+                || member.expected.remove(tier) != Some(true)
+            {
+                return Err(mismatch);
+            }
+        }
+        if expected
+            .values()
+            .any(|member| member.expected.values().any(|&held| held))
+        {
+            return Err(mismatch);
+        }
+        Ok(())
+    }
+
     pub(crate) fn submission_pins(&self) -> Result<(&str, &str), &'static str> {
         match (&self.archive.decisions, &self.archive.dry_run_sha256) {
             (Some(binding), Some(simulation))

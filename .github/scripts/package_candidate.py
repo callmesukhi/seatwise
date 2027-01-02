@@ -183,7 +183,7 @@ def check_submission(directory, binary, run, guide, today, snapshot_pin, worklis
     identity = hashlib.sha256(json.dumps(key, separators=(",", ":")).encode("ascii")).hexdigest()
     work_pin = hashlib.sha256(worklist.read_bytes()).hexdigest()
     received = directory / f"request-{identity}.json"
-    for approval in (True, False):
+    for approval in (False, True):
         envelope = dict(kind="middleware_submission", version=1, request_id=identity, as_of=today,
                         user_id="app-1", worklist_sha256=work_pin, route_sha256=route_pin,
                         route=route, requires_receiver_approval=approval)
@@ -222,7 +222,38 @@ def check_submission(directory, binary, run, guide, today, snapshot_pin, worklis
                 if (("Stop and reconcile" if code else "application observations confirm") not in output
                         or any(s in output for s in ("@", "app-1", "workflow-A", "rule-pro", "orgA", identity))):
                     raise SystemExit("Incorrect or identifying application access comparison")
-    return ("--route", path, "--route-sha256", route_pin)
+            access.write_bytes(before.encode("ascii"))
+    attempt = dict(as_of=today, request_id=identity,
+                   submission_sha256=hashlib.sha256(received.read_bytes()).hexdigest(),
+                   grants_sha256=hashlib.sha256(current.read_bytes()).hexdigest(),
+                   access_sha256=hashlib.sha256(access.read_bytes()).hexdigest())
+    return ("--route", path, "--route-sha256", route_pin), attempt
+
+
+def check_receiver_journal(directory, run, routed, attempt, receipt, workflow_pin, expected):
+    # Encode a synthetic last-license release independently. Never run a workflow.
+    before = directory / "receiver-grants.csv"
+    after = directory / "after-grants.csv"
+    after.write_bytes(before.read_bytes().splitlines(keepends=True)[0])
+    start = dict(version=1, event="started", attempt=attempt)
+    end = dict(version=1, event="verified", receipt_json=receipt.decode("utf-8"),
+               receipt_sha256=hashlib.sha256(receipt).hexdigest(), workflow_sha256=workflow_pin,
+               access_sha256=hashlib.sha256((directory / "ops-observed.csv").read_bytes()).hexdigest(),
+               grants_sha256=hashlib.sha256(after.read_bytes()).hexdigest())
+    journal = directory / "receiver.jsonl"
+    expected = dict(expected, version=7, checked_receiver_journal=True)
+    for events, code in (([start], 1), ([start, end, end], 1), ([start, end], 0)):
+        log = "".join(json.dumps(e, sort_keys=True, separators=(",", ":")) + "\n" for e in events)
+        journal.write_bytes(log.encode("utf-8"))
+        command = (*routed, "--receiver-journal", journal.name, "--journal-sha256",
+                   hashlib.sha256(journal.read_bytes()).hexdigest(), "--before-app", "receiver-access.csv",
+                   "--before-grants", before.name, "--after-grants", after.name)
+        output = run(*command, expected=code)
+        if (code and output) or (not code and json.loads(output) != expected):
+            raise SystemExit("Expected only exact, complete receiver journals to produce aggregate results")
+    after.write_bytes(before.read_bytes())
+    if run(*command, expected=1):
+        raise SystemExit("A retained source grant must invalidate receiver replay")
 
 
 def write_direct_example(directory, guide, heading, key, assignments, report):
@@ -929,6 +960,7 @@ def check_evidence(directory, binary, run):
         "--bound-grants", "workflow.csv", "--coverage-days", "180", "--csv", "ops.csv", "--as-of", today)
     with (directory / "seatwise.d/ops.toml").open("a", encoding="ascii") as profile:
         profile.write("\n" + example.split("```toml\n", 1)[1].split("```", 1)[0])
+        profile.write('\n[contract]\ncurrency="USD"\nmodel="per_assignment"\ntiers.pro.monthly_cents=1500\n')
     complete_roster("ops", "mapped", "ops.csv", roster)
     output = run("audit", "--app", "ops", "--report-details", "records", "--export", "ops-audit.json")
     output += run("review", "--app", "ops", "--from", "ops-audit.json", "--record", "2",
@@ -992,7 +1024,7 @@ def check_evidence(directory, binary, run):
             if b"ops-case-42" in linked or b"rule-pro" in linked or b"@" in linked:
                 raise SystemExit("Middleware snapshot disclosed reviewer or grant details")
             linked_pin = hashlib.sha256(linked).hexdigest()
-            route_args = check_submission(directory, binary, run, guide, today, linked_pin, private)
+            route_args, attempt = check_submission(directory, binary, run, guide, today, linked_pin, private)
     (directory / "ops.csv").write_text(roster.replace("app-1", "app-2"), encoding="ascii")
     if json.loads(run("app", "ownership", "ops", "--json", expected=3))["counts"]["blocked"] != {"mismatch": 1}:
         raise SystemExit("Recycled email must not identify a middleware assignment")
@@ -1049,6 +1081,9 @@ def check_evidence(directory, binary, run):
             routed = run(*comparison, *route_args, expected=1 if version == 4 else (3 if stale else 0))
             if (version == 4 and routed) or (version == 6 and json.loads(routed) != dict(both, version=3)):
                 raise SystemExit("Only decision-bound receipts can reproduce the receiver route")
+            if version == 6 and not stale:
+                check_receiver_journal(directory, run, (*comparison, *route_args), attempt,
+                                       (directory / receipt).read_bytes(), grant_pin, both)
 
     for app, section, options, reviews in (
         ("dropbox", "Dropbox team licenses", ["--plan", "advanced"], 3),

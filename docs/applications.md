@@ -156,7 +156,7 @@ Here, paid feature use 100 days ago protects the license even if the latest logi
 
 Use `--show keeps` (or another detail group) to see each relevant column, its date and how it compares with its own cutoff. Detailed mapped audit JSON (`--report-details records` or `emails`) includes the same `activity` observations. `recent` is `true` inside the window, `false` at or beyond it, and `null` for blank, invalid, pre-assignment or future dates. Dates before `assigned_on` cannot justify a change, even for a premium feature or bundled service. Dates on the assignment day count. Check the decision reason too: a valid old date does not prove continuous coverage. Summaries and manual worklists omit this per-column breakdown.
 
-`inactive` can be `keep`, `review`, `downgrade` (requires a different `target` with a keep rule), `unassign`, `remove_addon`, `remove_access`, `suspend` or `deactivate`, subject to the application's policy. All mapped actions are **manual recommendations only**. Never represent Figma with this schema. Use `app add figma --config seatwise.toml`; its typed seat changes, People CSV, protected users, per-product evidence and approvals stay separate.
+`inactive` can be `keep`, `review`, `downgrade` (requires a different `target` with a keep rule), `unassign`, `remove_addon`, `remove_access`, `suspend` or `deactivate`, subject to the application's policy. The CLI recommends mapped changes but never applies them. Access-loss actions always require manual handling. Never represent Figma with this schema. Use `app add figma --config seatwise.toml`; its typed seat changes, People CSV, protected users, per-product evidence and approvals stay separate.
 
 Use `review` to investigate usage without proposing any change. The assignment counts as inactive only when every relevant date is old and `coverage_days` covers each window. For example, `licenses.pro = { inactive = "review", premium_activity = "last_editor" }` flags active users with stale editing as underutilized, without naming a cheaper tier. Missing dates or insufficient coverage mean insufficient evidence. No review is selectable for a worklist or frees projected capacity.
 
@@ -491,7 +491,7 @@ seatwise review --app ops --from ops-audit.json --record 2 --middleware --export
 
 `--middleware` creates a private `middleware_review_only` v1 JSON file for **one profile and one workflow authority**. It identifies the audit, account, workspace, workflow and date. Each selected item has the record number, application user ID, grant ID, license, proposed action and optional target. It omits email, activity and costs. Use opaque IDs, not addresses or secrets. Only confirmed middleware routes with declared coverage and no access loss qualify. Do not combine this option with `--all`, `--emails` or `--include-access-loss`. The single-profile guided review also offers this export; declining keeps the usual manual worklist without IDs.
 
-This file is **not approval**. Seatwise sends nothing and never runs the workflow. Keep the original files. Even if the bound export only lists other applications, a mixed roster still needs the configured application account and `user_id` column. Don't pad either ID with whitespace.
+This file is **not approval**. The review command sends nothing and never runs the workflow. Keep the original files. Even if the bound export only lists other applications, a mixed roster still needs the configured application account and `user_id` column. Don't pad either ID with whitespace.
 
 ### Prepare a workflow request from decisions
 
@@ -666,6 +666,20 @@ Use today's UTC date. Include every tier held by that user, even unrelated add-o
 The joint check requires matching account, immutable ID and normalized email, active access, no admin role, and agreement on all assigned tiers. A missing required tier, an unexpected assignment or a disagreement returns exit 3 without identifying anyone. Invalid evidence, including a wrong digest, date, scope or identity, duplicate rows, an empty file or a CSV over 64 MiB, returns exit 1. Independently confirm export completeness and other protections. These checks cannot prove that a later change will preserve access.
 
 Exit 0 means the file matches, **not permission to apply it**. The receiver must authenticate the sender, deduplicate the ID across all queues, check prior outcomes and current assignments, confirm dedicated rules and continued access, and obtain separate approval. After any change, [verify the entire inventory](#preserve-a-middleware-review) using `ops-reviewed.json` and [compare the actual rules](#check-independent-middleware-grants).
+
+### Run a trusted workflow receiver
+
+Only a separately integrated Rust host can call `seatwise::apps::middleware::receiver::execute`. This experimental API is **not** a built-in workflow client. The CLI can queue a request, not execute it. Never use file arrival as authorization. If you cannot make one atomic conditional assignment change, keep the workflow manual.
+
+1. **Rebuild the review.** Supply the complete trusted workspace, original sender inputs and independently pinned snapshot and route, not just the outbox file. Use today's UTC evidence. Unlike submission preview, the receiver requires pricing for every subscription in the reviewed portfolio, including held ones. Configure the contract **before** auditing. The selected profile needs a single `bound-flat` source without mixed directory inputs or access-loss checks.
+2. **Approve separately.** The host authenticates the sender, checks earlier outcomes across queues and days, and gets explicit approval for the exact submission and forecast. Only one dedicated downgrade, unassignment or add-on removal qualifies. No Figma change, identity change, access loss or administrator change is permitted.
+3. **Check both systems.** Obtain fresh complete grants, including dependencies in other subscriptions, and independent application observations for **everyone** in the selected profile. Include protected users, all their tiers and any unassigned destination. Each CSV is limited to 64 MiB. Both must agree with the original state.
+4. **Reserve before writing.** The receiver records the daily request ID durably before handing the host one conditional change. The host must recheck authorization, protections, UTC date and the exact original state atomically with the write. Do not substitute a read followed by an unconditional update.
+5. **Verify independently.** Read both systems again after synchronization. Only the selected source and destination may change. A header-only grant CSV is valid only when the change removes the very last grant in the complete export. Still report the absent tier and continued application access explicitly. Supply [independent workflow observations](#check-independent-middleware-grants) bound to the new whole-inventory v6 receipt. Neither the write response nor the simulation is evidence of the outcome.
+
+For a single machine, `LocalJournal` creates `workflow-ID.jsonl` in a separate, existing private directory. Each v1 file starts with `started`. A terminal `expired` means the day changed before the write, `uncertain` means the host could not confirm the write, and `unverified` means independent evidence did not confirm the result. `verified` includes the exact receipt as `receipt_json` and the evidence digests. Retain the original approval, exports and receipt separately and privately. Record the final journal SHA-256 independently.
+
+**Never remove a reservation to retry.** Even an empty or torn file consumes the key. A missing final event, timeout or storage error can leave the actual state unknown. Stop and reconcile with the workflow owner and application administrator. A confirmed assignment is not a confirmed invoice reduction.
 
 ### Compare assignment owners
 
@@ -1227,6 +1241,21 @@ seatwise app replay --worklist dry-run.json --snapshot ops-before.json \
 JSON v2 keeps the original application results under `effective` and counts workflow outcomes under `middleware`. Do not sum the two. Look for `exact_match: true` (exit 0). A missing selection, stale rule, changed grant, lost access, extra effect or downstream discrepancy requires review (exit 3). Invalid scope, incomplete declarations, duplicate assignments, wrong digests and simulations fail without a report (exit 1). The receipt binds the original snapshot, request and simulation. No workspace or credentials are needed. This checks reported effects, not every unchanged upstream assignment, the operator's identity or any financial savings.
 
 For a [local submission](#submit-a-request-to-local-middleware), use **27** then **8**, or add `--route seatwise-route.json --route-sha256 ROUTE_PIN` to the command above. Use the archived receiver route, the decision-bound `ops-reviewed.json` and its matching whole-inventory v6 receipt and digests. JSON v3 also requires the exact destination rule: another rule granting the same tier counts as a difference (exit 3). This checks the historical route and results, not delivery or approval.
+
+### Replay a completed receiver journal
+
+For a [trusted receiver](#run-a-trusted-workflow-receiver) using `LocalJournal`, choose **27** then **23**. Use the original v6 receipt, both pairs of exports, the independent workflow report, the complete two-line journal and separately recorded digests:
+
+```sh
+seatwise app replay --worklist dry-run.json --snapshot ops-reviewed.json \
+  --snapshot-sha256 SNAPSHOT_PIN --receipt verified.json --receipt-sha256 RECEIPT_PIN \
+  --observed effective.csv --middleware-observed workflow-observed.json \
+  --middleware-sha256 WORKFLOW_PIN --route seatwise-route.json --route-sha256 ROUTE_PIN \
+  --receiver-journal workflow-ID.jsonl --journal-sha256 JOURNAL_PIN \
+  --before-app before.csv --before-grants original.csv --after-grants final.csv --json
+```
+
+This reconstructs the submission digest and both journal events byte for byte. It checks the original assignments, exact rule transition, unchanged dependencies and resulting access. It does not read current settings, contact the workflow, authenticate the author or prove approval. JSON v7 includes `checked_receiver_journal: true` only on an exact match. A changed export, failed or interrupted attempt, extra line or wrong digest fails without a report (exit 1). Do not treat replay as an instruction to resubmit.
 
 ### Bind a snapshot to external decisions
 
