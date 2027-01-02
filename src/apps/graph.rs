@@ -182,6 +182,7 @@ pub(super) fn supplement_suite(
     date: Date,
     period: u32,
 ) -> Result<Vec<u8>> {
+    super::check_evidence_size(report)?;
     let usage = read("microsoft-365", report, date, period, true)?;
     let mut input = csv::Reader::from_reader(inventory);
     let fields = input.headers().map_err(|_| "invalid suite inventory")?;
@@ -190,9 +191,8 @@ pub(super) fn supplement_suite(
         .iter()
         .map(|name| column(fields, name))
         .collect::<Result<Vec<_>>>()?;
-    let failed = "cannot encode Microsoft 365 activity";
-    let mut output = csv::Writer::from_writer(Vec::new());
-    output.write_record(fields).map_err(|_| failed)?;
+    let mut output = super::EvidenceCsv::new();
+    output.write_record(fields)?;
     for row in input.records() {
         let row = row.map_err(|_| "invalid suite inventory")?;
         let principal = UserEmail::parse(&row[upn]).map_err(|_| "invalid suite principal")?;
@@ -207,7 +207,7 @@ pub(super) fn supplement_suite(
             }
             joined[i] = value;
         }
-        output.write_record(joined).map_err(|_| failed)?;
+        output.write_record(joined)?;
     }
-    output.into_inner().map_err(|_| failed)
+    output.finish()
 }

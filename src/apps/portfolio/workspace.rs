@@ -223,6 +223,7 @@ impl<'a> Workspace<'a> {
     /// dependencies under their configured names. For a `grant_inbox`, supply
     /// `DIR/YYYY-MM-DD/NAME.csv` for each grant and impact file. Profile scopes and shared
     /// invoice bindings must be complete. Evidence is read at audit time.
+    /// Each inventory and grant CSV is limited to 64 MiB.
     pub fn from_files(
         files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
     ) -> Result<Self, String> {
@@ -610,6 +611,7 @@ impl<'a> Workspace<'a> {
     /// and recheck the resulting inventory against the saved mapping. The host
     /// must confirm the actual nonfuture UTC date, period, source and account.
     /// Returns private CSV bytes for a new snapshot; never updates this one.
+    /// The roster, report and resulting inventory must each fit within 64 MiB.
     /// Does not check independent grants, other profiles or scheduling freshness.
     pub fn import_report(
         &self,
@@ -629,6 +631,7 @@ impl<'a> Workspace<'a> {
     /// Reconcile a Microsoft 365 E3 or E5 license export and a Graph active
     /// user detail CSV against one roster. Check tenant, principal continuity
     /// and actual coverage independently. All three inputs must cover `date`.
+    /// Each file, including the joined inventory, is limited to 64 MiB.
     /// Leave the four service dates blank or supply matching values. Other
     /// suite use always comes from the roster. See [`Source::graph_usage_periods`].
     pub fn import_microsoft_suite(
@@ -1517,28 +1520,32 @@ impl<'a> Workspace<'a> {
         window: InventoryWindow,
     ) -> Result<(Date, &'a [u8]), (InputStatus, &'static str)> {
         let invalid = |message| (InputStatus::InvalidDate, message);
-        if let (Some(csv), Some(date)) = (&p.csv, &p.as_of) {
+        let (date, bytes) = if let (Some(csv), Some(date)) = (&p.csv, &p.as_of) {
             let date = parse_export_date(date).map_err(invalid)?;
             window.check(date, today).map_err(invalid)?;
             let bytes = self.file(csv).map_err(|e| (InputStatus::Unreadable, e))?;
-            return Ok((date, bytes));
-        }
-        let dir = p
-            .inbox
-            .as_deref()
-            .filter(|d| !d.as_os_str().is_empty())
-            .map(relative)
-            .ok_or((
-                InputStatus::MissingSource,
-                "save a dated CSV or inbox for each profile",
-            ))?;
-        let (date, bytes) = self
-            .latest_delivery(dir, today)
-            .and_then(|delivery| {
-                delivery.ok_or("no people-YYYY-MM-DD.csv delivered for today or yesterday (UTC)")
-            })
-            .map_err(|e| (InputStatus::InboxUnavailable, e))?;
-        window.check(date, today).map_err(invalid)?;
+            (date, bytes)
+        } else {
+            let dir = p
+                .inbox
+                .as_deref()
+                .filter(|d| !d.as_os_str().is_empty())
+                .map(relative)
+                .ok_or((
+                    InputStatus::MissingSource,
+                    "save a dated CSV or inbox for each profile",
+                ))?;
+            let input = self
+                .latest_delivery(dir, today)
+                .and_then(|delivery| {
+                    delivery
+                        .ok_or("no people-YYYY-MM-DD.csv delivered for today or yesterday (UTC)")
+                })
+                .map_err(|e| (InputStatus::InboxUnavailable, e))?;
+            window.check(input.0, today).map_err(invalid)?;
+            input
+        };
+        crate::apps::check_evidence_size(bytes).map_err(|e| (InputStatus::Unreadable, e))?;
         Ok((date, bytes))
     }
 

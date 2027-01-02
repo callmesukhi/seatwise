@@ -10745,6 +10745,10 @@ fn external_collector_requires_exact_coverage_and_preserves_roster_protections()
     let incomplete = join(&report, &["--audit"]);
     assert_eq!(incomplete.status.code(), Some(1));
     assert!(incomplete.stdout.is_empty());
+    let incomplete = import(&report);
+    assert_eq!(incomplete.status.code(), Some(1));
+    assert!(text(&incomplete.stderr).contains("every mapped roster"));
+    assert!(!dir.0.join("joined.csv").exists());
     fs::write(dir.0.join("roster.csv"), roster).unwrap();
     for invalid in [
         report.replace("signals-v1", "signals-v2"),
@@ -11617,6 +11621,18 @@ fn linked_addons_protect_base_seats_even_outside_the_selected_portfolio() {
         ])
     };
     assert!(!audit().status.success());
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(64 * 1024 * 1024 + 1)
+        .unwrap();
+    let oversized = run(&["audit", "--app", "training", "--export", "linked.json"]);
+    assert_eq!(oversized.status.code(), Some(1));
+    assert!(
+        text(&oversized.stderr).contains("64 MiB"),
+        "{}",
+        text(&oversized.stderr)
+    );
+    assert!(!dir.0.join("linked.json").exists());
     for invalid in [
         extra.replace("u1", "u2"),
         extra.replace("LEE@", "missing@"),
@@ -22176,6 +22192,97 @@ fn grant_inbox_distinguishes_sources_and_blocks_split_authority_days() {
 }
 
 #[test]
+fn oversized_evidence_never_reserves_an_inbox_or_creates_an_unverifiable_export() {
+    let dir = Workspace::new("evidence-limit");
+    let inbox = dir.0.join("incoming");
+    fs::create_dir(&inbox).unwrap();
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    assert!(
+        run(&["app", "add", "custom", "--inbox", "incoming"])
+            .status
+            .success()
+    );
+    let large = |path| {
+        fs::File::create(path)
+            .unwrap()
+            .set_len(64 * 1024 * 1024 + 1)
+            .unwrap()
+    };
+    let oversized = |args: &[&str]| {
+        let result = run(args);
+        assert_eq!(result.status.code(), Some(1));
+        let message = text(&result.stderr);
+        assert!(
+            message.contains("64 MiB") && !message.contains('@'),
+            "{message}"
+        );
+        assert!(!dir.0.join("saved.csv").exists());
+        assert_eq!(fs::read_dir(&inbox).unwrap().count(), 0);
+    };
+    large(dir.0.join("roster.csv"));
+    fs::write(dir.0.join("report.csv"), "").unwrap();
+    let import = [
+        "app",
+        "import",
+        "custom",
+        "--format",
+        "signals-v1",
+        "--roster",
+        "roster.csv",
+        "--report",
+        "report.csv",
+        "--as-of",
+        &day,
+        "--period",
+        "120",
+    ];
+    for mode in [
+        &["--check-only"][..],
+        &["--deliver"],
+        &["--audit"],
+        &["--out", "saved.csv"],
+    ] {
+        oversized(&[&import[..], mode].concat());
+    }
+    let deliver = [
+        "app",
+        "deliver",
+        "custom",
+        "--csv",
+        "roster.csv",
+        "--as-of",
+        &day,
+    ];
+    oversized(&deliver);
+    oversized(&["audit", "--app", "custom", "roster.csv", "--as-of", &day]);
+    let csv =
+        "email,user_id,license,assigned_on,protected\nlee@example.com,u1,seat,2020-01-01,false\n";
+    fs::write(dir.0.join("roster.csv"), csv).unwrap();
+    large(dir.0.join("report.csv"));
+    oversized(&[&import[..], &["--out", "saved.csv"]].concat());
+    fs::write(
+        dir.0.join("report.csv"),
+        format!(
+            "format,application,workspace,account,as_of,period,user_id,email,license,last_active\n\
+         signals-v1,custom,custom,,{day},120,u1,lee@example.com,seat,{day}\n"
+        ),
+    )
+    .unwrap();
+    let delivered = run(&[&import[..], &["--deliver"]].concat());
+    assert!(delivered.status.success(), "{}", text(&delivered.stderr));
+    let path = format!("incoming/people-{day}.csv");
+    assert!(
+        run(&[&import[..], &["--verify", &path]].concat())
+            .status
+            .success()
+    );
+}
+
+#[test]
 fn inbox_delivery_checks_complete_mapped_inputs_and_never_replaces_an_export() {
     let dir = Workspace::new("deliver");
     let inbox = dir.0.join("private-folder");
@@ -23098,6 +23205,15 @@ fn all_profile_check_diagnoses_deliveries_without_echoing_private_inputs() {
     assert!(message.contains("app edit missing") && message.contains("app check bad"));
     assert!(!message.contains('@') && !message.contains("private-") && screen.stderr.is_empty());
     fs::remove_file(bad).unwrap();
+    fs::File::create(inbox.join(format!("people-{today}.csv")))
+        .unwrap()
+        .set_len(64 * 1024 * 1024 + 1)
+        .unwrap();
+    let oversized = all();
+    assert_eq!(oversized.status.code(), Some(3));
+    assert!(oversized.stderr.is_empty() && !text(&oversized.stdout).contains("private-box"));
+    let result: Value = serde_json::from_slice(&oversized.stdout).unwrap();
+    assert_eq!(result["profiles"]["demo"], "unreadable");
     fs::write(
         inbox.join(format!("people-{today}.csv")),
         "private-header\n",

@@ -211,6 +211,10 @@ Saving defaults to **no**. Confirming creates a private `.bak` copy of the origi
 
 ### Evidence contract
 
+Use regular files of **at most 64 MiB each** for rosters, People and directory CSVs, file imports, grant CSVs and effective-access observations. This includes generated templates and joined inventories: a join can grow beyond either source. Smaller format limits still apply, including 1 MiB for collector specifications and 16 MiB for provider assignment JSON. Keep every assignment and protection; remove only unneeded columns where the format permits. Don't split a population into partial rosters to fit the limit.
+
+Seatwise rejects oversized inputs rather than auditing a prefix. `app check --all` reports an oversized inventory as `unreadable` without printing its path. A rejected delivery leaves the date available for a corrected file. If you placed an oversized file directly in the inbox, pickup stops instead of silently using an older export.
+
 Supply a complete inventory, one assignment per normalized email and license key. Join activity and protections to your authoritative inventory first. Never treat an event log, login-only list or a list of active users as the roster. Normalize vendor timestamps to UTC `YYYY-MM-DD`. Duplicate assignments, malformed rows or invalid identities reject the whole input. Map the following headers by name in `[policy]`:
 
 | Key | Default | Meaning |
@@ -2220,7 +2224,7 @@ In **13**, enter a new `.csv` path or one of the listed `:` choices. `:deliver` 
 
 For several Google Workspace or Microsoft 365 editions on one account, **13** names the required native format before you choose a source. Other sources still support separate audits and exports, but don't offer `:use` or `:deliver`. Choose **3** for a native import. For Google you can also choose **4** then **8** for [individual Directory lookups](#complete-a-workspace-edition-with-directory-lookups). Comparing login activity with a report (**4** then **6**) doesn't turn it into a license inventory.
 
-Checking, verifying and auditing require every mapped header. Leave unknown dates blank. Invalid evidence or changed profile settings stop the import. No destination replaces a saved inventory, creates an approval or proves that the source is complete. To use the result in `audit --all`, configure the saved CSV and date or deliver to the configured inbox.
+Every import destination, including `--out`, requires all mapped headers. Leave unknown dates blank. Invalid evidence or changed profile settings stop the import. No destination replaces a saved inventory, creates an approval or proves that the source is complete. To use the result in `audit --all`, configure the saved CSV and date or deliver to the configured inbox.
 
 Expect one downgrade proposal and one review. `period` is the shortest continuous coverage in days through `as_of`, not the age of the oldest event. A missing date means unknown, never a zero-usage claim. Don't invent a date for an empty log. Keep the template, report and joined file private. They contain identities and may contain spreadsheet formulas from your inputs. Use a CSV parser, not a spreadsheet.
 

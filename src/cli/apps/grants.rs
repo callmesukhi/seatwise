@@ -1173,7 +1173,8 @@ impl Exports {
                         _ => "check directory assignment evidence (map up to 1 MiB, report up to 16 MiB)",
                     })?
             }
-            None => fs::read(path).map_err(|_| "cannot read assignment dependency export")?,
+            None => crate::cli::managed::read_evidence(path, "assignment dependency export")
+                .map_err(|_| "check assignment dependency exports (up to 64 MiB each)")?,
         };
         let hash: [u8; 32] = Sha256::digest(&input).into();
         if *self.files.entry(path.to_owned()).or_insert(hash) != hash {

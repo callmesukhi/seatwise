@@ -858,6 +858,7 @@ impl NativeReport {
 
     /// Import a vendor report using the roster's actual UTC evidence date. This
     /// checks identity and scope, but callers must establish trust in both inputs.
+    /// Each input and the joined inventory must fit within 64 MiB.
     pub fn import(
         self,
         scope: Scope<'_>,
@@ -867,6 +868,8 @@ impl NativeReport {
         date: Date,
         period: u32,
     ) -> Result<Vec<u8>> {
+        super::check_evidence_size(roster)?;
+        super::check_evidence_size(report)?;
         scope.validate_policy(policy)?;
         validate(scope, policy, self, period)?;
         let mut input = csv::ReaderBuilder::new()
@@ -1113,18 +1116,15 @@ impl NativeReport {
         }
         let stamp = date.to_string();
         let days = period.to_string();
-        let mut output = csv::Writer::from_writer(Vec::new());
-        let failed = "cannot encode imported roster";
-        output
-            .write_record(
-                retained
-                    .iter()
-                    .map(|&i| &fields[i])
-                    .chain(MARKERS)
-                    .chain(self.inventory_marker())
-                    .chain(supplied),
-            )
-            .map_err(|_| failed)?;
+        let mut output = super::EvidenceCsv::new();
+        output.write_record(
+            retained
+                .iter()
+                .map(|&i| &fields[i])
+                .chain(MARKERS)
+                .chain(self.inventory_marker())
+                .chain(supplied),
+        )?;
         for (row, person) in input.records().zip(people) {
             let row = row.map_err(|_| "invalid inventory")?;
             let usage = users
@@ -1177,18 +1177,16 @@ impl NativeReport {
                 .dates
                 .iter()
                 .map(|d| d.map(|v| v.to_string()).unwrap_or_default());
-            output
-                .write_record(
-                    retained
-                        .iter()
-                        .map(|&i| &row[i])
-                        .chain([scope.application, scope.workspace, &stamp, &days])
-                        .chain(self.inventory_marker().map(|_| self.key()))
-                        .map(str::to_owned)
-                        .chain(values),
-                )
-                .map_err(|_| failed)?;
+            output.write_record(
+                retained
+                    .iter()
+                    .map(|&i| &row[i])
+                    .chain([scope.application, scope.workspace, &stamp, &days])
+                    .chain(self.inventory_marker().map(|_| self.key()))
+                    .map(str::to_owned)
+                    .chain(values),
+            )?;
         }
-        output.into_inner().map_err(|_| failed)
+        output.finish()
     }
 }

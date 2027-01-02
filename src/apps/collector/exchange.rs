@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::{BOUND_FORMAT, FIELDS, Result, Scope, check_activity, columns, read_activity, signals};
 use crate::apps::evidence::{Action, Policy, Rule, SignalKind};
-use crate::apps::{ActivityHistory, grants::valid_user_id, valid_key};
+use crate::apps::{ActivityHistory, EVIDENCE_LIMIT, EvidenceCsv, grants::valid_user_id, valid_key};
 use crate::{UserEmail, formula_like, hex_digest};
 
 /// The owner's private exports and independently confirmed digests. The blank
@@ -113,14 +113,13 @@ struct Tier {
     bundled_activity: Vec<String>,
 }
 
-const CSV_LIMIT: usize = 64 * 1024 * 1024;
 const LIMIT_ERROR: &str = "limit the collector specification to 1 MiB and each CSV to 64 MiB";
 
 impl<'a> Exchange<'a> {
     /// Check both owner exports, the agreed UTC date and period, and every
     /// blank assignment before looking up any activity.
     pub fn request(&self, as_of: Date, period: u32) -> Result<Request<'a>> {
-        if self.spec.len() > 1024 * 1024 || self.template.len() > CSV_LIMIT {
+        if self.spec.len() > 1024 * 1024 || self.template.len() > EVIDENCE_LIMIT {
             return Err(LIMIT_ERROR);
         }
         if hex_digest(Sha256::digest(self.spec)) != self.spec_sha256
@@ -224,7 +223,7 @@ impl<'a> Exchange<'a> {
     /// This cannot check roster-only restrictions, ownership or eligibility.
     /// The owner must still call [`Scope::import_bound`] with the original roster.
     pub fn check(&self, report: &[u8], as_of: Date, period: u32) -> Result<ExchangeSummary> {
-        if report.len() > CSV_LIMIT {
+        if report.len() > EVIDENCE_LIMIT {
             return Err(LIMIT_ERROR);
         }
         let request = self.request(as_of, period)?;
@@ -298,11 +297,8 @@ impl Request<'_> {
         let policy = &self.policy;
         let signals = signals(policy)?;
         let interval = self.scope.activity_interval(policy);
-        let mut output = csv::Writer::from_writer(Vec::new());
-        let failed = "cannot write collector response";
-        output
-            .write_record(columns(&signals, true))
-            .map_err(|_| failed)?;
+        let mut output = EvidenceCsv::new();
+        output.write_record(columns(&signals, true))?;
         for ((user_id, license), row) in &self.blank {
             let mut response = StringRecord::from_iter(row.iter().take(FIELDS.len() + 1));
             let rule = policy.licenses.get(license);
@@ -329,15 +325,8 @@ impl Request<'_> {
                 }
             }
             check_activity(&response, policy, &signals, true, self.as_of, interval)?;
-            output.write_record(&response).map_err(|_| failed)?;
-            if output.get_ref().len() > CSV_LIMIT {
-                return Err(LIMIT_ERROR);
-            }
+            output.write_record(&response)?;
         }
-        let bytes = output.into_inner().map_err(|_| failed)?;
-        if bytes.len() > CSV_LIMIT {
-            return Err(LIMIT_ERROR);
-        }
-        Ok(bytes)
+        output.finish()
     }
 }

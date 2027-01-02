@@ -550,9 +550,11 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
     let config_at = |path: &Path| -> Result<Config> {
         let mut policy = load_config(path)?;
         if let Some(path) = &cli.directory {
-            policy = policy.with_directory(
-                File::open(path).map_err(|_| "cannot open trusted directory CSV")?,
-            )?;
+            policy = policy.with_directory(managed::open_artifact(
+                path,
+                "trusted directory CSV",
+                crate::apps::EVIDENCE_MIB,
+            )?)?;
         }
         if let Some(path) = &cli.activity {
             policy.activity = Some(activity::load(&policy, path)?);
@@ -1073,10 +1075,8 @@ fn parse_config(text: &str, file: &str) -> Result<Config> {
     })
 }
 
-fn open_csv(path: &Path) -> Result<File> {
-    let file = path.to_string_lossy();
-    File::open(path)
-        .map_err(|error| format!("cannot open People CSV {}: {error}", file.escape_debug()).into())
+fn open_csv(path: &Path) -> Result<impl Read> {
+    managed::open_artifact(path, "People CSV", crate::apps::EVIDENCE_MIB)
 }
 
 fn load_people(path: &Path, reader: impl Read) -> Result<People> {

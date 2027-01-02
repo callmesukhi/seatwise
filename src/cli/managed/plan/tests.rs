@@ -73,6 +73,37 @@ fn save_direct(files: &Files) -> Vec<u8> {
 }
 
 #[test]
+fn evidence_growth_after_open_cannot_leave_a_valid_prefix_for_hashing() {
+    let files = Files::new("growth");
+    let limit = 1024 * 1024;
+    let mut bytes = fs::read(&files.csv).unwrap();
+    bytes.resize(limit, b'\n');
+    fs::write(&files.csv, &bytes).unwrap();
+    let open = || managed::open_artifact(&files.csv, "People CSV", 1).unwrap();
+    let mut reader = Csv {
+        file: open(),
+        digest: Sha256::new(),
+    };
+    assert_eq!(
+        load_audit_people(&files.csv, &mut reader)
+            .unwrap()
+            .rows()
+            .len(),
+        1
+    );
+    assert_eq!(reader.digest.finalize(), Sha256::digest(&bytes));
+
+    let before_growth = open();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&files.csv)
+        .unwrap()
+        .write_all(b"\n")
+        .unwrap();
+    assert!(load_audit_people(&files.csv, before_growth).is_err());
+}
+
+#[test]
 fn dry_run_plan_binds_the_original_bytes_and_policy_but_does_not_authorize() {
     let files = Files::new("inputs");
     let saved = save_direct(&files);

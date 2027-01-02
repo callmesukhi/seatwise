@@ -3,7 +3,6 @@
 #[cfg(test)]
 mod tests;
 
-use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
@@ -22,12 +21,12 @@ use crate::seat_requirements::MAPPING_VERSION;
 use crate::{Config, People};
 
 // Hash exactly the bytes consumed by the importer, including quarantined rows.
-struct Csv {
-    file: File,
+struct Csv<R> {
+    file: R,
     digest: Sha256,
 }
 
-impl Read for Csv {
+impl<R: Read> Read for Csv<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.file.read(buf)?;
         self.digest.update(&buf[..n]);

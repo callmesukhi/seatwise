@@ -27,7 +27,7 @@ const COUNT_MISMATCH: &str = "inventory counts changed; verify the complete rost
 pub struct Options {
     /// Local profile with its own saved delivery directory.
     profile: String,
-    /// Complete audit-ready CSV outside the inbox, not a raw activity report.
+    /// Complete audit-ready CSV up to 64 MiB outside the inbox, not a raw activity report.
     #[arg(long)]
     csv: PathBuf,
     /// Actual UTC inventory date (today or yesterday). Never overwrites a delivery.
@@ -369,7 +369,7 @@ impl Options {
             self.as_of,
             &[&self.csv],
             &self.population,
-            |_, _, _| Ok(fs::read(&self.csv).map_err(|_| "cannot read completed inventory")?),
+            |_, _, _| crate::cli::managed::read_evidence(&self.csv, "completed inventory"),
         )?;
         if self
             .expect_delivery_pin

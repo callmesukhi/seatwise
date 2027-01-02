@@ -38,6 +38,50 @@ pub use sources::{ActivityHistory, EvidenceDate, Source, SourceKind};
 pub(crate) mod usage;
 pub mod verification;
 
+pub(crate) const EVIDENCE_MIB: u64 = 64;
+const EVIDENCE_LIMIT: usize = EVIDENCE_MIB as usize * 1024 * 1024;
+
+fn check_evidence_size(bytes: &[u8]) -> Result<(), &'static str> {
+    if bytes.len() > EVIDENCE_LIMIT {
+        return Err("each evidence file must be at most 64 MiB");
+    }
+    Ok(())
+}
+
+// A join can outgrow both inputs. Check during generation and again after
+// flushing the CSV writer's last buffer, before returning any bytes.
+struct EvidenceCsv(csv::Writer<Vec<u8>>);
+
+impl EvidenceCsv {
+    fn new() -> Self {
+        Self(csv::Writer::from_writer(Vec::new()))
+    }
+
+    fn write_record<I, T>(&mut self, record: I) -> Result<(), &'static str>
+    where
+        I: IntoIterator<Item = T>,
+        T: AsRef<[u8]>,
+    {
+        self.0
+            .write_record(record)
+            .map_err(|_| "cannot encode evidence CSV")?;
+        Self::check_output(self.0.get_ref())
+    }
+
+    fn finish(self) -> Result<Vec<u8>, &'static str> {
+        let bytes = self
+            .0
+            .into_inner()
+            .map_err(|_| "cannot encode evidence CSV")?;
+        Self::check_output(&bytes)?;
+        Ok(bytes)
+    }
+
+    fn check_output(bytes: &[u8]) -> Result<(), &'static str> {
+        check_evidence_size(bytes).map_err(|_| "generated evidence CSV exceeds 64 MiB")
+    }
+}
+
 fn parse_named_report<T: serde::de::DeserializeOwned>(
     bytes: &[u8],
     lists: &[&str],

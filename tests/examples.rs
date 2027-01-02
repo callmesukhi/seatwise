@@ -129,6 +129,25 @@ fn profile_replies_must_match_every_movement_before_any_decision_is_copied() {
 }
 
 #[test]
+fn workspace_blocks_oversized_inventories_before_parsing_or_falling_back() {
+    use seatwise::apps::portfolio::InputStatus;
+    let day = jiff::civil::date(2026, 12, 20);
+    let oversized = vec![0; 64 * 1024 * 1024 + 1];
+    let inputs: [(&str, &[u8]); 5] = [
+        ("seatwise.d/first.toml", b"version=1\napplication='custom'\nworkspace='first'\ninbox='incoming'\n[policy]"),
+        ("incoming/people-2026-12-20.csv", &oversized),
+        ("incoming/people-2026-12-19.csv", b"email,license,assigned_on,protected,last_active\njo@example.com,pro,2025-01-01,true,\n"),
+        ("seatwise.d/fixed.toml", b"version=1\napplication='custom'\nworkspace='fixed'\ncsv='saved.csv'\nas_of='2026-12-20'\n[policy]"),
+        ("saved.csv", &oversized),
+    ];
+    let workspace = Workspace::from_files(inputs).unwrap();
+    let check = workspace.check_scheduled(day, None, None).unwrap();
+    assert_eq!(check.profiles["first"], InputStatus::Unreadable);
+    assert_eq!(check.profiles["fixed"], InputStatus::Unreadable);
+    assert!(workspace.scheduled(day).is_err());
+}
+
+#[test]
 fn scheduled_check_reports_all_delivery_issues_without_evaluating_a_subset() {
     use seatwise::apps::portfolio::{CheckBlocker, History, InputStatus};
     use serde_json::json;

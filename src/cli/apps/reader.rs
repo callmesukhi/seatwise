@@ -1,4 +1,3 @@
-use std::fs;
 use std::io::Write;
 use std::path::Path;
 
@@ -12,7 +11,7 @@ use super::{
 use crate::apps::usage::Adapter;
 use crate::apps::{EvidenceDate, NativeReport, Source, SourceKind};
 use crate::cli::credential::Credential;
-use crate::cli::managed::read_artifact;
+use crate::cli::managed::read_evidence;
 use crate::people::today;
 
 const SUMMARY_CHANGED: &str = "portfolio summary changed during fetch; review the reference again";
@@ -187,17 +186,7 @@ impl<'a> Reader<'a> {
             ),
             Destination::Audit => (None, &Population::NONE, None),
         };
-        let read_roster = || -> Result<Vec<u8>> {
-            if matches!(adapter, Adapter::Claude(_)) {
-                read_artifact(roster, "trusted Claude roster", 64)
-            } else if matches!(adapter, Adapter::Zendesk(_)) {
-                read_artifact(roster, "trusted Zendesk roster", 64)
-            } else if matches!(reference, Some(Report::GoogleLicenses { .. })) {
-                read_artifact(roster, "trusted Workspace roster", 64)
-            } else {
-                fs::read(roster).map_err(|_| "cannot read the trusted roster".into())
-            }
-        };
+        let read_roster = || read_evidence(roster, "trusted roster");
         let input = read_roster()?;
         let (mut prepared, pin) = adapter.prepare_checked(
             &self.profile.workspace,
@@ -213,7 +202,7 @@ impl<'a> Reader<'a> {
         )?;
         let baseline_digest = baseline.map(|r| r.digest);
         prepared.require_columns(self.profile.ownership_columns())?;
-        let read_report = |path: &Path| read_artifact(path, "required native report", 64);
+        let read_report = |path: &Path| read_evidence(path, "required native report");
         let mut lookup = None;
         let checked = match reference {
             Some(Report::Require(path, days)) => {
@@ -362,6 +351,7 @@ impl<'a> Reader<'a> {
             writeln!(ui.out, "{message}")?;
             return Ok(());
         };
+        self.profile.check_import(&csv, as_of)?;
         delivery::check_export(out)?;
         write_private_file(out, "enriched roster", |mut f| {
             f.write_all(&csv)?;
@@ -631,6 +621,7 @@ fn check_date(adapter: &Adapter<'_>, as_of: Date) -> Result<()> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use std::fs;
 
     const INBOX: Destination<'static> = Destination::Inbox(&Population::NONE);
     const CHECK: Destination<'static> = Destination::Check(&Population::NONE);
@@ -890,6 +881,16 @@ pub(super) mod tests {
             out: &mut screen,
             color: false,
         };
+        fs::File::create(&roster)
+            .unwrap()
+            .set_len(64 * 1024 * 1024 + 1)
+            .unwrap();
+        let err = reader
+            .fetch_with(&mut ui, &roster, day, Destination::Audit, None, || {
+                panic!("oversized roster opened credentials")
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("64 MiB"), "{err}");
         fs::write(&roster, ROSTER.replace("sample-org", "other-org")).unwrap();
         let err = reader
             .fetch_with(&mut ui, &roster, day, Destination::Audit, None, || {
@@ -1778,6 +1779,15 @@ pub(super) mod tests {
         assert!(!Path::new(&future).exists());
         fs::remove_file(peer).unwrap();
         let out = Path::new("enriched.csv");
+        let err = reader
+            .fetch_with(&mut ui, roster, day, INBOX, None, || {
+                fs::File::create(roster)?.set_len(64 * 1024 * 1024 + 1)?;
+                copilot_read(day, &requests)
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("64 MiB"), "{err}");
+        assert!(fs::read_dir("incoming").unwrap().next().is_none());
+        fs::write(roster, ROSTER).unwrap();
         for (source, changed, reason) in [
             (
                 path,

@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use super::managed::read_evidence;
 use super::{Cli, Command, Result, Terminal, load_config, parse_date, setup, write_private_file};
 use super::{ReportDetails, Show};
 use crate::apps::contracts::Agreement;
@@ -319,7 +320,7 @@ pub enum AppCommand {
         /// Native license or activity report, or a completed external collector template.
         #[arg(long, value_enum, default_value = "graph")]
         format: ImportFormat,
-        /// Report for this roster and date. Use the CSV or JSON layout for the selected format.
+        /// CSV or JSON report for this roster and date. Each input and the joined CSV must fit within 64 MiB.
         #[arg(long)]
         report: PathBuf,
         /// With microsoft-licenses only, join a same-day Microsoft 365 active user detail CSV.
@@ -350,7 +351,7 @@ pub enum AppCommand {
     Fetch {
         /// Local profile key.
         profile: String,
-        /// Trusted inventory including stable user_id values. Live ClickUp and Zendesk reads send those IDs to the vendor.
+        /// Trusted inventory up to 64 MiB with stable user_id values. Live ClickUp and Zendesk reads send those IDs to the vendor.
         #[arg(long)]
         roster: PathBuf,
         /// UTC inventory date (today, yesterday for Zoom or Slack Enterprise+, a completed day for Claude or Gong, or the Microsoft Copilot refresh date).
@@ -539,7 +540,7 @@ impl ImportFormat {
 pub struct ImportSource {
     /// Mapped application profile key.
     profile: String,
-    /// Trusted roster without the activity columns supplied by the report.
+    /// Trusted roster up to 64 MiB without the activity columns supplied by the report.
     #[arg(long)]
     roster: PathBuf,
     /// UTC roster date matching the export, report refresh date or period end.
@@ -3378,16 +3379,6 @@ fn import(
     } else if input.is_none() {
         return Err("choose an output for the collector template".into());
     }
-    let read = |path: &Path, kind: &str| -> Result<Vec<u8>> {
-        if matches!(
-            target,
-            ImportTarget::Verify(..) | ImportTarget::FirstInventory
-        ) {
-            super::managed::read_artifact(path, kind, 64)
-        } else {
-            fs::read(path).map_err(|_| format!("cannot read {kind}").into())
-        }
-    };
     let mut window = None;
     let mut prepare = |p: &Profile| -> Result<Vec<u8>> {
         check_collection_profile(original, p)?;
@@ -3395,11 +3386,11 @@ fn import(
             .policy
             .as_ref()
             .ok_or("use the native Figma People workflow")?;
-        let roster = read(roster, "trusted roster")?;
+        let roster = read_evidence(roster, "trusted roster")?;
         if let Some(file) = input {
-            let report = read(file, "input report")?;
+            let report = read_evidence(file, "input report")?;
             if let Some(path) = graph_usage {
-                let usage = read(path, "Graph usage CSV")?;
+                let usage = read_evidence(path, "Graph usage CSV")?;
                 return Ok(p.import_microsoft_suite(&roster, &report, &usage, *as_of, *period)?);
             }
             let csv = p.import_report(kind, &roster, &report, *as_of, *period)?;
@@ -3440,7 +3431,11 @@ fn import(
             })?
         }
         ImportTarget::File(path) => {
-            let csv = prepare(&load(profile)?)?;
+            let current = load(profile)?;
+            let csv = prepare(&current)?;
+            if input.is_some() {
+                current.check_import(&csv, *as_of)?;
+            }
             portfolio::delivery::check_export(path)?;
             write_private_file(path, "activity CSV", |mut f| {
                 f.write_all(&csv)?;
@@ -3481,7 +3476,7 @@ fn import(
             let p = load(profile)?;
             let csv = prepare(&p)?;
             let count = p.check_import(&csv, *as_of)?;
-            if csv != read(path, "saved inventory")? {
+            if csv != read_evidence(path, "saved inventory")? {
                 return Err("saved inventory differs from the rebuilt import; check the original inputs and CSV bytes".into());
             }
             format!(
@@ -5106,7 +5101,8 @@ fn ownership(
     let grants = exports
         .read(&profile, date, None)?
         .ok_or("missing grant evidence")?;
-    let mut inventory = fs::File::open(path).map_err(|_| "cannot open assignment CSV")?;
+    let bytes = read_evidence(&path, "assignment CSV")?;
+    let inventory = bytes.as_slice();
     let show_records = match check {
         grants::Check::SavedDirect => {
             let counts = profile.compare_saved_direct(&grants, inventory, |path, kind| {
@@ -5174,15 +5170,10 @@ fn ownership(
         }
         grants::Check::Owners(show_records) => show_records,
     };
-    let (counts, records) = if profile.requires_directory_check() {
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        inventory.read_to_end(&mut bytes)?;
-        exports.require_directory(&profile, &grants, &bytes)?;
-        grants.compare_records(profile.scope(), bytes.as_slice(), policy, date)?
-    } else {
-        grants.compare_records(profile.scope(), inventory, policy, date)?
-    };
+    if profile.requires_directory_check() {
+        exports.require_directory(&profile, &grants, inventory)?;
+    }
+    let (counts, records) = grants.compare_records(profile.scope(), inventory, policy, date)?;
     let matched = counts.reconciled();
     if json {
         let mut report = json!({
@@ -5289,7 +5280,7 @@ fn evaluate_assignments(
                 format!("linked profile {key} requires the same UTC inventory date").into(),
             );
         }
-        let input = fs::read(path).map_err(|_| "cannot read linked add-on inventory")?;
+        let input = read_evidence(&path, "linked add-on inventory")?;
         let snapshot = coverage.snapshot(key, &addon, stamp, &input)?;
         if addon.requires_directory_check() {
             coverage
@@ -5355,7 +5346,7 @@ pub(super) fn audit(
     export: Option<&Path>,
     level: ReportDetails,
 ) -> Result<Summary> {
-    let bytes = fs::read(path).map_err(|_| "cannot open assignment CSV")?;
+    let bytes = read_evidence(path, "assignment CSV")?;
     let mut coverage = portfolio::Coverage::default();
     coverage.check_dependencies = scheduled;
     let (summary, evaluation) = audit_summary(ui, profile, &bytes, date, &mut coverage)?;

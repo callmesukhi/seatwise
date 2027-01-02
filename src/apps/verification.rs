@@ -317,9 +317,8 @@ fn write_template(
 ) -> Result<Vec<u8>, &'static str> {
     let account = scope.account.unwrap_or_default();
     let stamp = as_of.to_string();
-    let mut csv = csv::Writer::from_writer(Vec::new());
-    let failed = "cannot write observation template";
-    csv.write_record(OBSERVATIONS.columns).map_err(|_| failed)?;
+    let mut csv = super::EvidenceCsv::new();
+    csv.write_record(OBSERVATIONS.columns)?;
     for (id, scenario) in scenarios {
         if scenario.checked.is_empty() {
             continue;
@@ -341,11 +340,10 @@ fn write_template(
                 "",
                 "",
                 "",
-            ])
-            .map_err(|_| failed)?;
+            ])?;
         }
     }
-    csv.into_inner().map_err(|_| failed)
+    csv.finish()
 }
 
 /// Compare an evaluated roster with explicit post-change states for one mapped subscription.

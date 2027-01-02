@@ -659,12 +659,9 @@ impl Roster<'_> {
                 seats
             }
         };
-        let mut output = csv::Writer::from_writer(Vec::new());
-        let failed = "cannot encode activity CSV";
+        let mut output = crate::apps::EvidenceCsv::new();
         let stamp = as_of.to_string();
-        output
-            .write_record(headers.iter().chain(adapter.columns()))
-            .map_err(|_| failed)?;
+        output.write_record(headers.iter().chain(adapter.columns()))?;
         for (index, row) in records.iter().enumerate() {
             let usage = users.get(&row[id]);
             if usage
@@ -693,11 +690,13 @@ impl Roster<'_> {
                 .iter()
                 .enumerate()
                 .map(|(i, s)| if i == protected && protect { "true" } else { s });
-            output
-                .write_record(fields.chain([adapter.application(), stamp.as_str(), date.as_str()]))
-                .map_err(|_| failed)?;
+            output.write_record(fields.chain([
+                adapter.application(),
+                stamp.as_str(),
+                date.as_str(),
+            ]))?;
         }
-        output.into_inner().map_err(|_| failed)
+        output.finish()
     }
 }
 

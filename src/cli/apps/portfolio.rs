@@ -11,7 +11,6 @@ pub(in crate::cli) use pricing::{compare_terms, pricing_template};
 pub(super) use readiness::check_all;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -534,10 +533,11 @@ impl Coverage {
             _ => return Ok(()),
         };
         let policy = other.policy.as_ref().ok_or("missing edition policy")?;
-        if !path.is_file() {
-            return Err("expected a regular same-day edition inventory".into());
-        }
-        let file = fs::File::open(path).map_err(|_| "cannot open same-day edition inventory")?;
+        let file = crate::cli::managed::open_artifact(
+            &path,
+            "same-day edition inventory",
+            crate::apps::EVIDENCE_MIB,
+        )?;
         let evaluated = self
             .subscriptions
             .evaluate(other.scope(), file, policy, day, None)
@@ -746,8 +746,8 @@ impl Inventory {
         window
             .check(as_of, date)
             .map_err(|e| (Status::InvalidDate, e.into()))?;
-        let bytes = fs::read(&path)
-            .map_err(|_| (Status::Unreadable, "cannot read saved inventory".into()))?;
+        let bytes =
+            super::read_evidence(&path, "saved inventory").map_err(|e| (Status::Unreadable, e))?;
         Ok(Self { path, as_of, bytes })
     }
 }

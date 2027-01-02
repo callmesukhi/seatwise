@@ -189,6 +189,7 @@ impl Scope<'_> {
     /// Export private `collector_spec` v1 JSON and the SHA-256 to include on
     /// every `signals-v2` row. Includes subscription identifiers, not people,
     /// grants, prices or proposed actions. The digest is not authentication.
+    /// The specification must fit within 1 MiB.
     pub fn collector_spec(&self, policy: &Policy) -> Result<(Vec<u8>, String)> {
         self.validate_mapping(policy)?;
         self.specification(policy)
@@ -229,6 +230,9 @@ impl Scope<'_> {
         document.sort_all_objects();
         let bytes = serde_json::to_vec_pretty(&document)
             .map_err(|_| "cannot encode collector specification")?;
+        if bytes.len() > 1024 * 1024 {
+            return Err("collector specification exceeds 1 MiB");
+        }
         let digest = hex_digest(Sha256::digest(&bytes));
         if policy
             .collector_spec_sha256
@@ -618,7 +622,7 @@ impl Scope<'_> {
 
     /// Produce a private collector CSV with blank dates and one row per trusted assignment.
     /// Formula-like cells are refused. Use [`Self::import`] directly for machine-generated
-    /// reports that must preserve those values.
+    /// reports that must preserve those values. Each CSV is limited to 64 MiB.
     pub fn template(
         &self,
         policy: &Policy,
@@ -641,7 +645,8 @@ impl Scope<'_> {
     }
 
     /// Join a complete, versioned activity file to the original roster. A blank date
-    /// means unknown; a missing assignment rejects the entire join.
+    /// means unknown; a missing assignment rejects the entire join. The roster,
+    /// report and resulting inventory are each limited to 64 MiB.
     pub fn import(
         &self,
         policy: &Policy,
@@ -675,6 +680,10 @@ impl Scope<'_> {
         period: u32,
         bound: bool,
     ) -> Result<Vec<u8>> {
+        super::check_evidence_size(roster)?;
+        if let Some(report) = report {
+            super::check_evidence_size(report)?;
+        }
         let pin = if bound {
             Some(self.collector_spec(policy)?.1)
         } else if policy.collector_spec_sha256.is_some() {
@@ -725,13 +734,10 @@ impl Scope<'_> {
             .map(|digest| format!("{BOUND_FORMAT}:{digest}"));
         let scope = self.prefix(bound, &date_text, &days);
         let fields = StringRecord::from(columns(&signals, bound));
-        let mut output = csv::Writer::from_writer(Vec::new());
-        let failed = "cannot write collector CSV";
+        let mut output = super::EvidenceCsv::new();
         let mut activity = if let Some(report) = report {
             let activity = read_activity(report, &fields, scope, pin.as_deref(), rows.len())?;
-            output
-                .write_record(headers.iter().chain(MARKERS).chain(signals.iter().copied()))
-                .map_err(|_| failed)?;
+            output.write_record(headers.iter().chain(MARKERS).chain(signals.iter().copied()))?;
             activity
         } else {
             if fields.iter().chain(scope).any(crate::formula_like)
@@ -744,7 +750,7 @@ impl Scope<'_> {
                     "cannot export formula-like collector fields; supply the report directly without a template",
                 );
             }
-            output.write_record(&fields).map_err(|_| failed)?;
+            output.write_record(&fields)?;
             BTreeMap::new()
         };
         identities(&rows)?;
@@ -778,33 +784,29 @@ impl Scope<'_> {
                         return Err(super::onepassword::MEMBERS_ONLY);
                     }
                 }
-                output
-                    .write_record(
-                        record
-                            .iter()
-                            .chain([
-                                marker.as_deref().unwrap_or(FORMAT),
-                                self.application,
-                                self.workspace,
-                                &date_text,
-                                &days,
-                            ])
-                            .chain(dates),
-                    )
-                    .map_err(|_| failed)?;
+                output.write_record(
+                    record
+                        .iter()
+                        .chain([
+                            marker.as_deref().unwrap_or(FORMAT),
+                            self.application,
+                            self.workspace,
+                            &date_text,
+                            &days,
+                        ])
+                        .chain(dates),
+                )?;
             } else {
-                output
-                    .write_record(
-                        scope
-                            .into_iter()
-                            .chain([id, row.email.as_str(), &row.license])
-                            .chain(pin.as_deref())
-                            .chain(std::iter::repeat_n("", signals.len())),
-                    )
-                    .map_err(|_| failed)?;
+                output.write_record(
+                    scope
+                        .into_iter()
+                        .chain([id, row.email.as_str(), &row.license])
+                        .chain(pin.as_deref())
+                        .chain(std::iter::repeat_n("", signals.len())),
+                )?;
             }
         }
-        output.into_inner().map_err(|_| failed)
+        output.finish()
     }
 }
 
@@ -926,6 +928,21 @@ mod tests {
     use super::*;
     use evidence::Action;
     use jiff::civil::date;
+
+    #[test]
+    fn generated_evidence_checks_the_last_buffer_including_the_record_terminator() {
+        use crate::apps::{EVIDENCE_LIMIT, EvidenceCsv};
+        let finish = |prefix: usize| {
+            let mut output = EvidenceCsv(csv::Writer::from_writer(vec![0; prefix]));
+            output.write_record(["a"]).unwrap();
+            output.finish().map(|bytes| bytes.len())
+        };
+        assert_eq!(finish(EVIDENCE_LIMIT - 2), Ok(EVIDENCE_LIMIT));
+        assert_eq!(
+            finish(EVIDENCE_LIMIT - 1),
+            Err("generated evidence CSV exceeds 64 MiB")
+        );
+    }
 
     #[test]
     fn onepassword_collector_only_supplies_active_member_adoption_dates() {

@@ -69,16 +69,14 @@ pub(crate) fn read_grant_file<B: AsRef<[u8]>>(
     day: Date,
     mut read: impl FnMut(&Path, Option<DirectoryFile>) -> Result<B, &'static str>,
 ) -> Result<B, &'static str> {
-    let Some(dir) = inbox else {
-        return read(path, None);
+    let bytes = match inbox {
+        Some(dir) => read(
+            &dir.join(day.to_string()).join(path),
+            Some(DirectoryFile::DatedGrant),
+        )?,
+        None => read(path, None)?,
     };
-    let bytes = read(
-        &dir.join(day.to_string()).join(path),
-        Some(DirectoryFile::DatedGrant),
-    )?;
-    if bytes.as_ref().len() > 64 * 1024 * 1024 {
-        return Err("dated assignment file exceeds 64 MiB");
-    }
+    super::check_evidence_size(bytes.as_ref())?;
     Ok(bytes)
 }
 

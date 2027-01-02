@@ -56,7 +56,7 @@ For groups larger than five, use `n` and `p` to page through results and Enter t
 ## Use your own export
 
 1. Create a private working directory **outside** the checkout. On Linux or macOS set `umask 077` before creating the directory; on Windows restrict the directory's inherited permissions. Avoid shared folders and logs.
-2. Download the [People CSV from Figma Admin](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests). Save the original as `people.csv` there and note the **UTC date of export**. SCIM inventory alone doesn't contain the product activity history.
+2. Download the [People CSV from Figma Admin](https://help.figma.com/hc/en-us/articles/4420842863255-View-members-and-guests). Save the original as `people.csv` there and note the **UTC date of export**. Use a regular file up to 64 MiB. Don't split the export or omit users. SCIM inventory alone doesn't contain the product activity history.
 3. Open a terminal in that directory. Run `init` once, check the import, then start the guided audit:
 
 ```sh

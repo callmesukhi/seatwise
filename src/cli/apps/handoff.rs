@@ -31,7 +31,7 @@ use crate::apps::portfolio::{PORTFOLIO_LIMIT, Proposal};
 use crate::apps::verification::snapshot::{Receipts, verification_entries};
 use crate::apps::verification::{self, Status};
 use crate::cli::export_source;
-use crate::cli::managed::{hex_digest, read_artifact};
+use crate::cli::managed::{hex_digest, read_artifact, read_evidence};
 use crate::people::{fresh_export, today};
 
 pub(super) fn prompt_artifacts<const N: usize>(
@@ -389,7 +389,7 @@ fn current_entry(
         if !fresh_export(date, today()) {
             return Err("review requires today's or yesterday's UTC inventory".into());
         }
-        let bytes = fs::read(&path).map_err(|_| "cannot read saved People inventory")?;
+        let bytes = read_evidence(&path, "saved People inventory")?;
         let audit = portfolio::FigmaAudit::load(key, &profile, &path, date, &bytes, coverage)?;
         audit.check_review(&profile, previous)?;
         Current::Figma(Box::new(audit))
@@ -436,7 +436,7 @@ fn reviewed(
     if !fresh_export(date, today()) {
         return Err("review requires today's or yesterday's UTC inventory".into());
     }
-    let bytes = std::fs::read(path).map_err(|_| "cannot open assignment CSV")?;
+    let bytes = read_evidence(path, "assignment CSV")?;
     reviewed_bytes(key, profile, &bytes, date, previous, coverage)
 }
 
@@ -1413,8 +1413,8 @@ impl Verify {
 
     fn observations(&self, key: &str) -> std::result::Result<Vec<u8>, String> {
         let path = self.observed.as_deref().ok_or("missing observation path")?;
-        fs::read(self.input(path, key))
-            .map_err(|_| format!("profile {key}: cannot open effective-access CSV"))
+        read_evidence(&self.input(path, key), "effective-access CSV")
+            .map_err(|e| format!("profile {key}: {e}"))
     }
 
     fn input(&self, path: &Path, key: &str) -> PathBuf {
@@ -1520,7 +1520,7 @@ fn rebuild_entry(
         return Err("verification needs a dedicated user_id column".into());
     }
     let before = match before {
-        Some(path) => fs::read(path).map_err(|_| "cannot open original roster")?,
+        Some(path) => read_evidence(path, "original roster")?,
         None => snapshot::current_roster(&profile, date, as_of)?,
     };
     coverage.check(key, &profile, profile.account.as_deref(), date, &before)?;
