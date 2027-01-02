@@ -16,6 +16,7 @@ use super::{
 use crate::Config;
 use crate::apps::collector::Scope;
 use crate::apps::contracts::invoices::Subscription;
+use crate::apps::verification::{Snapshot, snapshot::DirectoryMode};
 use crate::apps::{
     ConnectorComparison, ConnectorInput, Profile, Source, SourceKind,
     evidence::Policy,
@@ -401,6 +402,45 @@ impl<'a> Workspace<'a> {
         inputs
             .profile
             .compare_saved_groups(&inputs.grants, inputs.inventory, |path, _| self.file(path))
+    }
+
+    /// Prepare private group or direct routing after also checking an independently
+    /// pinned Okta or Entra report for everyone. Supply the original guarded
+    /// workspace, today's pinned directory snapshot and three fresh exports.
+    /// The routing bytes retain the two-export format for replay. Keep the provider
+    /// report and its lowercase SHA-256 separately. No access change is authorized.
+    pub fn provider_review(
+        &self,
+        today: Date,
+        snapshot: &Snapshot,
+        before_app: &[u8],
+        before_directory: &[u8],
+        before_provider: &[u8],
+        provider_sha256: &str,
+    ) -> Result<serde_json::Value, String> {
+        let (key, original, mode) =
+            snapshot.provider_binding(today, before_provider, provider_sha256)?;
+        let mut ids = BTreeMap::new();
+        self.review_with_ids(today, Some(&mut ids))?;
+        if ids.get(key).map(String::as_str) != Some(original) {
+            return Err("the directory profile or its reviewed evidence changed".into());
+        }
+        let inputs = self.directory_inputs(key, today)?;
+        mode.require_provider_before(
+            inputs.profile,
+            &inputs.grants,
+            inputs.inventory,
+            before_provider,
+            |check| self.file(&check.map),
+        )?;
+        Ok(match mode {
+            DirectoryMode::Groups => {
+                snapshot.checked_group_review(today, before_app, before_directory)?
+            }
+            DirectoryMode::Direct => {
+                snapshot.checked_direct_review(today, before_app, before_directory)?
+            }
+        })
     }
 
     fn directory_inputs(

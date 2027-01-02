@@ -15821,18 +15821,14 @@ fn direct_snapshot_matches_the_offline_host_and_requires_both_exports_for_routin
         custom,studio,tenant,{day},u2,ira@example.com,basic,false,true,false\n\
         custom,studio,tenant,{day},u3,jo@example.com,basic,true,true,false\n"
     )).unwrap();
-    let check = || {
-        run(&[
-            &review[..],
-            &[
-                "--before-app",
-                "before.csv",
-                "--before-directory",
-                "before.json",
-            ],
-        ]
-        .concat())
-    };
+    let before = [
+        "--before-app",
+        "before.csv",
+        "--before-directory",
+        "before.json",
+    ];
+    let checked = [&review[..], &before].concat();
+    let check = || run(&checked);
     assert_eq!(check().status.code(), Some(1));
     assert!(!routing.exists());
     report["complete"] = true.into();
@@ -15852,6 +15848,23 @@ fn direct_snapshot_matches_the_offline_host_and_requires_both_exports_for_routin
         });
     }
     fs::write(&path, report.to_string()).unwrap();
+    let provider = [
+        "--before-provider",
+        "fresh.json",
+        "--before-provider-sha256",
+        &sha256(b"{}"),
+    ];
+    fs::write(dir.0.join("fresh.json"), b"{}").unwrap();
+    for partial in [&provider[..2], &provider[2..]] {
+        assert_eq!(
+            run(&[checked.as_slice(), partial].concat()).status.code(),
+            Some(2)
+        );
+    }
+    let blocked = run(&[checked.as_slice(), &provider].concat());
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(text(&blocked.stderr).contains("direct_check"));
+    assert!(!routing.exists());
     let saved = check();
     assert!(saved.status.success(), "{}", text(&saved.stderr));
     let bytes = fs::read(&routing).unwrap();

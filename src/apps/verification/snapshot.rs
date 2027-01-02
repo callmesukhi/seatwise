@@ -377,6 +377,30 @@ impl Snapshot {
         self.archive.profiles.keys().map(String::as_str)
     }
 
+    pub(crate) fn provider_binding(
+        &self,
+        today: Date,
+        report: &[u8],
+        report_sha256: &str,
+    ) -> Result<(&str, &str, DirectoryMode), &'static str> {
+        let mode = match self.archive.version {
+            3 => DirectoryMode::Groups,
+            4 => DirectoryMode::Direct,
+            _ => return Err("expected a directory snapshot"),
+        };
+        if self.as_of != today || self.archive.captured_on != today.to_string() {
+            return Err("recheck the provider on the snapshot date");
+        }
+        if report.len() > 16 * 1024 * 1024 {
+            return Err("pre-change provider report exceeds 16 MiB");
+        }
+        if hex_digest(Sha256::digest(report)) != report_sha256 {
+            return Err("pre-change provider report differs from the reviewed SHA-256");
+        }
+        let (key, entry) = self.archive.profiles.first_key_value().ok_or(MISMATCH)?;
+        Ok((key, &entry.review_id, mode))
+    }
+
     pub(crate) fn submission_pins(&self) -> Result<(&str, &str), &'static str> {
         match (&self.archive.decisions, &self.archive.dry_run_sha256) {
             (Some(binding), Some(simulation))

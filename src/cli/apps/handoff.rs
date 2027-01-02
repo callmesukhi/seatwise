@@ -866,6 +866,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
             ui.step("16 Check the destination seat while both groups are present, 17 Replay before, overlap and final evidence")?;
             ui.step("Direct IdP grants: 18 Save one in-place downgrade against pinned decisions, 19 Recheck both systems for administrator review, 20 Replay checked routing and outcomes")?;
             ui.step("Groups or direct IdP grants: 11 Compare both exports, 12 Replay both exports, 15 Prepare blank directory observations for everyone")?;
+            ui.step("Also recheck a fresh Okta or Entra report before routing: 21 Groups, 22 Direct grants")?;
             match ui
                 .prompt("Choose a snapshot task (Enter to cancel):")?
                 .as_str()
@@ -876,7 +877,9 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
                 "6" => return replay::guided(ui, replay::Evidence::Application),
                 "7" => return replay::guided(ui, replay::Evidence::Grants),
                 "8" => return replay::guided(ui, replay::Evidence::Route),
-                choice @ ("10" | "13") => return snapshot::GroupReview::guided(ui, choice == "13"),
+                choice @ ("10" | "13" | "21") => {
+                    return snapshot::GroupReview::guided(ui, choice != "10", choice == "21");
+                }
                 "11" => {
                     compare_directory = true;
                     (false, false)
@@ -889,7 +892,9 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
                 }
                 "16" => return snapshot::CheckGroupOverlap::guided(ui),
                 "17" => return replay::guided(ui, replay::Evidence::Overlap),
-                "19" => return snapshot::DirectReview::guided(ui),
+                choice @ ("19" | "22") => {
+                    return snapshot::DirectReview::guided(ui, choice == "22");
+                }
                 "20" => return replay::guided(ui, replay::Evidence::CheckedDirect),
                 choice @ ("4" | "5" | "9" | "18") => {
                     linked = true;
@@ -899,7 +904,7 @@ pub(super) fn guided_verify(ui: &mut Terminal<'_>, mode: Check) -> Result<()> {
                     (true, false)
                 }
                 "" => return Ok(()),
-                _ => return Err("choose 1 through 20".into()),
+                _ => return Err("choose 1 through 22".into()),
             }
         }
         Check::Template | Check::Observed | Check::DryRun => {
@@ -1491,6 +1496,31 @@ fn rebuild_entry(
 mod tests {
     use super::*;
     use crate::apps::evidence::access_review_fixture;
+
+    #[test]
+    fn guided_provider_review_cancels_before_reading_files_or_exporting_by_default() {
+        for option in ["21", "22"] {
+            for end in ["\n", "fresh.json\n\n", "fresh.json\npin\nroute.json\n\n"] {
+                let prompts = format!(
+                    "{option}\nqueue.json\nsnapshot.json\npin\nbefore.csv\nbefore.json\n{end}"
+                );
+                let mut input = prompts.as_bytes();
+                let mut out = Vec::new();
+                let mut ui = Terminal {
+                    input: Some(&mut input),
+                    out: &mut out,
+                    color: false,
+                };
+                guided_verify(&mut ui, Check::Snapshot).unwrap();
+                assert!(input.is_empty());
+                assert!(
+                    String::from_utf8(out)
+                        .unwrap()
+                        .contains("Fresh pre-change provider")
+                );
+            }
+        }
+    }
 
     #[test]
     fn guided_portfolio_offers_recent_profiles_and_inboxes_with_figma_preview_only() {

@@ -100,7 +100,7 @@ impl DirectoryCheck {
         Ok(())
     }
 
-    fn check_map(&self, bytes: &[u8]) -> Result<(), &'static str> {
+    pub(crate) fn check_map(&self, bytes: &[u8]) -> Result<(), &'static str> {
         if bytes.len() > 1024 * 1024 {
             return Err("directory map exceeds 1 MiB");
         }
@@ -181,9 +181,18 @@ impl Profile {
         let check = self.direct_check.as_ref().ok_or(
             "no saved direct IdP check; configure it with `seatwise app edit PROFILE` setting 18",
         )?;
-        let policy = self.policy.as_ref().ok_or("expected a mapped policy")?;
         let (map, report) = check.inputs(read)?;
-        let (map, report) = (map.as_ref(), report.as_ref());
+        self.compare_direct_report(grants, inventory, map.as_ref(), report.as_ref())
+    }
+
+    pub(crate) fn compare_direct_report(
+        &self,
+        grants: &Grants,
+        inventory: impl Read,
+        map: &[u8],
+        report: &[u8],
+    ) -> Result<DirectComparison, &'static str> {
+        let policy = self.policy.as_ref().ok_or("expected a mapped policy")?;
         match policy.owner {
             Owner::Entra => grants
                 .compare_entra_roles(self.scope(), inventory, policy, grants.date, map, report)
@@ -204,9 +213,18 @@ impl Profile {
         let check = self.group_check.as_ref().ok_or(
             "no saved group check; configure it with `seatwise app edit PROFILE` setting 19",
         )?;
-        let policy = self.policy.as_ref().ok_or("expected a mapped policy")?;
         let (map, report) = check.inputs(read)?;
-        let (map, report) = (map.as_ref(), report.as_ref());
+        self.compare_group_report(grants, inventory, map.as_ref(), report.as_ref())
+    }
+
+    pub(crate) fn compare_group_report(
+        &self,
+        grants: &Grants,
+        inventory: impl Read,
+        map: &[u8],
+        report: &[u8],
+    ) -> Result<GroupComparison, &'static str> {
+        let policy = self.policy.as_ref().ok_or("expected a mapped policy")?;
         match policy.owner {
             Owner::Entra => grants
                 .compare_entra_groups(self.scope(), inventory, policy, grants.date, map, report)

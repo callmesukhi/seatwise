@@ -1356,6 +1356,28 @@ Use the same `directory_group_observations` v1 schema for `before.json`. Collect
 
 The private v2 routing file adds `before_app_sha256` and `before_directory_sha256` to the v1 fields. Retain both original files privately and check these digests separately. Matching files do not prove collection time, current protections, activity, authorization or future synchronization. Verify those independently and collect **new** observations after any change.
 
+#### Recheck Okta or Entra before routing
+
+The two exports above can agree even if Okta now links a directory user to a different application account. To catch that difference, require an independent provider report as a third input. This works for one group downgrade (**27 > 21**) or one [in-place direct downgrade](#verify-a-direct-idp-downgrade) (**27 > 22**).
+
+1. **Before the original audit**, require [group evidence](#require-entra-group-evidence-for-audits) or [direct evidence](#require-direct-idp-evidence-for-audits) with a reviewed map. Keep the original workspace, including its report, intact. The unguarded `studio` example doesn't qualify.
+2. **After capture and before any change**, collect all three exports independently on the same UTC day. Save the provider report under a new path. Use the same minimized format as the saved report: [Okta groups](#compare-okta-assignment-groups), [Entra groups](#compare-entra-assignment-groups), [Okta app users](#compare-direct-okta-app-users) or [Entra app roles](#compare-direct-entra-app-roles). Retain the lowercase SHA-256 of the exact new bytes separately.
+3. Run the appropriate command in the original workspace:
+
+```sh
+seatwise app group-review --worklist queue.json --snapshot groups.json \
+  --snapshot-sha256 SNAPSHOT_PIN --before-app before.csv --before-directory before.json \
+  --before-provider fresh.json --before-provider-sha256 PROVIDER_PIN --export checked-routing.json
+
+seatwise app direct-review --worklist queue.json --snapshot direct.json \
+  --snapshot-sha256 SNAPSHOT_PIN --before-app before.csv --before-directory before.json \
+  --before-provider fresh.json --before-provider-sha256 PROVIDER_PIN --export direct-review.json
+```
+
+Seatwise checks the original profile's review ID, including the saved map, report and inventory. It compares the new report (up to 16 MiB) with the original grants and roster, including protected people. A wrong pin, changed original inputs or a disagreement stops the export. Investigate instead of dropping the check. Without the two provider flags, routing does not consult the workspace or check provider reports.
+
+This is an offline check at export time. Group v2 and direct v1 routing still bind only the snapshot and the two normalized observations. **Replay does not prove the provider check ran.** Keep the provider report, its pin and the check result separately. Verify provenance, collection order and current access yourself. Agreement is not approval or permission to change an assignment.
+
 #### Check a directory group overlap
 
 Use this optional check **only** if the administrator has verified that both groups can safely coexist and that the destination takes precedence in the application. Do not create an overlap just to pass the check. If priority, other effects or recovery are uncertain, stop. Seatwise does not add or remove memberships.

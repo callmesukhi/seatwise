@@ -10,9 +10,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Coverage, Evaluation, Profile, Result, Terminal, decisions, fresh_export, hex_digest,
-    prompt_artifacts, read_artifact, rebuild_entry, source, today, verification_entries,
-    write_private_file,
+    Coverage, Evaluation, Profile, Result, Terminal, decisions, evaluate_bytes, fresh_export,
+    hex_digest, load, prompt_artifacts, read_artifact, rebuild_entry, source, today,
+    verification_entries, write_private_file,
 };
 use crate::apps::middleware;
 pub(super) use crate::apps::verification::snapshot::Entry;
@@ -61,6 +61,83 @@ impl DirectoryInputs {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+struct ProviderInputs {
+    /// Fresh Okta or Entra report. Requires the original guarded workspace and both observations.
+    #[arg(long, value_name = "JSON", requires_all = ["before_app", "before_directory", "before_provider_sha256"])]
+    before_provider: Option<PathBuf>,
+    /// Independently retained lowercase SHA-256 of the fresh provider report.
+    #[arg(long, value_name = "SHA256", requires = "before_provider")]
+    before_provider_sha256: Option<String>,
+}
+
+impl ProviderInputs {
+    fn check(&self, snapshot: &PinnedSnapshot, day: Date) -> Result<bool> {
+        let (path, pin) = match (&self.before_provider, &self.before_provider_sha256) {
+            (None, None) => return Ok(false),
+            (Some(path), Some(pin)) => (path, pin),
+            _ => {
+                return Err(
+                    "supply --before-provider and --before-provider-sha256 together".into(),
+                );
+            }
+        };
+        let report = read_artifact(path, "pre-change provider report", 16)?;
+        let (key, original, mode) = snapshot.provider_binding(day, &report, pin)?;
+        let profile = load(key)?;
+        let fresh = path.canonicalize()?;
+        let inventory = current_roster(&profile, day, day)?;
+        let mut coverage = Coverage::default();
+        coverage.check(key, &profile, profile.account.as_deref(), day, &inventory)?;
+        let evaluation = evaluate_bytes(&profile, &inventory, day, &mut coverage)?;
+        if evaluation.id != original {
+            return Err("the directory profile or its reviewed evidence changed".into());
+        }
+        mode.require_provider_before(
+            &profile,
+            evaluation
+                .grants
+                .as_ref()
+                .ok_or("missing directory grants")?,
+            &inventory,
+            &report,
+            |check| {
+                if fresh
+                    == check
+                        .report
+                        .canonicalize()
+                        .map_err(|_| "cannot locate the original provider report")?
+                {
+                    return Err("collect a separate provider report after snapshot capture");
+                }
+                coverage.grants.dependency(&check.map, Some(1), None)
+            },
+        )?;
+        Ok(true)
+    }
+
+    fn prompt(ui: &mut Terminal<'_>, required: bool) -> Result<Option<Self>> {
+        if !required {
+            return Ok(Some(Self::default()));
+        }
+        ui.step("Keep the original guarded workspace intact. Collect new Okta or Entra evidence after capture. Enter cancels.")?;
+        let Some([report, pin]) = prompt_artifacts(
+            ui,
+            [
+                "Fresh pre-change provider report JSON:",
+                "Separately saved provider report SHA-256:",
+            ],
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            before_provider: Some(report.into()),
+            before_provider_sha256: Some(pin),
+        }))
+    }
+}
+
 /// Private routing for an administrator, not a directory write request.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct GroupReview {
@@ -72,6 +149,8 @@ pub struct GroupReview {
     /// Recheck every original binding and membership against today's directory observations.
     #[arg(long, requires = "before_app", value_name = "JSON")]
     before_directory: Option<PathBuf>,
+    #[command(flatten)]
+    provider: ProviderInputs,
     /// New private .json file for the administrator.
     #[arg(long)]
     export: PathBuf,
@@ -88,9 +167,13 @@ impl GroupReview {
                     &read_artifact(app, "pre-change application observations", 64)?,
                     &read_artifact(directory, "pre-change directory observations", 16)?,
                 )?,
-                "Both pre-change exports match the original assignments.",
+                if self.provider.check(&snapshot, day)? {
+                    "Application, directory and provider exports match. Retain the provider pin separately."
+                } else {
+                    "Both pre-change exports match the original assignments."
+                },
             ),
-            (None, None) => (
+            (None, None) if self.provider == ProviderInputs::default() => (
                 snapshot.group_review(day)?,
                 "Snapshot only. Current assignments were not checked.",
             ),
@@ -99,7 +182,7 @@ impl GroupReview {
         save_review(ui, day, &self.export, &review, "Group", evidence)
     }
 
-    pub(super) fn guided(ui: &mut Terminal<'_>, recheck: bool) -> Result<()> {
+    pub(super) fn guided(ui: &mut Terminal<'_>, recheck: bool, provider: bool) -> Result<()> {
         let Some(inputs) = DirectoryInputs::prompt(ui)? else {
             return Ok(());
         };
@@ -118,6 +201,9 @@ impl GroupReview {
         } else {
             (None, None)
         };
+        let Some(provider) = ProviderInputs::prompt(ui, provider)? else {
+            return Ok(());
+        };
         let export = ui.prompt("New private group review file (.json):")?;
         if export.is_empty() {
             return Ok(());
@@ -127,6 +213,7 @@ impl GroupReview {
                 inputs,
                 before_app,
                 before_directory,
+                provider,
                 export: export.into(),
             }.run(ui)?;
         }
@@ -165,6 +252,8 @@ pub struct DirectReview {
     /// Today's independent direct assignment observations for everyone.
     #[arg(long, value_name = "JSON")]
     before_directory: PathBuf,
+    #[command(flatten)]
+    provider: ProviderInputs,
     /// New private .json file for the administrator.
     #[arg(long)]
     export: PathBuf,
@@ -173,7 +262,8 @@ pub struct DirectReview {
 impl DirectReview {
     pub(in crate::cli::apps) fn run(&self, ui: &mut Terminal<'_>) -> Result<()> {
         let day = today();
-        let review = self.inputs.load(day)?.checked_direct_review(
+        let snapshot = self.inputs.load(day)?;
+        let review = snapshot.checked_direct_review(
             day,
             &read_artifact(&self.before_app, "pre-change application observations", 64)?,
             &read_artifact(
@@ -188,28 +278,38 @@ impl DirectReview {
             &self.export,
             &review,
             "Direct",
-            "Both pre-change exports match. In-place changes only.",
+            if self.provider.check(&snapshot, day)? {
+                "Application, directory and provider exports match. Retain the provider pin separately. In-place changes only."
+            } else {
+                "Both pre-change exports match. In-place changes only."
+            },
         )
     }
 
-    pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
+    pub(super) fn guided(ui: &mut Terminal<'_>, provider: bool) -> Result<()> {
         ui.step("Direct IdP assignments only. Stop if the grant must be removed or replaced. Enter cancels.")?;
         let Some(inputs) = DirectoryInputs::prompt(ui)? else {
             return Ok(());
         };
-        let Some([app, directory, export]) = prompt_artifacts(
+        let Some([app, directory]) = prompt_artifacts(
             ui,
             [
                 "Today's pre-change application observations CSV:",
                 "Today's pre-change direct assignment observations JSON:",
-                "New private direct review file (.json):",
             ],
         )?
         else {
             return Ok(());
         };
+        let Some(provider) = ProviderInputs::prompt(ui, provider)? else {
+            return Ok(());
+        };
+        let export = ui.prompt("New private direct review file (.json):")?;
+        if export.is_empty() {
+            return Ok(());
+        }
         if ui.confirm("Recheck everyone and save only the selected person's private IDs for administrator review?", false)? {
-            Self { inputs, before_app: app.into(), before_directory: directory.into(), export: export.into() }.run(ui)?;
+            Self { inputs, before_app: app.into(), before_directory: directory.into(), provider, export: export.into() }.run(ui)?;
         }
         Ok(())
     }

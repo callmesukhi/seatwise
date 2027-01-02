@@ -10566,6 +10566,112 @@ fn direct_archive(
 }
 
 #[test]
+fn provider_review_rechecks_the_original_workspace_and_a_separate_entra_report() {
+    use seatwise::apps::portfolio::decisions::Decision;
+    use seatwise::apps::verification::Snapshot;
+    let day = jiff::civil::date(2026, 12, 20);
+    let [people, grants, members] = directory_csvs(ENTRA_EXAMPLE);
+    let people = people.replace("2026-12-18", "2025-05-01");
+    let map = documented_block("Save `art-map.toml`", "```toml");
+    let saved = documented_block(ENTRA_EXAMPLE, "```json");
+    let original = documented_block(ENTRA_EXAMPLE, "```toml").replace(
+        "licenses.pro.inactive = \"review\"",
+        "coverage_days=180\nlicenses.pro={inactive='downgrade',target='basic'}",
+    );
+    let profile = format!(
+        "{original}\n[direct_check]\nmap='map.toml'\nmap_sha256='{}'\nreport='roles.json'",
+        digest(map)
+    );
+    let mut files = [
+        ("seatwise.d/art.toml", profile.as_str()),
+        ("art.csv", people.as_str()),
+        ("art-roles.csv", grants),
+        ("art-members.csv", members),
+        ("map.toml", map),
+        ("roles.json", saved),
+    ];
+    let host = workspace(&files).unwrap();
+    let mut review = host.decision_template(day).unwrap();
+    review
+        .sheet
+        .record("art", 2, Decision::Accepted, Some("art-case"))
+        .unwrap();
+    let (reply, pin) = review.sheet.export().unwrap();
+    let archive = host
+        .archive_direct_decisions(day, &review.audit_json, &reply, &pin, false)
+        .unwrap();
+    let snapshot = Snapshot::parse_pinned(
+        &archive.snapshot_json,
+        &archive.snapshot_sha256,
+        &archive.worklist_json,
+        None,
+        day,
+        day,
+    )
+    .unwrap();
+    let observations = |input: &str| {
+        input
+            .replace("studio", "art")
+            .replace("team42", "art42")
+            .replace("app-1", "art-1")
+            .replace("app-2", "art-2")
+            .replace("okta", "entra")
+            .replace("west", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+            .replace("person-1", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+            .replace("person-2", "cccccccc-cccc-cccc-cccc-cccccccccccc")
+            .replace("grant-a", "grant-A")
+            .replace("grant-b", "grant-B")
+            .replace("SNAPSHOT_PIN", &archive.snapshot_sha256)
+    };
+    let before = observations(group_csvs()[4]);
+    let directory = observations(documented_block(DIRECT_EXAMPLE, "```json"));
+    let check = |workspace: &Workspace<'_>, date, app: &str, report: &str, pin: &str| {
+        workspace.provider_review(
+            date,
+            &snapshot,
+            app.as_bytes(),
+            directory.as_bytes(),
+            report.as_bytes(),
+            pin,
+        )
+    };
+    let fresh = format!("{saved}\n");
+    let pin = digest(&fresh);
+    assert_eq!(
+        check(&host, day, &before, &fresh, &pin).unwrap(),
+        snapshot
+            .checked_direct_review(day, before.as_bytes(), directory.as_bytes())
+            .unwrap()
+    );
+    assert!(check(&host, day, &before, saved, &pin).is_err());
+    assert!(check(&host, day.tomorrow().unwrap(), &before, &fresh, &pin).is_err());
+    assert!(check(&host, day, &observations(group_csvs()[3]), &fresh, &pin).is_err());
+    for changed in [
+        fresh.replace("grant-B", "replacement"),
+        fresh.replace("2026-12-20", "2026-12-19"),
+        documented_block(ENTRA_GROUPS, "```json").to_owned(),
+    ] {
+        assert!(check(&host, day, &before, &changed, &digest(&changed)).is_err());
+    }
+    // The fresh report is valid in its own right, but cannot replace the saved bytes.
+    files[5].1 = &fresh;
+    let updated = workspace(&files).unwrap();
+    assert!(
+        updated
+            .compare_saved_direct("art", day)
+            .unwrap()
+            .reconciled()
+    );
+    assert!(
+        check(&updated, day, &before, &fresh, &pin)
+            .unwrap_err()
+            .contains("reviewed evidence changed")
+    );
+    files[0].1 = &original;
+    assert!(check(&workspace(&files[..4]).unwrap(), day, &before, &fresh, &pin).is_err());
+}
+
+#[test]
 fn direct_capture_binds_personal_grants_including_the_protected_destination_holder() {
     let [people, groups, group_members, ..] = group_csvs();
     let [roles, members] = directory_csvs(DIRECT_EXAMPLE);

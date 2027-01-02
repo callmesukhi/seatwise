@@ -356,6 +356,8 @@ def check_okta_users(directory, run, guide):
 
 
 def check_okta_groups(directory, run, guide):
+    today = datetime.now(timezone.utc).date().isoformat()
+    guide = guide.replace("2026-12-20", today)
     write_direct_example(directory, guide, "Okta app users", "desk", "desk-grants.csv", "desk-users.json")
     path = write_group_example(directory, guide, "Okta", "desk", "desk-grants.csv")
     args = ("app", "ownership", "desk", "--okta-groups", "desk-map.toml", path.name, "--json")
@@ -369,6 +371,7 @@ def check_okta_groups(directory, run, guide):
     saved = ("app", "ownership", "desk", "--saved-groups", "--json")
     if run(*saved) != output:
         raise SystemExit("Saved and explicit Okta group comparisons disagree")
+    check_provider_routing(directory, run, today, path)
     report = json.loads(path.read_bytes())
     first, second = report["users"]["pages"][0]["value"]
     first["externalId"], second["externalId"] = second["externalId"], first["externalId"]
@@ -387,6 +390,94 @@ def check_okta_groups(directory, run, guide):
     (directory / "seatwise.d/desk.toml").unlink()
 
 
+def directory_decision(directory, run, key, *, direct):
+    prefix = f"{key}-direct" if direct else key
+    run("audit", "--all", "--only", key, "--report-details", "proposals", "--export", f"{prefix}-audit.json")
+    scope = ("--all", "--from", f"{prefix}-audit.json")
+    run("review", *scope, "--decision-template", "--export", f"{prefix}-sheet.json")
+    sheet = json.loads((directory / f"{prefix}-sheet.json").read_bytes())
+    item, = sheet["items"]
+    item.update(decision="accepted", reference=f"{key}-case")
+    reply = directory / f"{prefix}-reply.json"
+    reply.write_bytes(json.dumps(sheet).encode("ascii"))
+    decisions = (*scope, "--decisions", reply.name, "--sheet-sha256", hashlib.sha256(reply.read_bytes()).hexdigest())
+    run("review", *decisions, "--export", f"{prefix}-queue.json")
+    work = ("--worklist", f"{prefix}-queue.json")
+    snapshot = directory / f"{prefix}-snapshot.json"
+    flag = "--directory-direct" if direct else "--directory-groups"
+    output = run("snapshot", *decisions, *work, flag, "--export", snapshot.name)
+    pin = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+    inputs = (*work, "--snapshot", snapshot.name, "--snapshot-sha256", pin)
+    return inputs, output
+
+
+def check_provider_routing(directory, run, today, saved):
+    profile = directory / "seatwise.d/desk.toml"
+    profile.write_text(profile.read_text(encoding="ascii").replace(
+        'licenses.pro.inactive = "review"', "coverage_days=180\nlicenses.pro={inactive='downgrade',target='basic'}"
+    ), encoding="ascii")
+    people = directory / "desk.csv"
+    people.write_text(people.read_text(encoding="ascii").replace("2026-12-18", "2025-05-01"), encoding="ascii")
+    inputs, _ = directory_decision(directory, run, "desk", direct=False)
+    (directory / "desk-before.csv").write_text(
+        "application,workspace,account,as_of,user_id,email,license,assigned,access_active,admin\n"
+        f"custom,desk,desk42,{today},desk-1,rio@example.com,pro,true,true,false\n"
+        f"custom,desk,desk42,{today},desk-1,rio@example.com,basic,false,true,false\n"
+        f"custom,desk,desk42,{today},desk-2,ani@example.com,basic,true,true,false\n", encoding="ascii")
+    groups = {"pro": "00gExamplePro", "basic": "00gExampleBasic"}
+    before = {
+        "kind": "directory_group_observations", "version": 1, "snapshot_sha256": inputs[-1],
+        "as_of": today, "application": "custom", "workspace": "desk", "account": "desk42",
+        "owner": "okta", "authority_id": "seatwise-example.okta.com", "complete": True,
+        "bindings": [{"license": tier, "group_id": group, "dedicated_static": True}
+                     for tier, group in groups.items()],
+        "observations": [{"user_id": user, "directory_user_id": principal, "identity_active": True,
+                          "app_assigned": True, "group_only": True, "direct_groups": [groups[tier]],
+                          "effective_groups": [groups[tier]]}
+                         for user, principal, tier in (("desk-1", "00uExampleA", "pro"),
+                                                       ("desk-2", "00uExampleB", "basic"))],
+    }
+    (directory / "desk-before.json").write_bytes(json.dumps(before).encode("ascii"))
+    route = directory / "desk-routing.json"
+    command = ("app", "group-review", *inputs)
+    observations = ("--before-app", "desk-before.csv", "--before-directory", "desk-before.json")
+    checked = (*command, *observations, "--export", route.name)
+    fresh = directory / "desk-current.json"
+    report = json.loads(saved.read_bytes())
+    data = json.dumps(report).encode("ascii")
+    pin = hashlib.sha256(data).hexdigest()
+    proof = ("--before-provider", fresh.name, "--before-provider-sha256", pin)
+    run(*command, *proof, "--export", route.name, expected=2)
+    run(*checked, *proof[:2], expected=2)
+    run(*checked, *proof[2:], expected=2)
+    run(*checked, "--before-provider", saved.name, "--before-provider-sha256",
+        hashlib.sha256(saved.read_bytes()).hexdigest(), expected=1)
+    first, second = report["users"]["pages"][0]["value"]
+    first["externalId"], second["externalId"] = second["externalId"], first["externalId"]
+    fresh.write_bytes(json.dumps(report).encode("ascii"))
+    run(*checked, *proof, expected=1)
+    run(*checked, *proof[:-1], hashlib.sha256(fresh.read_bytes()).hexdigest(), expected=1)
+    first["externalId"], second["externalId"] = "other-account", "desk-1"
+    fresh.write_bytes(json.dumps(report).encode("ascii"))
+    run(*checked, *proof[:-1], hashlib.sha256(fresh.read_bytes()).hexdigest(), expected=1)
+    fresh.write_bytes(data)
+    original = saved.read_bytes()
+    saved.write_bytes(original + b"\n")
+    run(*checked, *proof, expected=1)
+    saved.write_bytes(original)
+    if route.exists():
+        raise SystemExit("Conflicting Okta evidence produced routing")
+    output = run(*checked, *proof)
+    portable = directory / "desk-portable.json"
+    run(*command, *observations, "--export", portable.name)
+    if route.read_bytes() != portable.read_bytes():
+        raise SystemExit("Provider check changed the portable routing format")
+    if ("provider exports match" not in output or hashlib.sha256(route.read_bytes()).hexdigest() not in output
+            or any(s in output for s in ("@", "desk-1", "00uExample", "00gExample", pin))
+            or any(s in route.read_text(encoding="ascii") for s in ("desk-2", "00uExampleB", pin))):
+        raise SystemExit("Expected private single-person routing after independent Okta comparison")
+
+
 def capture_directory(directory, run, guide, today, *, direct):
     example = guide.split("### Verify a directory group downgrade\n", 1)[1].split("\n### ", 1)[0]
     example = example.replace("2026-12-20", today)
@@ -399,25 +490,9 @@ def capture_directory(directory, run, guide, today, *, direct):
         roles, members = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
     for name, content in (("studio.csv", people), ("studio-roles.csv", roles), ("studio-members.csv", members)):
         (directory / name).write_text(content, encoding="ascii")
-    prefix = "studio-direct" if direct else "studio"
-    run("audit", "--all", "--only", "studio", "--report-details", "proposals", "--export", f"{prefix}-audit.json")
-    scope = ("--all", "--from", f"{prefix}-audit.json")
-    run("review", *scope, "--decision-template", "--export", f"{prefix}-sheet.json")
-    sheet = json.loads((directory / f"{prefix}-sheet.json").read_bytes())
-    item, = sheet["items"]
-    item.update(decision="accepted", reference="studio-case")
-    reply = directory / f"{prefix}-reply.json"
-    reply.write_bytes(json.dumps(sheet).encode("ascii"))
-    decisions = (*scope, "--decisions", reply.name, "--sheet-sha256", hashlib.sha256(reply.read_bytes()).hexdigest())
-    run("review", *decisions, "--export", f"{prefix}-queue.json")
-    work = ("--worklist", f"{prefix}-queue.json")
-    snapshot = directory / f"{prefix}-snapshot.json"
-    flag = "--directory-direct" if direct else "--directory-groups"
-    output = run("snapshot", *decisions, *work, flag, "--export", snapshot.name)
-    pin = hashlib.sha256(snapshot.read_bytes()).hexdigest()
-    inputs = (*work, "--snapshot", snapshot.name, "--snapshot-sha256", pin)
+    inputs, output = directory_decision(directory, run, "studio", direct=direct)
     profile.unlink()
-    report = json.loads(example.split("```json\n", 1)[1].split("```", 1)[0].replace("SNAPSHOT_PIN", pin))
+    report = json.loads(example.split("```json\n", 1)[1].split("```", 1)[0].replace("SNAPSHOT_PIN", inputs[-1]))
     return inputs, output, report, actual, before
 
 
