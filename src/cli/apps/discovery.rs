@@ -60,7 +60,7 @@ const COMMON: &[Task] = &[
     (
         "5",
         "View contract terms",
-        "Check pricing, purchased seats, commitments and renewal deadlines",
+        "Check pricing, missing rates, purchased seats, commitments and renewal deadlines",
     ),
     (
         "6",

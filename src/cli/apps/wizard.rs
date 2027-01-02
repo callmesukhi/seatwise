@@ -994,7 +994,16 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             writeln!(ui.out, "  4  Set up or replace pricing")?;
         }
         if profile.contract.is_some() {
-            writeln!(ui.out, "  5  Update an existing tier")?;
+            let gaps = profile.unpriced_policy_tiers();
+            if gaps.is_empty() {
+                writeln!(ui.out, "  5  Update an existing tier")?;
+            } else {
+                writeln!(
+                    ui.out,
+                    "  5  Update a tier or add a missing rate for: {}",
+                    gaps.join(", ")
+                )?;
+            }
         }
         if can_set_peak {
             writeln!(ui.out, "  6  Set or replace peak-seat true-up terms")?;
@@ -1165,35 +1174,53 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         }
         "5" if profile.contract.is_some() => {
             let contract = profile.contract.as_mut().ok_or("missing pricing")?;
-            let tier = ui.prompt("Tier key:")?;
-            let t = contract
-                .tiers
-                .get_mut(&tier)
-                .ok_or("unknown pricing tier")?;
-            if t.unlimited {
-                return Err("replace pricing to change an unlimited free tier".into());
+            let tier = ui.prompt("Tier key (Enter to cancel):")?;
+            if tier.is_empty() {
+                return Ok(());
             }
-            t.monthly_cents = number(
-                ui,
-                "Monthly rate in hundredths",
-                Some(t.monthly_cents),
-                0..=u32::MAX,
-            )?;
-            if let Some(count) = t.purchased {
-                t.purchased = Some(number(
+            if let Some(t) = contract.tiers.get_mut(&tier) {
+                if t.unlimited {
+                    return Err("replace pricing to change an unlimited free tier".into());
+                }
+                t.monthly_cents = number(
                     ui,
-                    "Purchased",
-                    Some(count),
-                    t.minimum..=t.maximum.unwrap_or(u32::MAX),
-                )?);
-            }
-            if profile.agreement.is_none() {
-                t.planned_additions = number(
-                    ui,
-                    "Planned additions",
-                    Some(t.planned_additions),
+                    "Monthly rate in hundredths",
+                    Some(t.monthly_cents),
                     0..=u32::MAX,
                 )?;
+                if let Some(count) = t.purchased {
+                    t.purchased = Some(number(
+                        ui,
+                        "Purchased",
+                        Some(count),
+                        t.minimum..=t.maximum.unwrap_or(u32::MAX),
+                    )?);
+                }
+                if profile.agreement.is_none() {
+                    t.planned_additions = number(
+                        ui,
+                        "Planned additions",
+                        Some(t.planned_additions),
+                        0..=u32::MAX,
+                    )?;
+                }
+            } else {
+                let policy = profile.policy.as_ref().ok_or("missing mapped policy")?;
+                if !policy.licenses.contains_key(&tier) {
+                    return Err("unknown pricing tier".into());
+                }
+                writeln!(
+                    ui.out,
+                    "New rate in {} ({:?}). Existing discounts apply. This tier won't be added to volume bands, growth forecasts, pooled commitments or peak billing. Access loss won't count as a license release.",
+                    contract.currency, contract.model
+                )?;
+                if !ui.confirm(&format!("Add pricing for {tier} on these terms?"), false)? {
+                    return Ok(());
+                }
+                let Some(rate) = tier_terms(ui, app, policy, &tier, contract.model)? else {
+                    return Ok(());
+                };
+                contract.tiers.insert(tier, rate);
             }
         }
         "6" if can_set_peak => {
@@ -1306,14 +1333,12 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                     "Access loss requires verified coverage, grants and same-day impact checks. No changes authorized."
                 )?;
             }
-            if profile
-                .contract
-                .as_ref()
-                .is_some_and(|c| p.licenses.keys().any(|key| !c.tiers.contains_key(key)))
-            {
+            let gaps = profile.unpriced_policy_tiers();
+            if !gaps.is_empty() {
                 writeln!(
                     ui.out,
-                    "Some tiers are unpriced. Complete contract pricing before relying on estimates."
+                    "No rate for policy tiers: {}. Check the contract and use setting 5 to add a rate.",
+                    gaps.join(", ")
                 )?;
             }
         }
@@ -1937,93 +1962,9 @@ fn pricing(
                 "  {count} assigned in the CSV. Use the contract for purchased quantities and limits."
             )?;
         }
-        let view_only = hubspot && key == "view-only";
-        let limited = mural && key == "limited";
-        let basic = workplace && key == "basic";
-        if hubspot
-            && !view_only
-            && !ui.confirm(
-                &format!("Does this subscription include {key} seats?"),
-                false,
-            )?
-        {
-            continue;
+        if let Some(tier) = tier_terms(ui, app, policy, key, model)? {
+            tiers.insert(key.clone(), tier);
         }
-        let monthly_cents = if basic {
-            ui.step("Meetings Basic has no additional charge or purchased stock.")?;
-            0
-        } else if limited {
-            ui.step("Limited Members are covered by the platform fee.")?;
-            0
-        } else if view_only {
-            ui.step("View-Only is free and unlimited.")?;
-            0
-        } else {
-            number(
-                ui,
-                "Monthly unit price in hundredths",
-                None,
-                u32::from(business || membership || mural || workplace)..=u32::MAX,
-            )?
-        };
-        let unlimited = view_only
-            || limited
-            || basic
-            || (!hubspot
-                && !zendesk
-                && !freshdesk
-                && model == BillingModel::Prepaid
-                && monthly_cents == 0
-                && ui.confirm(
-                    "Is this a free unlimited tier with no purchased stock?",
-                    false,
-                )?);
-        let purchased = if model == BillingModel::Prepaid && !unlimited {
-            Some(number(
-                ui,
-                "Purchased",
-                None,
-                u32::from(workplace)..=u32::MAX,
-            )?)
-        } else {
-            None
-        };
-        let included =
-            (business && key == "guest").then_some(crate::apps::onepassword::INCLUDED_GUESTS);
-        let minimum = if unlimited || business {
-            0
-        } else {
-            number(
-                ui,
-                "Minimum commitment",
-                (!workplace).then_some(0),
-                u32::from(workplace)..=purchased.unwrap_or(u32::MAX),
-            )?
-        };
-        let maximum = if !unlimited && ui.confirm("Is there an allocation cap?", false)? {
-            Some(number(
-                ui,
-                "Maximum seats",
-                None,
-                purchased.or(included).unwrap_or(minimum)..=u32::MAX,
-            )?)
-        } else {
-            None
-        };
-        tiers.insert(
-            key.clone(),
-            Tier {
-                monthly_cents,
-                included,
-                unlimited,
-                bands: vec![],
-                planned_additions: 0,
-                purchased,
-                minimum,
-                maximum,
-                access_loss_releases_license: false,
-            },
-        );
     }
     let mut contract = Contract {
         currency,
@@ -2056,6 +1997,102 @@ fn pricing(
     }
     contract.validate()?;
     Ok(contract)
+}
+
+fn tier_terms(
+    ui: &mut Terminal<'_>,
+    app: &Application,
+    policy: &Policy,
+    key: &str,
+    model: BillingModel,
+) -> Result<Option<Tier>> {
+    let hubspot = app.id == "hubspot";
+    let mural = app.id == "mural";
+    let workplace = crate::apps::zoom_workplace(app.id, &policy.plan);
+    let business = app.id == "onepassword";
+    let membership = matches!(app.id, "linear" | "calendly");
+    let view_only = hubspot && key == "view-only";
+    let limited = mural && key == "limited";
+    let basic = workplace && key == "basic";
+    if hubspot
+        && !view_only
+        && !ui.confirm(
+            &format!("Does this subscription include {key} seats?"),
+            false,
+        )?
+    {
+        return Ok(None);
+    }
+    let monthly_cents = if basic {
+        ui.step("Meetings Basic has no additional charge or purchased stock.")?;
+        0
+    } else if limited {
+        ui.step("Limited Members are covered by the platform fee.")?;
+        0
+    } else if view_only {
+        ui.step("View-Only is free and unlimited.")?;
+        0
+    } else {
+        number(
+            ui,
+            "Monthly unit price in hundredths",
+            None,
+            u32::from(business || membership || mural || workplace)..=u32::MAX,
+        )?
+    };
+    let unlimited = view_only
+        || limited
+        || basic
+        || (!matches!(app.id, "hubspot" | "zendesk" | "freshdesk")
+            && model == BillingModel::Prepaid
+            && monthly_cents == 0
+            && ui.confirm(
+                "Is this a free unlimited tier with no purchased stock?",
+                false,
+            )?);
+    let purchased = if model == BillingModel::Prepaid && !unlimited {
+        Some(number(
+            ui,
+            "Purchased",
+            None,
+            u32::from(workplace)..=u32::MAX,
+        )?)
+    } else {
+        None
+    };
+    let included =
+        (business && key == "guest").then_some(crate::apps::onepassword::INCLUDED_GUESTS);
+    let minimum = if unlimited || business {
+        0
+    } else {
+        number(
+            ui,
+            "Minimum commitment",
+            (!workplace).then_some(0),
+            u32::from(workplace)..=purchased.unwrap_or(u32::MAX),
+        )?
+    };
+    let maximum = if !unlimited && ui.confirm("Is there an allocation cap?", false)? {
+        Some(number(
+            ui,
+            "Maximum seats",
+            None,
+            purchased.or(included).unwrap_or(minimum)..=u32::MAX,
+        )?)
+    } else {
+        None
+    };
+    Ok(Some(Tier {
+        monthly_cents,
+        included,
+        unlimited,
+        bands: vec![],
+        planned_additions: 0,
+        purchased,
+        minimum,
+        maximum,
+        access_loss_releases_license: false,
+    }))
 }
 
 fn meters(ui: &mut Terminal<'_>, contract: &mut Contract) -> Result<()> {
@@ -2454,6 +2491,30 @@ mod tests {
         assert_eq!(read_terms().unwrap().maximum, Some(8));
         edit("14\n-\ny\n").unwrap();
         assert!(read_terms().is_none());
+        let before = fs::read_to_string(&path).unwrap();
+        let expected = Profile::parse("training", &before).unwrap();
+        assert_eq!(expected.unpriced_policy_tiers(), ["extra"]);
+        assert!(edit("5\nunrelated\ny\n").is_err());
+        edit("5\nextra\n\n").unwrap();
+        edit("5\nextra\ny\n700\n2\n1\ny\n5\nn\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        edit("5\nextra\ny\n700\n2\n1\ny\n5\ny\n").unwrap();
+        let mut repaired = Profile::parse("training", &fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(repaired.unpriced_policy_tiers().is_empty());
+        let added = repaired
+            .contract
+            .as_mut()
+            .unwrap()
+            .tiers
+            .remove("extra")
+            .unwrap();
+        assert_eq!((added.monthly_cents, added.purchased), (700, Some(2)));
+        assert_eq!((added.minimum, added.maximum), (1, Some(5)));
+        assert!(!added.access_loss_releases_license);
+        assert_eq!(
+            toml::to_string(&repaired).unwrap(),
+            toml::to_string(&expected).unwrap()
+        );
         for file in files() {
             fs::remove_file(file).unwrap();
         }
@@ -2918,6 +2979,11 @@ mod tests {
         assert_eq!(contract.tiers["sales"].purchased, Some(3));
         assert!(contract.tiers["view-only"].unlimited);
         assert_eq!(contract.tiers["view-only"].purchased, None);
+        let mut profile = super::super::new_profile(app, "sales".into(), None);
+        profile.policy = Some(policy);
+        profile.contract = Some(contract);
+        profile.validate().unwrap();
+        assert_eq!(profile.unpriced_policy_tiers(), ["revenue", "service"]);
     }
 
     #[test]

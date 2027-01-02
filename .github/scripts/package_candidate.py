@@ -2777,6 +2777,17 @@ def check_agreement(directory, run):
                    or register["profiles"][key]["pricing"]["tiers"]["pro"]["purchased"] != stock
                    for key, stock in (("east", 5), ("west", 4)))):
         raise SystemExit("Contract register must keep shared terms separate from subscription stock")
+    east = profiles / "east.toml"
+    original = east.read_bytes()
+    east.write_bytes(original.replace(b"tiers.basic =", b"tiers.spare ="))
+    partial_terms = json.loads(run("contracts", "list", "--json"))
+    if (partial_terms["with_tier_gaps"] != register["with_tier_gaps"] + 1
+            or partial_terms["without_pricing"] != register["without_pricing"]
+            or partial_terms["profiles"]["east"]["unpriced_policy_tiers"] != ["basic"]
+            or partial_terms["profiles"]["west"]["unpriced_policy_tiers"]
+            or partial_terms["agreements"] != register["agreements"]):
+        raise SystemExit("A missing member rate must flag just the shared invoice and affected tier")
+    east.write_bytes(original)
     run("audit", "--all", "--only", "east,west", "--report-details", "records", "--export", "joint.json")
     review = ("review", "--all", "--from", "joint.json", "--select", "east:2", "--preview", "--json")
     partial = json.loads(run(*review))["totals"]

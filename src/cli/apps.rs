@@ -4646,10 +4646,11 @@ pub(super) fn contracts(ui: &mut Terminal<'_>, json: bool, export: Option<&Path>
     }
     writeln!(
         ui.out,
-        "Saved terms | {} subscriptions | {} contracts | {} without pricing | {} without renewal terms",
+        "Saved terms | {} subscriptions | {} contracts | {} without pricing | {} with tier gaps | {} without renewal terms",
         report.profiles.len(),
         report.contracts,
         report.without_pricing,
+        report.with_tier_gaps,
         report.without_renewal
     )?;
     if export.is_some() {
@@ -4689,6 +4690,13 @@ pub(super) fn contracts(ui: &mut Terminal<'_>, json: bool, export: Option<&Path>
             show_renewal(ui, p.renewal, p.notice_deadline.as_deref())?;
         }
         if let Some(Pricing::Mapped(c)) = p.pricing {
+            if !p.unpriced_policy_tiers.is_empty() {
+                writeln!(
+                    ui.out,
+                    "  No rate for policy tiers: {}. If covered by your contract, use `seatwise app edit {key}` (setting 5).",
+                    p.unpriced_policy_tiers.join(", ")
+                )?;
+            }
             writeln!(
                 ui.out,
                 "{key} | {} | {:?} | {} bps discount | fixed {} cents/month",

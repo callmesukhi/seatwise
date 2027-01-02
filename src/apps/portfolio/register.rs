@@ -1,11 +1,12 @@
 //! Saved commercial terms, independent of inventory, forecasts and paid invoices.
 
-use std::{collections::BTreeMap, path::Path};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use serde::Serialize;
 
 use super::{Agreement, Contract, SubscriptionIndex, workspace::Bindings};
-use crate::apps::contracts::Renewal;
+use crate::apps::{Profile, contracts::Renewal};
 use crate::{Config, Seat, config::BillingModel};
 
 /// Private contract register. Shared fees and renewal terms appear only on the agreement.
@@ -17,6 +18,8 @@ pub struct ContractRegister<'a> {
     pub contracts: usize,
     /// Contracts with no recorded pricing. Zero rates are still pricing.
     pub without_pricing: usize,
+    /// Contracts with pricing but no rate for at least one policy tier.
+    pub with_tier_gaps: usize,
     /// Contracts without a recorded renewal date and notice period.
     pub without_renewal: usize,
     /// Subscription terms by local profile key.
@@ -38,6 +41,8 @@ pub struct SubscriptionTerms<'a> {
     pub agreement: Option<&'a str>,
     /// Recorded rates and quantities, not actual spend.
     pub pricing: Option<Pricing<'a>>,
+    /// Policy tiers absent from an existing rate table, not necessarily assigned.
+    pub unpriced_policy_tiers: Vec<&'a str>,
     /// Standalone renewal terms only.
     pub renewal: Option<&'a Renewal>,
     /// Last day to give notice on the standalone contract.
@@ -86,6 +91,20 @@ fn deadline(renewal: Option<&Renewal>) -> Result<Option<String>, &'static str> {
         .transpose()
 }
 
+impl Profile {
+    pub(crate) fn unpriced_policy_tiers(&self) -> Vec<&str> {
+        let (Some(policy), Some(contract)) = (&self.policy, &self.contract) else {
+            return Vec::new();
+        };
+        policy
+            .licenses
+            .keys()
+            .filter(|key| !contract.tiers.contains_key(*key))
+            .map(String::as_str)
+            .collect()
+    }
+}
+
 impl<'a> ContractRegister<'a> {
     pub(crate) fn from_profiles(
         settings: &'a Bindings,
@@ -97,6 +116,8 @@ impl<'a> ContractRegister<'a> {
         let mut contracts = 0;
         let mut without_renewal = 0;
         let mut without_pricing = 0;
+        let mut with_tier_gaps = 0;
+        let mut shared_gaps = BTreeSet::new();
         for (key, (p, shared)) in settings {
             let native = p.config.as_deref().map(&config).transpose()?;
             index.include_settings(p, native.as_ref())?;
@@ -121,7 +142,11 @@ impl<'a> ContractRegister<'a> {
             } else {
                 p.contract.as_ref().map(Pricing::Mapped)
             };
+            let unpriced_policy_tiers = p.unpriced_policy_tiers();
             if let Some(terms) = shared {
+                if !unpriced_policy_tiers.is_empty() {
+                    shared_gaps.insert(terms.id.as_str());
+                }
                 if let std::collections::btree_map::Entry::Vacant(entry) =
                     agreements.entry(terms.id.as_str())
                 {
@@ -135,6 +160,7 @@ impl<'a> ContractRegister<'a> {
                 contracts += 1;
                 without_renewal += usize::from(p.renewal.is_none());
                 without_pricing += usize::from(pricing.is_none());
+                with_tier_gaps += usize::from(!unpriced_policy_tiers.is_empty());
             }
             profiles.insert(
                 key.as_str(),
@@ -144,6 +170,7 @@ impl<'a> ContractRegister<'a> {
                     plan: p.declared_plan(native.as_ref()),
                     agreement: p.agreement.as_deref(),
                     pricing,
+                    unpriced_policy_tiers,
                     renewal: p.renewal.as_ref(),
                     notice_deadline: deadline(p.renewal.as_ref())?,
                 },
@@ -154,6 +181,7 @@ impl<'a> ContractRegister<'a> {
             version: 1,
             contracts: contracts + agreements.len(),
             without_pricing,
+            with_tier_gaps: with_tier_gaps + shared_gaps.len(),
             without_renewal,
             profiles,
             agreements,

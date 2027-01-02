@@ -41,6 +41,7 @@ fn contract_register_needs_native_settings_but_not_usage_or_assignments() {
     };
     assert_eq!(terms.tiers["pro"].purchased, Some(5));
     assert_eq!(row.notice_deadline.as_deref(), Some("2027-11-02"));
+    assert_eq!(register.with_tier_gaps, 0);
     assert_eq!(
         (
             register.contracts,
@@ -48,6 +49,17 @@ fn contract_register_needs_native_settings_but_not_usage_or_assignments() {
             register.without_renewal
         ),
         (2, 0, 1)
+    );
+    let missing = include_str!("../examples/custom.toml")
+        .split_once("tiers.basic =")
+        .unwrap()
+        .0;
+    let workspace = Workspace::from_files([(training.0, missing.as_bytes())]).unwrap();
+    let register = workspace.contract_register().unwrap();
+    assert_eq!((register.without_pricing, register.with_tier_gaps), (0, 1));
+    assert_eq!(
+        register.profiles["training"].unpriced_policy_tiers,
+        ["basic"]
     );
 }
 

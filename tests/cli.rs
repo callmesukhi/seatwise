@@ -14878,6 +14878,7 @@ fn included_assignments_are_not_purchases_or_discount_band_units() {
     let register: serde_json::Value =
         serde_json::from_slice(&run_in(&dir.0, &["contracts", "list", "--json"]).stdout).unwrap();
     let basic = &register["profiles"]["training"]["pricing"]["tiers"]["basic"];
+    assert_eq!(register["with_tier_gaps"], 0);
     assert_eq!(basic["included"], 2);
     assert_eq!(basic["bands"][0]["monthly_cents"], 400);
     assert_eq!(basic["planned_additions"], 2);
@@ -15323,6 +15324,7 @@ fn contract_register_lists_shared_terms_once_and_native_stock_without_inventorie
     assert_eq!(report["version"], 1);
     assert_eq!(report["contracts"], 3);
     assert_eq!(report["without_pricing"], 1);
+    assert_eq!(report["with_tier_gaps"], 0);
     assert_eq!(report["without_renewal"], 2);
     let rows = &report["profiles"];
     assert_eq!(rows.as_object().unwrap().len(), 4);
@@ -15378,6 +15380,89 @@ fn contract_register_lists_shared_terms_once_and_native_stock_without_inventorie
     }
     assert_eq!(fs::read(path).unwrap(), original);
     assert!(!dir.0.join("rates.csv").exists());
+}
+
+#[test]
+fn contract_register_distinguishes_unused_rules_from_unpriced_downgrades() {
+    use serde_json::{Value, json};
+
+    let dir = mapped_workspace("contract-coverage");
+    let path = dir.0.join("seatwise.d/training.toml");
+    let profile = fs::read_to_string(&path).unwrap();
+    let read = |args: &[&str]| {
+        let output = run_in(&dir.0, args);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let list = || read(&["contracts", "list", "--json"]);
+    let forecast = || read(&["report", "--all", "--by-application", "--json"]);
+    let original = forecast();
+    let unused = "\n[policy.licenses.plus]\ninactive='keep'\n";
+    fs::write(&path, format!("{profile}{unused}")).unwrap();
+    assert_eq!(
+        list()["profiles"]["training"]["unpriced_policy_tiers"],
+        json!(["plus"])
+    );
+    assert_eq!(forecast(), original);
+
+    let (partial, _) = profile.split_once("tiers.basic =").unwrap();
+    fs::write(&path, format!("{partial}{unused}")).unwrap();
+    let gaps = list();
+    assert_eq!(gaps["without_pricing"], 0);
+    assert_eq!(gaps["with_tier_gaps"], 1);
+    assert_eq!(
+        gaps["profiles"]["training"]["unpriced_policy_tiers"],
+        json!(["basic", "plus"])
+    );
+    assert_eq!(forecast()["without_estimate"], 1);
+
+    fs::write(
+        &path,
+        format!("{partial}tiers.basic={{monthly_cents=0,unlimited=true}}\n"),
+    )
+    .unwrap();
+    assert_eq!(list()["with_tier_gaps"], 0);
+    assert_eq!(forecast()["without_estimate"], 0);
+}
+
+#[test]
+fn contract_register_counts_shared_pricing_gaps_once_and_names_each_missing_rate() {
+    let dir = shared_agreement("contract-gaps");
+    let profiles = dir.0.join("seatwise.d");
+    let update = |name: &str, from: &str, to: &str| {
+        let path = profiles.join(name);
+        let data = fs::read_to_string(&path).unwrap();
+        fs::write(path, data.replace(from, to)).unwrap();
+    };
+    update("west.toml", "tiers.standard", "tiers.other");
+    let register = || {
+        let out = run_in(&dir.0, &["contracts", "list", "--json"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let west_only = register();
+    assert_eq!(west_only["with_tier_gaps"], 1);
+    assert_eq!(
+        west_only["profiles"]["east"]["unpriced_policy_tiers"],
+        serde_json::json!([])
+    );
+    update("east.toml", "tiers.basic", "tiers.spare");
+    let both = register();
+    assert_eq!(both["contracts"], 1);
+    assert_eq!(both["with_tier_gaps"], 1);
+    assert_eq!(both["without_pricing"], 0);
+    assert_eq!(both["agreements"]["suite"]["fixed_monthly_cents"], 500);
+    assert_eq!(both["agreements"]["suite"]["notice_deadline"], "2027-11-02");
+    let screen = text(&run_in(&dir.0, &["contracts"]).stdout);
+    for (key, tier) in [("east", "basic"), ("west", "standard")] {
+        assert_eq!(
+            both["profiles"][key]["unpriced_policy_tiers"],
+            serde_json::json!([tier])
+        );
+        assert!(screen.contains(&format!("No rate for policy tiers: {tier}.")));
+    }
+    let summary = text(&run_in(&dir.0, &["contracts", "list", "--export", "terms.json"]).stdout);
+    assert!(summary.contains("1 with tier gaps") && !summary.contains("basic"));
 }
 
 #[test]
