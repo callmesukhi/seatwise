@@ -3,6 +3,7 @@
 use std::process::ExitCode;
 
 use super::{BatchInputs, CaptureObservations, CheckReceipt, Result, Terminal};
+use crate::receipts::PilotCase;
 
 fn ask<const N: usize>(ui: &mut Terminal<'_>, questions: [&str; N]) -> Result<Option<[String; N]>> {
     let mut answers = questions.map(|_| String::new());
@@ -19,14 +20,26 @@ pub(in crate::cli) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
     ui.step("Figma Direct, Okta or Entra. Offline only. Use independently saved digests. Enter cancels.")?;
     writeln!(
         ui.out,
-        "  1  Check a receipt without a saved plan (v1 approval)\n  2  Check a receipt against its plan (v2 approval)\n  3  Save new Figma observations for a plan-backed batch\n  4  Recheck saved observations and both rosters\n  5  Recheck both rosters plus Okta or Entra assignments\n  6  Reproduce the original audit decisions for the full plan"
+        "  1  Check a receipt without a saved plan (v1 approval)\n  2  Check a receipt against its plan (v2 approval)\n  3  Save new Figma observations for a plan-backed batch\n  4  Recheck saved observations and both rosters\n  5  Recheck both rosters plus Okta or Entra assignments\n  6  Reproduce the original audit decisions for the full plan\n  7  Check one pilot move against all required evidence"
     )?;
     let choice = ui.prompt("Choose a task:")?;
-    match choice.as_str() {
+    let pilot = match choice.as_str() {
         "" => return Ok(()),
-        "1" | "2" | "3" | "4" | "5" | "6" => (),
-        _ => return Err("choose 1, 2, 3, 4, 5 or 6".into()),
-    }
+        "1" | "2" | "3" | "4" | "5" | "6" => None,
+        "7" => loop {
+            let case = ui.prompt(
+                "Expected provider and seats (figma_direct, okta or entra; e.g. okta:Full:View):",
+            )?;
+            if case.is_empty() {
+                return Ok(());
+            }
+            match case.parse::<PilotCase>() {
+                Ok(case) => break Some(case),
+                Err(message) => writeln!(ui.out, "{message}. Try again or press Enter to cancel.")?,
+            }
+        },
+        _ => return Err("choose 1, 2, 3, 4, 5, 6 or 7".into()),
+    };
     let Some([snapshot, snapshot_sha256, receipt, receipt_sha256]) = ask(
         ui,
         [
@@ -49,7 +62,7 @@ pub(in crate::cli) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
         let Some([plan, pin]) = ask(ui, ["Original full plan JSON:", "Plan SHA-256:"])? else {
             return Ok(());
         };
-        if matches!(choice.as_str(), "3" | "4" | "5") {
+        if matches!(choice.as_str(), "3" | "4" | "5" | "7") {
             ui.step("Include before.csv, before-directory.csv, after.csv and after-directory.csv. Use complete exports from one Figma tenant.")?;
             if choice == "3" {
                 return capture(ui, inputs, plan, pin);
@@ -68,9 +81,10 @@ pub(in crate::cli) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
         idp_observed: None,
         idp_sha256: None,
         policy: Default::default(),
+        pilot,
         json: false,
     };
-    if choice == "6" {
+    if choice == "6" || pilot.is_some() {
         let Some([policy, people, directory]) = ask(
             ui,
             [
@@ -95,7 +109,7 @@ pub(in crate::cli) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
             }
         }
     }
-    if matches!(choice.as_str(), "4" | "5") {
+    if matches!(choice.as_str(), "4" | "5" | "7") {
         let Some([dir, pin]) = ask(
             ui,
             [
@@ -109,7 +123,7 @@ pub(in crate::cli) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
         check.observed = Some(dir.into());
         check.observed_sha256 = Some(pin);
     }
-    if choice == "5" {
+    if choice == "5" || pilot.is_some_and(PilotCase::requires_idp) {
         let Some([path, pin]) = ask(
             ui,
             [

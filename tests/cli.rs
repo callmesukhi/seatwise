@@ -1088,12 +1088,10 @@ fn check_receipt_requires_the_whole_pinned_plan_and_an_exact_ordered_subset() {
     assert_eq!(run(2, &preview, &[]).status.code(), Some(1));
 }
 
-#[test]
-fn check_receipt_reproduces_decisions_before_exclusions_and_checks_original_evidence() {
+fn direct_policy_preview(dir: &Workspace) -> serde_json::Value {
     use seatwise::people::{REQUIRED_COLUMNS, activity_columns};
-    use serde_json::{Value, json};
+    use serde_json::json;
 
-    let dir = Workspace::new("policy-replay");
     let save = |name: &str, bytes: &[u8]| {
         fs::write(dir.0.join(name), bytes).unwrap();
         sha256(bytes)
@@ -1129,7 +1127,7 @@ fn check_receipt_reproduces_decisions_before_exclusions_and_checks_original_evid
     let movement = json!({"record":2,"user_id":"1002","previous_seat":"Full","target_seat":"Dev"});
     let snapshot = json!({"version":1,"provider":"figma_direct","tenant_id":"912",
         "created_at":at,"export_date":"2026-01-30","changes":[movement]});
-    let snapshot_pin = save("batch.json", snapshot.to_string().as_bytes());
+    save("batch.json", snapshot.to_string().as_bytes());
     let mut chosen = movement;
     chosen["reason"] = json!("Recent activity: Dev Mode use on 2026-01-20 (90-day window)");
     chosen["confidence"] = json!("High");
@@ -1137,10 +1135,27 @@ fn check_receipt_reproduces_decisions_before_exclusions_and_checks_original_evid
     excluded["record"] = json!(3);
     excluded["user_id"] = json!("1003");
     // Independent compact, recursively key-sorted policy fingerprints.
-    let mut plan = json!({"version":1,"inputs":{"export_date":"2026-01-30",
+    json!({"version":1,"inputs":{"export_date":"2026-01-30",
         "mapping_version":seatwise::seat_requirements::MAPPING_VERSION, "csv_sha256":csv_pin,
         "policy_sha256":"cf7e36155d0dea812c594de39c0fec74a5878b90b11306f3f100450f205b8665"},
-        "preview":{"provider":"figma_direct","tenant_id":"912","changes":[chosen,excluded]}});
+        "preview":{"provider":"figma_direct","tenant_id":"912","changes":[chosen,excluded]}})
+}
+
+#[test]
+fn check_receipt_reproduces_decisions_before_exclusions_and_checks_original_evidence() {
+    use serde_json::{Value, json};
+
+    let dir = Workspace::new("policy-replay");
+    let mut plan = direct_policy_preview(&dir);
+    let save = |name: &str, bytes: &[u8]| {
+        fs::write(dir.0.join(name), bytes).unwrap();
+        sha256(bytes)
+    };
+    let people = fs::read_to_string(dir.0.join("people.csv")).unwrap();
+    let csv_pin = sha256(people.as_bytes());
+    let activity = fs::read(dir.0.join("activity.json")).unwrap();
+    let at = "2026-01-31T12:00:00Z";
+    let snapshot_pin = sha256(&fs::read(dir.0.join("batch.json")).unwrap());
     let run = |plan: &Value, extra: &[&str], code| {
         let plan_pin = save("plan.json", &serde_json::to_vec_pretty(plan).unwrap());
         let approval = json!({"event":"approved","at":at,"version":2,"provider":"figma_direct",
@@ -1230,12 +1245,179 @@ fn check_receipt_reproduces_decisions_before_exclusions_and_checks_original_evid
     assert_eq!(result["excluded"]["differs"], 1);
     save("activity.json", &[activity.as_slice(), b"\n"].concat());
     run(&plan, &with_activity, 1);
-    save("activity.json", activity);
+    save("activity.json", &activity);
     save(
         "people.csv",
         people.replace("Example", "Changed").as_bytes(),
     );
     run(&plan, &with_activity, 1);
+}
+
+#[test]
+fn check_receipt_pilot_requires_one_verified_move_even_if_observed_seats_match() {
+    use serde_json::{Value, json};
+
+    let dir = Workspace::new("direct-pilot");
+    let mut plan = direct_policy_preview(&dir);
+    let read = |name: &str| fs::read_to_string(dir.0.join(name)).unwrap();
+    let write = |name: &str, text: &str| {
+        fs::write(dir.0.join(name), text).unwrap();
+        sha256(text.as_bytes())
+    };
+    let people = read("people.csv");
+    let directory = read("directory.csv");
+    let after = people.replacen(",Full,", ",Dev,", 1);
+    fs::create_dir(dir.0.join("evidence")).unwrap();
+    write("evidence/before.csv", &people);
+    let mut manifest = json!({
+        "version":1, "figma_tenant_id":"912", "observed_at":"2026-01-31T12:01:00Z",
+        "before_count":3, "after_count":3,
+        "before_directory_sha256":write("evidence/before-directory.csv", &directory),
+        "after_directory_sha256":write("evidence/after-directory.csv", &directory.replace("01-30","01-31")),
+        "after_sha256":write("evidence/after.csv", &after),
+    });
+    let snapshot = read("batch.json");
+    let pilot = |plan: &Value, manifest: &mut Value, case: &str, events: &str, code| {
+        let bytes = read("batch.json");
+        let batch: Value = serde_json::from_str(&bytes).unwrap();
+        let records: Vec<_> = batch["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| &c["record"])
+            .collect();
+        let snapshot_pin = sha256(bytes.as_bytes());
+        let plan_pin = write("plan.json", &serde_json::to_string_pretty(plan).unwrap());
+        let approval = json!({"event":"approved","at":"2026-01-31T12:00:00Z",
+            "version":2,"provider":"figma_direct","snapshot_sha256":snapshot_pin,
+            "records":records,"plan_sha256":plan_pin});
+        let log_pin = write("run.jsonl", &format!("{approval}\n{events}"));
+        manifest["receipt_sha256"] = json!(log_pin);
+        let observed_pin = write("evidence/observations.json", &manifest.to_string());
+        let output = run_in(
+            &dir.0,
+            &[
+                "check-receipt",
+                "--pilot",
+                case,
+                "--json",
+                "--snapshot",
+                "batch.json",
+                "--snapshot-sha256",
+                &snapshot_pin,
+                "--receipt",
+                "run.jsonl",
+                "--receipt-sha256",
+                &log_pin,
+                "--plan",
+                "plan.json",
+                "--plan-sha256",
+                &plan_pin,
+                "--original-policy",
+                "policy.toml",
+                "--original-people",
+                "people.csv",
+                "--observed",
+                "evidence",
+                "--observed-sha256",
+                &observed_pin,
+            ],
+        );
+        assert_eq!(output.status.code(), Some(code), "{}", text(&output.stderr));
+        if records.len() > 1 {
+            assert!(text(&output.stderr).contains("exactly one selected move"));
+        }
+        if matches!(code, 1 | 2) {
+            assert!(output.stdout.is_empty());
+            return Value::Null;
+        }
+        for private in [
+            "@",
+            "1002",
+            "1003",
+            "Dev Mode",
+            "record",
+            &plan_pin,
+            &log_pin,
+            &observed_pin,
+        ] {
+            assert!(!text(&output.stdout).contains(private));
+        }
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["needs_review"], code == 3);
+        assert_eq!(report["observations"]["selected"]["matched"], 1);
+        report
+    };
+    let case = "figma_direct:Full:Dev";
+    let started = "{\"event\":\"started\",\"record\":2,\"at\":\"2026-01-31T12:00:00Z\"}\n";
+    let result = format!(
+        "{started}{{\"event\":\"result\",\"record\":2,\"status\":\"verified\",\"at\":\"2026-01-31T12:00:01Z\"}}\n"
+    );
+    let complete = format!(
+        "{result}{{\"event\":\"completed\",\"verified\":1,\"already_at_target\":0,\"at\":\"2026-01-31T12:00:02Z\"}}\n"
+    );
+    let mut multiple: Value = serde_json::from_str(&snapshot).unwrap();
+    multiple["changes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"record":3,"user_id":"1003","previous_seat":"Full","target_seat":"Dev"}));
+    write("batch.json", &multiple.to_string());
+    pilot(&plan, &mut manifest, case, "", 1);
+    write("batch.json", &snapshot);
+    let wider = pilot(&plan, &mut manifest, case, &complete, 3);
+    assert_eq!(wider["safeguards"]["limit_is_one"], false);
+    let config = read("policy.toml").replace("max_changes_per_run=2", "max_changes_per_run=1");
+    write(
+        "policy.toml",
+        &format!("{config}\napply_upgrades=true\nprotect_admins=false"),
+    );
+    plan["inputs"]["policy_sha256"] =
+        json!("3870550af2e7ccc607861e205362649fb6728f9817a6e1d7ff9f613a1b51f68e");
+    let unprotected = pilot(&plan, &mut manifest, case, &complete, 3);
+    assert_eq!(unprotected["safeguards"]["expected_direction_only"], false);
+    assert_eq!(unprotected["safeguards"]["admins_protected"], false);
+    write("policy.toml", &config);
+    plan["inputs"]["policy_sha256"] =
+        json!("4970c5edd954494c45849dbc34c8fd40d55e6c57c10a45be2d5efcc23ee5fdc1");
+    let exact = pilot(&plan, &mut manifest, case, &complete, 0);
+    assert_eq!(exact["kind"], "native_pilot_check");
+    assert_eq!(exact["version"], 1);
+    assert_eq!(
+        exact["expected"],
+        json!({"provider":"figma_direct","from":"Full","to":"Dev"})
+    );
+    assert_eq!(exact["execution"]["policy"]["excluded"]["matched"], 1);
+    assert_eq!(exact["observations"]["unselected"]["matched"], 2);
+    assert!(exact["observations"].get("idp").is_none());
+    pilot(&plan, &mut manifest, "figma_direct:Full:View", &complete, 1);
+    pilot(&plan, &mut manifest, "okta:Full:Dev", &complete, 1);
+    pilot(&plan, &mut manifest, "figma_direct:Full:Full", &complete, 2);
+    pilot(&plan, &mut manifest, case, &result, 3);
+    let stopped = format!(
+        "{started}{{\"event\":\"stopped\",\"record\":2,\"status\":\"pending\",\"not_attempted\":[],\"at\":\"2026-01-31T12:00:01Z\"}}\n"
+    );
+    let pending = pilot(&plan, &mut manifest, case, &stopped, 3);
+    assert_eq!(pending["execution"]["stopped_step"], "verification");
+    let skipped = complete
+        .replace(
+            "\"status\":\"verified\"",
+            "\"status\":\"already_at_target\"",
+        )
+        .replace(
+            "\"verified\":1,\"already_at_target\":0",
+            "\"verified\":0,\"already_at_target\":1",
+        );
+    pilot(&plan, &mut manifest, case, &skipped, 3);
+    let mut conflict = plan.clone();
+    conflict["preview"]["changes"][1]["reason"] = json!("Different reason");
+    let report = pilot(&conflict, &mut manifest, case, &complete, 3);
+    assert_eq!(report["execution"]["policy"]["excluded"]["differs"], 1);
+    manifest["after_sha256"] = json!(write(
+        "evidence/after.csv",
+        &after.replacen(",Full,", ",View,", 1)
+    ));
+    let report = pilot(&plan, &mut manifest, case, &complete, 3);
+    assert_eq!(report["observations"]["unselected"]["differs"], 1);
 }
 
 #[test]

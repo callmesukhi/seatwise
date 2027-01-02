@@ -144,7 +144,7 @@ const REVIEW: &[Task] = &[
     (
         "34",
         "Check a Figma batch or record independent observations",
-        "Replay an execution receipt or compare seats and roles",
+        "Replay an execution receipt, compare seats and roles or check a pilot move",
     ),
     (
         "22",

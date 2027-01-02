@@ -2055,6 +2055,23 @@ fn entra_replay_checks_the_app_role_even_when_the_group_and_figma_seat_match() {
     let idp = r#"{"version":1,"provider":"entra","directory":"11111111-0000-4000-8000-000000000000","application_id":"22222222-0000-4000-8000-000000000000","figma_tenant_id":"44","receipt_sha256":"455463678dbe4d18843860455c653dc295bcd2c2975d3be0f02a0a0dd5440aa0","observations_sha256":"03acdc47074a891302a106fee307c68aaad1222277f53233acb8571fecb43af0","observed_at":"2026-01-31T14:00:00Z","subjects":[{"figma_user_id":"52","directory_user_id":"33333333-0000-4000-8000-000000000000","account_active":true,"app_active":true,"dedicated":true,"group_ids":["66666666-0000-4000-8000-000000000000"],"grants":[{"seat":"View","group_id":"66666666-0000-4000-8000-000000000000","role_id":"77777777-0000-4000-8000-000000000000"}]}]}"#;
     let pin = "8a55c877c0bd5efafa011588e7fc0baac771a8ba3d72b0b08c866f636e696977";
     let now = "2026-01-31T14:00:00Z".parse().unwrap();
+    let case = "entra:Full:View".parse().unwrap();
+    let policy = seatwise::receipts::PolicyInputs {
+        config: "",
+        people: files.before,
+        directory: None,
+        activity: None,
+    };
+    let missing = batch
+        .check_pilot(case, policy, files, None, now)
+        .unwrap_err();
+    assert!(missing.contains("require independent IdP observations"));
+    // This frozen plan predates the current mapping. A matching role and
+    // observed seat alone cannot reproduce its original audit.
+    let old = batch
+        .check_pilot(case, policy, files, Some((idp.as_bytes(), pin)), now)
+        .unwrap_err();
+    assert!(old.contains("original product mapping"));
     let exact = batch
         .compare_with_idp(files, idp.as_bytes(), pin, now)
         .unwrap();

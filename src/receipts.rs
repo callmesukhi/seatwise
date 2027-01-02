@@ -4,11 +4,13 @@
 
 mod idp;
 mod observations;
+mod pilot;
 mod policy;
 pub use idp::IdpSummary;
 pub use observations::{
     CapturedObservations, Continuity, ObservationSummary, Observations, Population,
 };
+pub use pilot::{PilotCase, PilotReport, PilotSafeguards};
 #[cfg(feature = "cli")]
 pub(crate) use policy::policy_hash;
 pub use policy::{PolicyInputs, PolicySummary};

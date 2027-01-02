@@ -359,6 +359,8 @@ For Okta and Entra pilots, archive [independent assignment observations](approva
 
 If retention allows, [reproduce the original decisions](approvals.md#reproduce-original-audit-decisions) with the archived policy, People CSV and any original directory and activity inputs. Verify that restoring dry run preserves the comparison but substituting the next export stops it. A matching decision does not confirm that a provider applied it.
 
+To review all layers together, [check one pilot move](approvals.md#check-a-single-pilot-move) with **34**, then **7**, or `check-receipt --pilot PROVIDER:FROM:TO`. Compare against the intended case and independently retained pins. A skipped move, wider change limit, disabled admin protection or permission to make changes in both directions requires review even if the final seat matches. Record the separate administrator checks regardless of the exit code. If any required file cannot be retained, mark the combined check untested rather than substituting a partial replay.
+
 ## Optional automation and sharing
 
 For a stable subscription, [save a reviewed roster](applications.md#save-a-reviewed-roster) in a disposable workspace. Substitute one protected user ID without changing the number of rows. Without passing any roster flags, verify that delivery leaves the slot open. Put the changed file in the test inbox independently: `app check --all` must block and the scheduled audit must save nothing. Restore the reviewed roster before proceeding.

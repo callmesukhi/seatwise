@@ -3521,7 +3521,7 @@ def check_connector(directory, run):
     (directory / "joined.csv").unlink()
 
 
-def check_native_receipt(directory, run):
+def check_native_receipt(directory, binary, run):
     at = "2026-01-31T12:00:00Z"
     snapshot = json.dumps({
         "version": 1, "provider": "figma_direct", "tenant_id": "731",
@@ -3624,7 +3624,7 @@ def check_native_receipt(directory, run):
     policy = """mode = "identity_provider"
 figma_plan = "enterprise"
 [safety]
-max_changes_per_run = 2
+max_changes_per_run = 1
 [policies]
 apply_downgrades = true
 [okta]
@@ -3635,7 +3635,7 @@ groups = {full="00gFull", dev="00gDev", collab="00gCollab", view="00gView"}
 """
     save("policy.toml", policy)
     inputs.update(mapping_version="2026-12-29.2",
-                  policy_sha256="1389c919f90791fb65d568b15ac6ce543f89b7207721596a262d9bfd48c522bf")
+                  policy_sha256="d99eb34c427665c95869c69ed0775a9fdf1fe47a2415e5cb6d9921bbc960de79")
     reason = "Recent activity: Dev Mode use on 2026-01-20 (90-day window)"
     preview = dict(scope, changes=[dict(row, confidence="High", reason=reason) for row in (excluded, move)])
     plan = json.dumps(dict(version=1, preview=preview, inputs=inputs), sort_keys=True, indent=2)
@@ -3647,11 +3647,16 @@ groups = {full="00gFull", dev="00gDev", collab="00gCollab", view="00gView"}
         "b@example.com,member", "b@example.com,admin")))
     observed_pin = save("observations.json", json.dumps(manifest))
     idp.update(receipt_sha256=receipt_pin, observations_sha256=observed_pin)
-    check = ("check-receipt", "--snapshot", "native-evidence/okta.json", "--snapshot-sha256", pin,
+    figma = ("check-receipt", "--snapshot", "native-evidence/okta.json", "--snapshot-sha256", pin,
              "--receipt", "native.receipt.jsonl", "--receipt-sha256", receipt_pin,
              "--plan", "native-evidence/okta.plan.json", "--plan-sha256", plan_pin,
-             "--observed", observed.name, "--observed-sha256", observed_pin,
-             "--idp-observed", "native-evidence/idp.json", "--idp-sha256")
+             "--observed", observed.name, "--observed-sha256", observed_pin)
+    check = (*figma, "--idp-observed", "native-evidence/idp.json", "--idp-sha256")
+    original = ("--json", "--original-policy", "native-evidence/policy.toml",
+                "--original-people", "native-evidence/before.csv")
+    pilot = ("--pilot", "okta:Full:Dev")
+    if run(*figma, *original, *pilot, expected=1):
+        raise SystemExit("Reported pilot outcomes without independent IdP observations")
     for overlap in (False, True):
         if overlap:
             idp["subjects"][0]["group_ids"].append("00gFull")
@@ -3665,15 +3670,77 @@ groups = {full="00gFull", dev="00gDev", collab="00gCollab", view="00gView"}
                 or result["observations"]["unselected"]["matched"] != 2
                 or any(value in output for value in ("00g", "00u", "3751", "3750", "@", idp_pin))):
             raise SystemExit("Expected separate private-target and excluded Okta grant counts")
-        replay = (*check, idp_pin, "--json", "--original-policy", "native-evidence/policy.toml",
-                  "--original-people", "native-evidence/before.csv")
+        replay = (*check, idp_pin, *original)
         match = dict(matched=1, differs=0, missing=0)
         result.update(version=5, policy=dict(selected=match, excluded=match, other_proposals=0))
         if json.loads(run(*replay, expected=3 if overlap else 0)) != result:
             raise SystemExit("Matching policy must not hide an overlapping upstream assignment")
+        evidence = json.loads(run(*replay, *pilot, expected=3 if overlap else 0))
+        execution = {k: v for k, v in result.items() if k not in ("kind", "version", "observations")}
+        if evidence != {"kind": "native_pilot_check", "version": 1,
+                        "expected": {"provider": "okta", "from": "Full", "to": "Dev"},
+                        "safeguards": dict(limit_is_one=True, admins_protected=True, expected_direction_only=True),
+                        "administrator_checks": ["authorization", "tenant_isolation", "write_attribution", "sign_in",
+                                                 "other_app_access", "recovery", "credential_revocation"],
+                        "execution": execution, "observations": result["observations"], "needs_review": overlap}:
+            raise SystemExit("Unexpected evidence for a single Okta pilot move")
+        if os.name == "posix" and not overlap:
+            answers = (f"34\n7\nokta:Dev:Dev\nokta:Full:Dev\nnative-evidence/okta.json\n{pin}\n"
+                       f"native.receipt.jsonl\n{receipt_pin}\nnative-evidence/okta.plan.json\n{plan_pin}\n"
+                       f"native-evidence/policy.toml\nnative-evidence/before.csv\n-\nnative-evidence\n{observed_pin}\n")
+            status, screen = terminal_confirmation(
+                directory, [directory / binary, "app"], answers.encode("ascii"), b"Independent IdP observations",
+                lambda _: f"native-evidence/idp.json\n{idp_pin}\n\n".encode("ascii"))
+            if (status or b"expected two different seats" not in screen or b"Pilot Full -> Dev: recorded move" not in screen
+                    or b"not certification" not in screen or b"@" in screen or b"00gDev" in screen):
+                raise SystemExit("Guided pilot must recheck the original audit, Figma and Okta together")
     save("policy.toml", policy.replace("00gDev", "00gOther"))
     if run(*replay, expected=1):
         raise SystemExit("Replayed a policy with a changed destination group")
+
+    # A separate one-user Entra preview on the same three-person Figma population.
+    def guid(n):
+        return f"{str(n) * 8}-0000-4000-8000-000000000000"
+
+    save("policy.toml", policy.split("[okta]")[0] + f"""[entra]
+tenant_id = "{guid(1)}"
+service_principal_id = "{guid(2)}"
+figma_tenant_id = "731"
+groups = {{full="{guid(4)}", dev="{guid(6)}", collab="{guid(8)}", view="{guid(9)}"}}
+""")
+    source = dict(seat="Full", group_id=guid(4), role_id=guid(5))
+    destination = dict(seat="Dev", group_id=guid(6), role_id=guid(7))
+    move = dict(record=4, figma_user_id="3751",
+                assignment=dict(entra_user_id=guid(3), source=source, destination=destination))
+    scope = dict(provider="entra", tenant_id=guid(1), service_principal_id=guid(2), figma_tenant_id="731")
+    snapshot = dict(scope, changes=[move], version=1, export_date=inputs["export_date"], created_at=at)
+    preview = dict(scope, changes=[dict(move, confidence="High", reason=reason)])
+    inputs["policy_sha256"] = "b36a7cd9b8f1b74dec0d31e9d656cb9a21474755b8741d155aac6a888273d8da"
+    pin = save("entra.json", json.dumps(snapshot))
+    plan_pin = save("entra.plan.json", json.dumps(dict(version=1, inputs=inputs, preview=preview),
+                                                  sort_keys=True, indent=2))
+    events[0].update(provider="entra", snapshot_sha256=pin, plan_sha256=plan_pin)
+    receipt_pin = save_log(events)
+    observed_pin = save("observations.json", json.dumps(dict(manifest, receipt_sha256=receipt_pin)))
+    subject = dict(figma_user_id="3751", directory_user_id=guid(3), account_active=True, app_active=True,
+                   dedicated=True, group_ids=[guid(6)])
+    for role, code in [(7, 0), (5, 3)]:
+        subject["grants"] = [dict(seat="Dev", group_id=guid(6), role_id=guid(role))]
+        upstream = dict(version=1, provider="entra", directory=guid(1), application_id=guid(2),
+                        figma_tenant_id="731", receipt_sha256=receipt_pin, observations_sha256=observed_pin,
+                        observed_at="2026-01-31T12:00:02Z", subjects=[subject])
+        idp_pin = save("idp.json", json.dumps(upstream))
+        output = run("check-receipt", "--pilot", "entra:Full:Dev", *original,
+                     "--snapshot", "native-evidence/entra.json", "--snapshot-sha256", pin,
+                     "--receipt", "native.receipt.jsonl", "--receipt-sha256", receipt_pin,
+                     "--plan", "native-evidence/entra.plan.json", "--plan-sha256", plan_pin,
+                     "--observed", observed.name, "--observed-sha256", observed_pin,
+                     "--idp-observed", "native-evidence/idp.json", "--idp-sha256", idp_pin, expected=code)
+        report = json.loads(output)
+        if (report["needs_review"] != (role != 7) or report["observations"]["selected"]["matched"] != 1
+                or report["observations"]["idp"]["selected"]["differs"] != int(role != 7)
+                or any(item in output for item in (guid(3), guid(role), "3751", "@", idp_pin))):
+            raise SystemExit("Matching Entra membership and Figma seat must not hide an incorrect role")
 
 
 def check_figma_continuity(directory, run, stamp):
@@ -3750,7 +3817,7 @@ def smoke_test(directory, binary, version):
         check_figma_setup(directory, binary)
         check_mapped_pricing(directory, binary)
         check_first_inventory(directory, binary)
-    check_native_receipt(directory, run)
+    check_native_receipt(directory, binary, run)
     pool = json.loads(run("app", "jetbrains-usage", "examples/jetbrains.sample.csv",
                           "--license", "All Products Pack", "--from", "2026-01-10",
                           "--through", "2026-01-10", "--json"))

@@ -252,6 +252,7 @@ The [setup guide](docs/first-audit.md#guided-setup) covers seat ownership, group
 | Check archived Figma Direct, Okta or Entra outcomes against saved file hashes | [Offline `check-receipt`](docs/approvals.md#check-an-archived-execution-receipt) |
 | Check approved seats and catch unexpected changes to other Figma users | **34**: [Save or compare independent exports](docs/approvals.md#compare-independent-figma-exports) |
 | Check for leftover Okta groups or unexpected Entra roles after a Figma batch | **34**, then **5**: [Compare independent assignments offline](docs/approvals.md#check-independent-okta-or-entra-assignments) |
+| Check an isolated pilot against the original decisions, receipt, Figma rosters and applicable IdP grants | **34**, then **7**: [Check one pilot move offline](docs/approvals.md#check-a-single-pilot-move) |
 | Check whether original Figma activity and policy support the reviewed proposals | **34**, then **6**: [Reproduce audit decisions offline](docs/approvals.md#reproduce-original-audit-decisions) |
 | Integrate another directory | [Rust SDK and local inventory format](docs/providers.md#custom-providers) |
 | Diagnose a problem | [Troubleshooting and support](SUPPORT.md) |

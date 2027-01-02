@@ -165,6 +165,13 @@ impl ReviewedBatch {
     /// This cannot establish live identity, eligibility or preview completeness.
     /// Check both the returned state and [`PolicySummary::needs_review`].
     pub fn replay_policy(&self, inputs: PolicyInputs<'_>) -> Result<ReplaySummary, &'static str> {
+        self.replay_with_config(inputs).map(|(summary, _)| summary)
+    }
+
+    pub(super) fn replay_with_config(
+        &self,
+        inputs: PolicyInputs<'_>,
+    ) -> Result<(ReplaySummary, Config), &'static str> {
         let review = &self.review;
         if review.mapping_version != MAPPING_VERSION {
             return Err("use a Seatwise build with the original product mapping");
@@ -233,6 +240,6 @@ impl ReviewedBatch {
         }
         let mut summary = self.summary();
         summary.policy = Some(result);
-        Ok(summary)
+        Ok((summary, config))
     }
 }

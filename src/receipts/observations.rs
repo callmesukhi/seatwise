@@ -159,6 +159,18 @@ pub(super) fn csv_pin(bytes: &[u8]) -> Result<String, &'static str> {
 }
 
 impl ReviewedBatch {
+    pub(crate) fn compare_observations(
+        &self,
+        files: Observations<'_>,
+        idp: Option<(&[u8], &str)>,
+        now: Timestamp,
+    ) -> Result<ObservationSummary, &'static str> {
+        match idp {
+            Some((bytes, pin)) => self.compare_with_idp(files, bytes, pin, now),
+            None => self.compare(files, now),
+        }
+    }
+
     pub(super) fn observation_time(
         &self,
         observed_at: &str,

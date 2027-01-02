@@ -254,6 +254,32 @@ seatwise check-receipt --snapshot snapshots/before.json --snapshot-sha256 SNAPSH
 
 This is historical, offline corroboration only. Seatwise can't prove collector completeness, concurrent state, access outside the preview or uninterrupted sign-in. For current state, use the read-only checks below.
 
+### Check a single pilot move
+
+After an [authorized isolated pilot](readiness.md#exercise-the-safeguards), choose **34**, then **7**, or use `--pilot PROVIDER:FROM:TO`. Enter the case you intended to test, not a value inferred from the receipt. For example, check a Full to Dev downgrade through Okta:
+
+```sh
+seatwise check-receipt --pilot okta:Full:Dev \
+  --snapshot snapshots/before.json --snapshot-sha256 SNAPSHOT_PIN \
+  --receipt snapshots/before.receipt.jsonl --receipt-sha256 RECEIPT_PIN \
+  --plan plans/review.plan.json --plan-sha256 PLAN_PIN \
+  --original-policy archive/seatwise.toml --original-people evidence/before.csv \
+  --observed evidence --observed-sha256 MANIFEST_PIN \
+  --idp-observed assignments.json --idp-sha256 IDP_PIN --json
+```
+
+Use `figma_direct`, `okta` or `entra` and two different seats (`Full`, `Dev`, `Collab`, `View`). The snapshot must select exactly one move matching the case. Use the full pinned v2 approval evidence, [original audit inputs](#reproduce-original-audit-decisions) including `--original-directory` and `--original-activity` if used, and [both Figma rosters](#compare-independent-figma-exports). For Okta and Entra, [independent assignment evidence](#check-independent-okta-or-entra-assignments) is mandatory for the preview, including exclusions. For Figma Direct, omit both IdP options.
+
+The separate `native_pilot_check` v1 JSON contains the expected case, original policy safeguards, execution and observation counts, `needs_review` and `administrator_checks`. It doesn't include account identifiers, filenames, record numbers or hashes. Without `--pilot`, historical replay still checks only the evidence requested.
+
+| Exit | What the evidence shows |
+|---|---|
+| 0 | The reviewed policy limited changes to one, protected admins and enabled only the expected direction. The receipt completed with one `verified` result. Every reviewed decision, Figma identity and applicable upstream assignment matched. |
+| 3 | `needs_review` is true. Investigate missing safeguards, conflicting or incomplete observations, differing decisions, a stop, interruption or skip. `already_at_target` can complete an ordinary batch but does not demonstrate a write. Never retry on this basis. |
+| 1 or 2 | No report. Required evidence is absent or invalid, the case doesn't match the batch, or the arguments are invalid. Do not recreate missing pins from the files under review. |
+
+**Even exit 0 is not certification.** An administrator must verify authorization, tenant isolation, who made the change, actual sign-in, other application access, recovery and credential revocation separately. Check the intended person and tenant against the privately retained approval. The IdP evidence covers the preview, not the whole directory. The check neither contacts a provider nor proves uninterrupted access.
+
 ## Recheck a snapshot
 
 Keep dry run on. Choose **only the matching command** with the original pre-change JSON snapshot, not the plan or receipt:

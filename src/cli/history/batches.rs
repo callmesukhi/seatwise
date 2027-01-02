@@ -11,8 +11,8 @@ use crate::cli::apps::handoff::check_directory;
 use crate::cli::managed::{read_artifact, read_snapshot, receipt};
 use crate::cli::{Result, Terminal, today, write_private_file};
 use crate::receipts::{
-    self, Batch, ObservationSummary, Observations, PolicyInputs, PolicySummary, Population,
-    ReplaySummary, ReviewedBatch, State,
+    self, Batch, ObservationSummary, Observations, PilotCase, PilotReport, PolicyInputs,
+    PolicySummary, Population, ReplaySummary, ReviewedBatch, State,
 };
 
 pub(in crate::cli) fn load(path: &Path) -> Result<Batch> {
@@ -62,7 +62,11 @@ pub struct CheckReceipt {
     idp_sha256: Option<String>,
     #[command(flatten)]
     policy: OriginalPolicy,
-    /// Print only the UTC day, provider, terminal state and aggregate counts as JSON.
+    /// Check one expected move (e.g. okta:Full:View) with original policy and all observations.
+    /// Okta and Entra also require pinned IdP evidence. A skip is not a verified pilot move.
+    #[arg(long, requires_all = ["plan", "original_policy", "observed"], value_name = "PROVIDER:FROM:TO")]
+    pilot: Option<PilotCase>,
+    /// Print aggregate JSON without identities or hashes. Pilot checks include the expected move.
     #[arg(long)]
     json: bool,
 }
@@ -83,10 +87,28 @@ struct OriginalPolicy {
     original_activity: Option<PathBuf>,
 }
 
+struct PolicyFiles {
+    config: String,
+    people: Vec<u8>,
+    directory: Option<Vec<u8>>,
+    activity: Option<Vec<u8>>,
+}
+
+impl PolicyFiles {
+    fn inputs(&self) -> PolicyInputs<'_> {
+        PolicyInputs {
+            config: &self.config,
+            people: &self.people,
+            directory: self.directory.as_deref(),
+            activity: self.activity.as_deref(),
+        }
+    }
+}
+
 impl OriginalPolicy {
-    fn replay(&self, batch: &ReviewedBatch) -> Result<ReplaySummary> {
+    fn read(&self) -> Result<Option<PolicyFiles>> {
         if self == &Self::default() {
-            return Ok(batch.summary());
+            return Ok(None);
         }
         let (Some(config), Some(people)) = (&self.original_policy, &self.original_people) else {
             return Err("provide both --original-policy and --original-people".into());
@@ -107,13 +129,13 @@ impl OriginalPolicy {
             .as_ref()
             .map(|path| read(path, "original activity", 16))
             .transpose()?;
-        Ok(batch.replay_policy(PolicyInputs {
-            config: std::str::from_utf8(&read(config, "original policy", 1)?)
+        Ok(Some(PolicyFiles {
+            config: String::from_utf8(read(config, "original policy", 1)?)
                 .map_err(|_| "expected a UTF-8 policy")?,
-            people: &read(people, "original People export", 64)?,
-            directory: directory.as_deref(),
-            activity: activity.as_deref(),
-        })?)
+            people: read(people, "original People export", 64)?,
+            directory,
+            activity,
+        }))
     }
 }
 
@@ -249,10 +271,14 @@ impl CaptureObservations {
 }
 
 impl CheckReceipt {
-    fn compare(&self, batch: &ReviewedBatch) -> Result<Option<ObservationSummary>> {
-        let Some(dir) = &self.observed else {
-            return Ok(None);
-        };
+    fn with_observations<T>(
+        &self,
+        dir: &Path,
+        check: impl FnOnce(
+            Observations<'_>,
+            Option<(&[u8], &str)>,
+        ) -> std::result::Result<T, &'static str>,
+    ) -> Result<T> {
         let [before, before_directory, after, after_directory] = read_exports(dir)?;
         let manifest = dir.join("observations.json");
         if !manifest.symlink_metadata()?.is_file() {
@@ -269,29 +295,33 @@ impl CheckReceipt {
             after: &after,
             after_directory: &after_directory,
         };
-        let now = jiff::Timestamp::now();
-        let summary = match (&self.idp_observed, &self.idp_sha256) {
-            (None, None) => batch.compare(files, now)?,
+        let idp = match (&self.idp_observed, &self.idp_sha256) {
+            (None, None) => None,
             (Some(path), Some(pin)) => {
                 if !path.symlink_metadata()?.is_file() {
                     return Err("expected regular IdP observations, not a link".into());
                 }
-                batch.compare_with_idp(
-                    files,
-                    &read_artifact(path, "IdP observations", receipts::PLAN_MIB)?,
-                    pin,
-                    now,
-                )?
+                Some((
+                    read_artifact(path, "IdP observations", receipts::PLAN_MIB)?,
+                    pin.as_str(),
+                ))
             }
             _ => return Err("provide both --idp-observed and --idp-sha256".into()),
         };
-        Ok(Some(summary))
+        Ok(check(
+            files,
+            idp.as_ref().map(|(bytes, pin)| (bytes.as_slice(), *pin)),
+        )?)
     }
 
     pub(in crate::cli) fn run(&self, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         let inputs = &self.inputs;
         let (summary, observations) = match (&self.plan, &self.plan_sha256) {
-            (None, None) if self.observed.is_none() && self.policy == OriginalPolicy::default() => {
+            (None, None)
+                if self.pilot.is_none()
+                    && self.observed.is_none()
+                    && self.policy == OriginalPolicy::default() =>
+            {
                 (
                     receipts::replay(
                         &read_snapshot(&inputs.snapshot)?,
@@ -305,13 +335,83 @@ impl CheckReceipt {
             }
             (Some(path), Some(pin)) => {
                 let batch = inputs.reviewed(path, pin)?;
-                (self.policy.replay(&batch)?, self.compare(&batch)?)
+                let files = self.policy.read()?;
+                if let Some(expected) = self.pilot {
+                    let dir = self
+                        .observed
+                        .as_deref()
+                        .ok_or("pilot checks require --observed")?;
+                    let policy = files.ok_or("pilot checks require the original audit inputs")?;
+                    let report = self.with_observations(dir, |files, idp| {
+                        batch.check_pilot(
+                            expected,
+                            policy.inputs(),
+                            files,
+                            idp,
+                            jiff::Timestamp::now(),
+                        )
+                    })?;
+                    return display_pilot(ui, &report, self.json);
+                }
+                let summary = match files {
+                    Some(policy) => batch.replay_policy(policy.inputs())?,
+                    None => batch.summary(),
+                };
+                let observations = self
+                    .observed
+                    .as_deref()
+                    .map(|dir| {
+                        self.with_observations(dir, |files, idp| {
+                            batch.compare_observations(files, idp, jiff::Timestamp::now())
+                        })
+                    })
+                    .transpose()?;
+                (summary, observations)
             }
             _ => return Err("provide both --plan and --plan-sha256".into()),
         };
         display(ui, &summary, observations.as_ref(), self.json)?;
         Ok(outcome(&summary, observations.as_ref()))
     }
+}
+
+fn display_pilot(ui: &mut Terminal<'_>, report: &PilotReport, json: bool) -> Result<ExitCode> {
+    if json {
+        writeln!(ui.out, "{}", serde_json::to_string(report)?)?;
+    } else {
+        let (from, to) = report.expected.transition();
+        let finding = if report.execution.counts.contains_key("already at target") {
+            "skipped; the receipt does not confirm a move"
+        } else if report.needs_review {
+            "investigate the safeguards, execution and observations below"
+        } else {
+            "recorded move and independent evidence agree"
+        };
+        writeln!(ui.out, "Pilot {from} -> {to}: {finding}.")?;
+        let safeguards = &report.safeguards;
+        for (enabled, label) in [
+            (safeguards.limit_is_one, "limit of one change per run"),
+            (safeguards.admins_protected, "administrator protection"),
+            (
+                safeguards.expected_direction_only,
+                "only the expected change direction enabled",
+            ),
+        ] {
+            if !enabled {
+                writeln!(ui.out, "  Missing pilot safeguard: {label}.")?;
+            }
+        }
+        display(ui, &report.execution, Some(&report.observations), false)?;
+        writeln!(
+            ui.out,
+            "Administrators must still verify authorization, tenant isolation, who made the change, sign-in, other app access, recovery and credential revocation. This is not certification."
+        )?;
+    }
+    Ok(if report.needs_review {
+        ExitCode::from(3)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 fn outcome(summary: &ReplaySummary, observations: Option<&ObservationSummary>) -> ExitCode {
