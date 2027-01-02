@@ -40,6 +40,15 @@ impl<'a> Reader<'a> {
             .policy
             .as_ref()
             .ok_or("use the Figma connection commands instead")?;
+        let mut credential_account =
+            format!("{}:{}:{account}", profile.application, profile.workspace);
+        if profile.application == "salesforce" {
+            let domain = profile.salesforce_domain.as_ref().ok_or(
+                "set a verified production Salesforce My Domain with app edit setting 20 first",
+            )?;
+            credential_account.push(':');
+            credential_account.push_str(&domain.host());
+        }
         Ok(Self {
             key,
             profile,
@@ -47,11 +56,11 @@ impl<'a> Reader<'a> {
             policy,
             credential: Credential {
                 service: "seatwise.app.activity",
-                account: format!("{}:{}:{account}", profile.application, profile.workspace),
-                label: if profile.application == "clickup" {
-                    "ClickUp OAuth access"
-                } else {
-                    "application activity"
+                account: credential_account,
+                label: match profile.application.as_str() {
+                    "clickup" => "ClickUp OAuth access",
+                    "salesforce" => "Salesforce OAuth access",
+                    _ => "application activity",
                 },
                 login: "app login <profile>",
             },
@@ -162,7 +171,7 @@ impl<'a> Reader<'a> {
         }
         let csv = {
             let (agent, token) = connect()?;
-            prepared.enrich(&agent, &token)?
+            prepared.enrich_from(&agent, &token, self.profile.salesforce_domain.as_ref())?
         };
         // A paginated read can outlive the original profile, roster or UTC day.
         let recheck = |current: &Profile| -> Result<()> {
@@ -215,6 +224,13 @@ impl<'a> Reader<'a> {
             "{} / {} / account {}",
             app.name, self.profile.workspace, self.account
         ))?;
+        if let Some(domain) = &self.profile.salesforce_domain {
+            writeln!(
+                ui.out,
+                "Production Salesforce host: {}. Verify this host and organization before continuing.",
+                domain.host()
+            )?;
+        }
         let adapter = self.adapter();
         match &adapter {
             Ok(_) => {
@@ -324,6 +340,11 @@ impl<'a> Reader<'a> {
                         ui.out,
                         "This uses the saved OAuth token to read seat counts and sends each member ID to ClickUp. No licenses change."
                     )?;
+                } else if matches!(adapter, Adapter::Salesforce(_)) {
+                    writeln!(
+                        ui.out,
+                        "This uses the saved OAuth token to read the organization, all base license counts and all active users. Your roster stays local. No licenses change."
+                    )?;
                 } else {
                     writeln!(
                         ui.out,
@@ -412,6 +433,55 @@ pub(super) mod tests {
         let cancelled = guided("pro", &format!("2\nabsent.csv\n{}\n:deliver\n\n", today()));
         assert!(cancelled.contains("and deliver to the saved inbox now? [y/N]"));
         assert!(cancelled.contains("Cancelled. No credential read or vendor contacted."));
+    }
+
+    #[test]
+    fn salesforce_binds_the_credential_to_the_explicit_production_host() {
+        let config = "version=1\napplication='salesforce'\nworkspace='desk'\naccount='00D000000000001EAA'\n\
+            salesforce_domain='example-crm'\n[policy]\nplan='enterprise'\ncoverage_days=90\n\
+            signals=['last_login','last_active']\nlicenses.salesforce.inactive='review'";
+        let profile = Profile::parse("crm", config).unwrap();
+        let reader = Reader::new("crm", &profile).unwrap();
+        let other = Profile::parse("crm", &config.replace("example-crm", "another")).unwrap();
+        let other = Reader::new("crm", &other).unwrap();
+        assert_ne!(reader.credential.account, other.credential.account);
+        assert!(
+            reader
+                .credential
+                .account
+                .ends_with(":00D000000000001EAA:example-crm.my.salesforce.com")
+        );
+        for invalid in [
+            "",
+            "UPPER",
+            "a.b",
+            "company--test",
+            "-x",
+            "x-",
+            "x:443",
+            "x@y",
+            "https://example.com",
+            "a/",
+            "a?b",
+            "a#b",
+            "a%2eb",
+            &"x".repeat(35),
+        ] {
+            assert!(Profile::parse("crm", &config.replace("example-crm", invalid)).is_err());
+        }
+        let answers = format!("2\nabsent.csv\n{}\n:audit\n\n", today());
+        let mut screen = Vec::new();
+        let mut input = answers.as_bytes();
+        reader
+            .guided(&mut Terminal {
+                input: Some(&mut input),
+                out: &mut screen,
+                color: false,
+            })
+            .unwrap();
+        let screen = String::from_utf8(screen).unwrap();
+        assert!(screen.contains("example-crm.my.salesforce.com"));
+        assert!(screen.contains("Cancelled. No credential read or vendor contacted."));
     }
 
     const COPILOT: &str = "version=1\napplication='github-copilot'\nworkspace='dev'\naccount='sample-org'\n\

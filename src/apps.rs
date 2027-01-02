@@ -89,7 +89,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 74;
+pub const CATALOG_VERSION: u32 = 75;
 
 pub(crate) fn people_plan(key: &str) -> Option<crate::FigmaPlan> {
     use crate::FigmaPlan::{Enterprise, Organization, Professional};
@@ -868,8 +868,8 @@ pub const CATALOG: &[Application] = &[
         category: SALES,
         name: "Salesforce",
         collection: Collection::Mapped,
-        activity: "Active User SOQL CSV or mapped evidence. LastLoginDate is a successful login, not proof of product use. Corroborate with independent activity.",
-        actions: "SOQL imports are review only. Freezing does not free a license. Check record ownership, integrations and reassignment separately.",
+        activity: "Active User SOQL CSV, optional REST query or mapped evidence. LastLoginDate is a successful login, not proof of product use. Corroborate with independent activity.",
+        actions: "SOQL imports and REST reads are review only. Freezing does not free a license. Check record ownership, integrations and reassignment separately.",
         source: "https://developer.salesforce.com/docs/platform/object-reference/references/standard-objects/object-user.html",
         signals: &["last_login", "last_active"],
     },
@@ -1472,6 +1472,8 @@ pub(crate) struct Profile {
     pub application: String,
     pub workspace: String,
     pub account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub salesforce_domain: Option<usage::SalesforceDomain>,
     pub config: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub figma_directory: Option<PathBuf>,
@@ -1587,6 +1589,17 @@ impl Profile {
             return Err("expected profile version 1 and a lowercase workspace key");
         }
         self.scope().validate()?;
+        if self.salesforce_domain.is_some()
+            && (app.id != "salesforce"
+                || !self
+                    .account
+                    .as_deref()
+                    .is_some_and(reports::salesforce::organization_id))
+        {
+            return Err(
+                "salesforce_domain requires a Salesforce profile with an 18-character organization ID",
+            );
+        }
         if self.figma_activity.is_some() && self.figma_directory.is_none() {
             return Err("figma_activity requires a saved figma_directory");
         }

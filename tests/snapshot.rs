@@ -1558,6 +1558,71 @@ fn independently_encoded_tier_mapping_binds_every_workshop_assignment() {
 }
 
 #[test]
+fn salesforce_saved_evidence_rechecks_license_mapping_and_pins_the_reader_host() {
+    use seatwise::apps::{ConnectorExports, portfolio::Workspace};
+    let settings = "version=1\napplication='salesforce'\nworkspace='desk'\naccount='00D000000000001EAA'\n\
+        salesforce_domain='example-crm'\nas_of='2026-01-31'\ncsv='crm.csv'\n[policy]\nplan='enterprise'\n\
+        coverage_days=90\nsignals=['last_login','last_active']\nlicenses.salesforce.inactive='review'";
+    let fields =
+        "account,user_id,salesforce_license_id,email,license,protected,assigned_on,last_active";
+    let first = "00D000000000001EAA,005000000000001AAA,100000000000001AAA,lee@example.com,salesforce,false,2025-01-01,2025-03-10";
+    let second = "00D000000000001EAA,00500000000000BAAQ,100000000000001AAA,jo@example.com,salesforce,true,2025-01-01,2026-01-29";
+    let roster = format!("{fields}\n{first}\n{second}\n");
+    let saved = format!(
+        "{fields},seatwise_app,seatwise_as_of,last_login\n\
+        {first},salesforce,2026-01-31,2025-03-01\n{second},salesforce,2026-01-31,\n"
+    );
+    fn workspace<'a>(profile: &'a str, csv: &'a str) -> Workspace<'a> {
+        Workspace::from_files([
+            ("seatwise.d/crm.toml", profile.as_bytes()),
+            ("crm.csv", csv.as_bytes()),
+        ])
+        .unwrap()
+    }
+    let day = "2026-01-31".parse().unwrap();
+    let host = workspace(settings, &saved);
+    assert_eq!(
+        host.collection_plan().unwrap().profiles["crm"].api_signal,
+        Some("last_login")
+    );
+    let report = host.audit(day).unwrap();
+    assert_eq!(report.totals.changes, 0);
+    let compare = |w: &Workspace, pin: Option<&str>| {
+        w.replay_connector(
+            "crm",
+            roster.as_bytes(),
+            ConnectorExports::Files {
+                format: "api",
+                period: None,
+                licenses: None,
+                reference: saved.as_bytes(),
+                candidate: saved.as_bytes(),
+            },
+            day,
+            pin,
+        )
+    };
+    let original = compare(&host, None).unwrap();
+    assert!(original.comparison.matches());
+    let other_domain = settings.replace("example-crm", "another");
+    let changed = workspace(&other_domain, &saved);
+    assert!(compare(&changed, Some(&original.reference_pin)).is_err());
+    for bad in [
+        saved.replace("salesforce_license_id", "another"),
+        saved.replacen("100000000000001AAA", "100000000000002AAA", 1),
+        saved.replacen("100000000000001AAA", "100000000000001AAA ", 1),
+        saved.replace("00500000000000BAAQ", "005000000000001AAA"),
+    ] {
+        assert!(workspace(settings, &bad).audit(day).is_err());
+    }
+    assert!(
+        workspace(&settings.replace("review", "unassign"), &saved)
+            .audit(day)
+            .is_err()
+    );
+}
+
+#[test]
 fn saved_reader_comparison_binds_both_exports_to_the_original_assignments() {
     use seatwise::apps::{ConnectorComparison, portfolio::Workspace};
     let profile = "version=1\napplication='miro'\nworkspace='boards'\naccount='42'\n\

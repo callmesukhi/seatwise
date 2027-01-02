@@ -742,12 +742,13 @@ impl Application {
                     "Optional inventory only: app microsoft-licenses, global Graph v1.0, Organization.Read.All and User.Read.All with full license visibility. No activity API.",
                 ),
             ),
-            Collection::Mapped if self.id == "salesforce" => (
-                Unsupported,
+            Collection::Mapped if self.id == "salesforce" && plan_keys.contains(&plan) => (
+                Conditional,
                 Some(
-                    "Offline SOQL export, API v63.0 or later: full User, Profile and UserLicense visibility; Professional requires API access add-on",
+                    "SOQL CSV or REST v63.0: API Enabled and full User, Profile and UserLicense visibility. Professional requires the API add-on. Reads require a verified production My Domain, Organization access, View Setup and Configuration and OAuth api scope.",
                 ),
             ),
+            Collection::Mapped if self.id == "salesforce" => (Unknown, None),
             Collection::OutreachUsers => (
                 Conditional,
                 Some(

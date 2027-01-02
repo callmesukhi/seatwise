@@ -1805,7 +1805,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v74 contains 60 named products and `custom`. A listing is not a certified integration. CrowdStrike, Jamf and Workday use [aggregate quantities](#compare-contract-quantities), not named seats. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v75 contains 60 named products and `custom`. A listing is not a certified integration. CrowdStrike, Jamf and Workday use [aggregate quantities](#compare-contract-quantities), not named seats. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `inventory_alternative`, when present, names a second format that checks assignments without supplying any dates. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -2012,7 +2012,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `gemini` | [Workspace feature events](#gemini-in-workspace) are not a paid roster or proof that a user needed higher limits. |
 | `microsoft-365` | [SPE_E3 and SPE_E5 licensing JSON](#microsoft-365-suite-licenses) checks assignments. Add [Graph usage CSV](#join-microsoft-365-service-activity) for four service dates. Other profiles can import [Graph usage alone](#offline-microsoft-graph-reports). Do not guess anonymized identities. |
 | `microsoft-365-copilot` | [Copilot usage detail](https://learn.microsoft.com/microsoft-365/copilot/extensibility/api/admin-settings/reports/copilotreportroot-getmicrosoft365copilotusageuserdetail). Track separately from the base subscription. |
-| `salesforce` | [Active User SOQL export](#salesforce-base-licenses) for base licenses. For mapped [Login History](https://help.salesforce.com/s/articleView?id=sf.users_login_history.htm&language=en_US&type=5), filter successes, include API activity and check actual use. [Freezing](https://help.salesforce.com/s/articleView?id=users_freeze.htm&language=en_US&type=0) does not release a license. |
+| `salesforce` | [Active User SOQL export](#salesforce-base-licenses) or [optional REST reader](#read-salesforce-logins) for base licenses. For mapped [Login History](https://help.salesforce.com/s/articleView?id=sf.users_login_history.htm&language=en_US&type=5), filter successes, include API activity and check actual use. [Freezing](https://help.salesforce.com/s/articleView?id=users_freeze.htm&language=en_US&type=0) does not release a license. |
 | `github` | [Enterprise license CSV](#github-enterprise-cloud-licenses) for inventory only. [Enterprise dormancy](https://docs.github.com/en/enterprise-cloud@latest/admin/managing-accounts-and-repositories/managing-users-in-your-enterprise/managing-dormant-users) is a 30-day classification, not a last-use date. It can miss private Git operations, SSH, token and app access. Check actual usage separately. |
 | `github-copilot` | [Organization activity CSV](#github-copilot-organization-activity) or [organization seats API](https://docs.github.com/en/rest/copilot/copilot-user-management). Both need independent evidence. |
 | `gitlab` | [Billable group members](https://docs.gitlab.com/api/group_members/#list-all-billable-group-members) include subgroup and project access. Check every role: [Guest is normally billable on Premium, but not on Ultimate if it is the only role](https://docs.gitlab.com/subscriptions/manage_seats/). Verify custom permissions separately. |
@@ -2269,6 +2269,7 @@ Seatwise runs the native import in memory. The reference must be the **original 
 |---|---|
 | [`clickup`](#clickup-workspace-members) | Enterprise seats and Get User snapshot. Check every standard member and compare the UTC Last Active date. Neither a matching date nor stable counts prove Workspace work. |
 | [`outreach`](#outreach-unlocked-seats) | Complete unlocked-user pages. Compare `currentSignInAt` by GUID and email, not the previous sign-in. |
+| [`salesforce`](#salesforce-base-licenses) | Active User SOQL CSV and REST query for the same production organization. Compare normalized `LastLoginDate` for every base assignment. Keep `salesforce_license_id` and independent `last_active` on the roster. |
 | [`slack-activity`](#slack-enterprise-member-activity) | Slack Enterprise+ organization metadata and activity for the same completed day. Use `--period 90`. A read counts even without a post. |
 | [`github-copilot`](#github-copilot-organization-activity) | Organization activity CSV, `--period 90`. Independently bind `github_login` to the numeric ID. Every `pending_cancellation` must be `false` because pending seats can have different reporting behavior. Don't drop rows to qualify. |
 | [`google-workspace`](#google-workspace-editions) | One paid SKU, independent `licenses_assigned` count, Licensing pages and Directory users. Compare `last_login` only. A report containing `service_events` needs a native-to-native comparison instead. |
@@ -4274,6 +4275,33 @@ seatwise audit --app salesforce crm.csv --as-of 2026-12-20
 
 Expect one inactive review, one keep and zero proposals. The preset reviews the `salesforce` tier; map other base tiers explicitly to `keep` or `review`. Actionable rules make the native source unavailable, including for saved imports. Raw mapped CSVs remain a separate operator-defined path. The license ID is checked and omitted from the joined file. Missing, unverified, malformed, pre-assignment or future logins supply no date. Only explicit UTC timestamps (`Z`, `+00:00`, `+0000`) are accepted. Enter actual continuous coverage, not the age of the oldest login.
 
+### Read Salesforce logins
+
+The experimental reader checks **every active user** against the [same independent roster](#salesforce-base-licenses), including protected, nonhuman and nonbillable accounts. Don't use a paid-only subset. Keep `last_active` separate. A successful login can be an API session, and Salesforce need not update the timestamp for logins less than a minute apart. The reader cannot establish billability or infer administrator protection. It never freezes, deactivates or reassigns an account.
+
+Verify the production [My Domain login URL](https://help.salesforce.com/s/articleView?id=domain_name_url_formats.htm&language=en_US&type=5) in Salesforce Setup and the 18-character organization ID independently. For `LABEL.my.salesforce.com` enter only `LABEL` in lowercase. Seatwise accepts 1-34 ASCII letters, digits or single interior hyphens. It doesn't take URLs, redirects, sandbox or partitioned hosts. Leave `salesforce_domain` unset for offline use. To opt in on an existing profile use `app edit salesforce` setting **20**. Use `app logout salesforce` before changing or clearing the label (`-`); tokens stay bound to the old workspace, organization and host. Changing the label also changes the settings and connector reference pins.
+
+For a new profile, replace the synthetic values, supply today's UTC date and use verified coverage. These commands don't contact Salesforce:
+
+```sh
+seatwise app add salesforce --plan enterprise --account 00D000000000001EAA \
+  --salesforce-domain example-crm --recommended --coverage-days 90
+seatwise app fetch salesforce --roster roster.csv --as-of YYYY-MM-DD --check-only
+```
+
+For an authorized read, confirm [API access and edition](https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/object_reference/intro_rest_compatible_editions.htm), **API Enabled**, **View Setup and Configuration** and full read visibility for Organization, UserLicense, Profile and User. Use a dedicated least-privilege identity with an [OAuth access token](https://help.salesforce.com/s/articleView?id=sf.remoteaccess_oauth_tokens_scopes.htm&language=en_US&type=5) scoped for `api`. That scope isn't inherently read-only. Enter the token only at the hidden prompt. With the same profile, choose **13 > 4** or run:
+
+```sh
+seatwise app login salesforce
+seatwise app fetch salesforce --roster roster.csv --as-of YYYY-MM-DD \
+  --require-report users.csv --period 90 --out current.csv
+seatwise app logout salesforce
+```
+
+The example [requires agreement](#require-a-report-during-collection) with a separate same-day SOQL CSV. Omit both report options to collect without it. Unlike the native import, `app fetch` retains all roster fields, including `salesforce_license_id`, and appends `seatwise_app,seatwise_as_of,last_login`. Protect the file. Use `--audit` instead of `--out` for totals only.
+
+The reader sends fixed REST v63.0 [queries](https://developer.salesforce.com/docs/platform/api-rest/guide/resources-query.html), not roster values. It checks [Organization](https://developer.salesforce.com/docs/platform/object-reference/references/standard-objects/object-organization.html) ID and `IsSandbox` first. It matches `UserLicense.UsedLicenses` by license ID before and after reading active users, and requires stable license IDs and statuses. User IDs, emails and active base licenses must match the roster exactly. A null login or unverified email yields a blank date. A missing requested field, incomplete [pagination](https://developer.salesforce.com/docs/platform/api-rest/guide/resources-query-more-results.html), count disagreement or visibility gap that prevents reconciliation stops collection without partial output. Limits: 100 pages per query, 10 MiB per response, 128 MiB total and 10,000 license types. Counts can lag and equal totals don't prove an atomic snapshot. Investigate discrepancies independently rather than dropping accounts.
+
 ### Dropbox team licenses
 
 Use `standard`, `business`, `advanced`, `business-plus` or `enterprise`. On these plans, compare your full roster to the [admin dashboard](https://help.dropbox.com/plans/add-licenses-or-space) on the same day. Map one `team` license per distinct member or pending invitation. Include `team_status` (`active`, `invited` or `suspended`) and repeat the dashboard's **used**, not purchased, license count in `licenses_used` on every row. These are Seatwise columns, not a native export format. A count mismatch stops the audit. Matching counts alone don't establish identity or completeness.
@@ -4577,6 +4605,7 @@ Replace the fictional account and dates. Use today's UTC inventory except for [G
 - Google Workspace: use the actual `C...` customer ID and a Directory API OAuth access token with `admin.directory.user.readonly`. Seatwise checks returned customer and email, protects administrative, suspended and archived accounts, and appends `last_login`.
 - [Slack Enterprise+](#slack-enterprise-member-activity): use `--account E...` and an organization user token with `admin.analytics:read` for yesterday's member snapshot. This does not use workspace access logs or billing flags.
 - [Outreach](#outreach-unlocked-seats): use `users.read`, verify the token's organization separately and supply `last_outreach_activity` for all unlocked seats. The reader appends `last_sign_in`, not a last-work date.
+- [Salesforce](#read-salesforce-logins): verify the production My Domain, organization and API access. Match all active users, including protected accounts, to their base license IDs. Supply independent `last_active`; the reader appends `last_login`.
 - [ClickUp Enterprise](#clickup-workspace-members): use a Workspace-authorized OAuth access token, numeric `team_id` and complete roster with independent `last_workspace_work`. The reader appends `last_active`.
 - Slack: `--account T...` with `pro`, `business-plus` or the corresponding [Fair Billing](#slack-fair-billing) key. Use a workspace user token with the broad `admin` scope or offline CSV if that scope is inappropriate. [Token identity](https://docs.slack.dev/reference/methods/auth.test/) must match the workspace. Not for Grid or org tokens. Seatwise requests access logs, discards IP/device details and appends the latest `last_access` per stable ID.
 - GitHub Copilot: `--account example-org --plan business` or `enterprise`, GitHub.com organization owner with read access to Copilot seats (classic token: `read:org`). Use the organization login and numeric assignee IDs. Each billed ID must occur exactly once in both sources. Pending cancellations are protected. Corroborate `last_copilot_activity` with independent Copilot usage, not commits or GitHub logins.

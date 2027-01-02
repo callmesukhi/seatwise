@@ -8205,6 +8205,98 @@ fn outreach_joins_only_complete_unlocked_users_and_never_falls_back_to_previous_
 }
 
 #[test]
+fn salesforce_reader_requires_explicit_domain_and_complete_license_bindings() {
+    let dir = Workspace::new("salesforce-reader");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let org = "00D000000000001EAA";
+    let add = [
+        "app",
+        "add",
+        "salesforce",
+        "--account",
+        org,
+        "--plan",
+        "enterprise",
+        "--recommended",
+        "--coverage-days",
+        "90",
+    ];
+    let label = "example-crm";
+    let fetch = [
+        "app",
+        "fetch",
+        "salesforce",
+        "--roster",
+        "people.csv",
+        "--as-of",
+        &day,
+        "--check-only",
+    ];
+    let plan = || {
+        let output = run(&["app", "list", "--json"]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert!(!text(&output.stdout).contains(org) && !text(&output.stdout).contains(label));
+        let data: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        data["profiles"]["salesforce"]["api_signal"].clone()
+    };
+    assert!(run(&add).status.success());
+    assert!(plan().is_null());
+    assert!(text(&run(&fetch).stderr).contains("My Domain"));
+    let profile = dir.0.join("seatwise.d/salesforce.toml");
+    fs::remove_file(&profile).unwrap();
+    let with_domain = |domain| run(&[&add[..], &["--salesforce-domain", domain]].concat());
+    assert!(!with_domain("example.com").status.success() && !profile.exists());
+    assert!(with_domain(label).status.success());
+    assert_eq!(plan(), "last_login");
+    let check = run(&["app", "check", "salesforce", "--json"]);
+    assert!(!text(&check.stdout).contains(label) && !text(&check.stdout).contains(org));
+    let setup: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(setup["reader_reference"], "salesforce");
+    let roster = "account,user_id,salesforce_license_id,email,license,protected,assigned_on,last_active\n\
+        00D000000000001EAA,005000000000001AAA,100000000000001AAA,lee@example.com,salesforce,false,2025-01-01,2025-05-01\n\
+        00D000000000001EAA,00500000000000BAAQ,100000000000001AAA,jo@example.com,salesforce,true,2025-01-01,\n";
+    let path = dir.0.join("people.csv");
+    for bad in [
+        roster.replace("salesforce_license_id", "other"),
+        roster.replace("00BAAQ", "00BAAA"),
+        roster.replace("last_active", "last_login"),
+        roster.replacen(",salesforce,", ",platform,", 1),
+        roster.replacen("100000000000001AAA", "100000000000002AAA", 1),
+        roster.replace("100000000000001AAA", "not-an-id"),
+        roster.replace(org, "00D000000000002EAA"),
+    ] {
+        fs::write(&path, bad).unwrap();
+        let output = run(&fetch);
+        assert!(!output.status.success() && !text(&output.stderr).contains('@'));
+    }
+    fs::write(path, roster).unwrap();
+    let output = run(&fetch);
+    let shown = text(&output.stdout);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(
+        shown.contains(
+            "2 assignments checked locally. Missing or invalid independent activity on 1."
+        )
+    );
+    assert!(shown.contains("No credential read") && !shown.contains('@') && !shown.contains(org));
+    let config = fs::read_to_string(&profile).unwrap();
+    for disabled in [
+        config.replace("enterprise", "unknown"),
+        config.replace("review", "unassign"),
+        config.replace("last_active", "other_activity"),
+        config.replace("assigned_on", "salesforce_license_id"),
+    ] {
+        fs::write(&profile, disabled).unwrap();
+        assert!(plan().is_null());
+        assert!(!run(&fetch).status.success());
+    }
+}
+
+#[test]
 fn salesforce_user_export_corroborates_base_licenses_and_only_flags_inactivity() {
     let dir = Workspace::new("salesforce");
     let run = |args: &[&str]| run_in(&dir.0, args);

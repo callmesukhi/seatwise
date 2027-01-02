@@ -37,7 +37,7 @@ mod navigator_licenses;
 mod notion;
 pub(super) mod outreach;
 mod postman;
-mod salesforce;
+pub(super) mod salesforce;
 pub(super) mod slack_activity;
 pub(super) mod slack_billing;
 pub(super) mod smartsheet;
@@ -285,19 +285,7 @@ pub(super) fn requirements(
     } else if policy.signals != app.fixed_signals(&policy.plan).unwrap_or(app.signals) {
         return Err("use the exact catalog signals for native imports");
     }
-    if policy
-        .columns()
-        .map(String::as_str)
-        .chain([
-            policy.email.as_str(),
-            &policy.protected,
-            &policy.assigned,
-            &policy.license,
-        ])
-        .any(|h| format.input_only().contains(&h))
-    {
-        return Err("mapped column conflicts with a native roster field");
-    }
+    format.check_mapping(policy)?;
     let minimum = if matches!(
         format,
         NativeReport::GithubLicenses
@@ -437,7 +425,7 @@ pub(super) fn requirements(
             }
         }
         NativeReport::Salesforce => {
-            salesforce::requirements(scope, policy)?;
+            salesforce::requirements(scope.account, policy)?;
             Periods::Range {
                 minimum,
                 maximum: None,
@@ -639,6 +627,23 @@ impl NativeReport {
             Self::Webex => "webex",
             Self::Smartsheet => "smartsheet",
         }
+    }
+
+    pub(super) fn check_mapping(self, policy: &Policy) -> Result<()> {
+        if policy
+            .columns()
+            .map(String::as_str)
+            .chain([
+                policy.email.as_str(),
+                &policy.protected,
+                &policy.assigned,
+                &policy.license,
+            ])
+            .any(|h| self.input_only().contains(&h))
+        {
+            return Err("mapped column conflicts with a native roster field");
+        }
+        Ok(())
     }
 
     pub(super) fn input_only(self) -> &'static [&'static str] {

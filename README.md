@@ -43,7 +43,7 @@ Use `app edit design` setting **3** to [require a verified Figma directory and o
 | Offline [user activity CSV](docs/applications.md#notion-member-activity) plus independent activity | Notion Enterprise (Admin API analytics beta) |
 | Offline [directory user export](docs/applications.md#atlassian-cloud-directory) plus independent activity | Jira Cloud and Confluence Cloud (one product and site at a time) |
 | Offline [User Details report](docs/applications.md#box-managed-accounts) plus independent activity | Box Business and above (managed users, review only) |
-| Offline [active User query](docs/applications.md#salesforce-base-licenses) plus independent activity | Salesforce base licenses (review only) |
+| [Active User CSV or optional REST query](docs/applications.md#salesforce-base-licenses) plus independent CRM activity | Salesforce base licenses (review only) |
 | [Unlocked users](docs/applications.md#outreach-unlocked-seats) from offline JSON or an optional read-only API, plus independent work | Outreach (review only) |
 | Mapped [paid package seats](docs/applications.md#salesloft-package-seats), registration, login and human work | Salesloft Advanced and Premier (review only) |
 | [Full paid seats](docs/applications.md#apollo-organization) and optional offline identity checks, excluding free Billing and Seat Managers | Apollo Organization (review only) |
@@ -118,7 +118,7 @@ The collector can [check your request](docs/applications.md#check-a-collector-re
 
 **Just need totals?** Enter `:audit` at the output prompt in task **13**. [File imports](docs/applications.md#external-activity-collectors) stay offline. [`app fetch --audit`](docs/applications.md#explicit-read-only-activity-enrichment-experimental) reads the vendor API with your saved credential. Both skip saving the joined CSV and leave your default inventory unchanged.
 
-Before switching readers, [compare two saved `app fetch` outputs](docs/applications.md#compare-saved-reader-output) offline with **31** or `app compare-connector PROFILE --format api`. A changed activity date or protection flag can leave audit totals unchanged. For ClickUp Enterprise, Outreach, Slack Enterprise+, GitHub Copilot and Google Workspace, you can also [check one saved read against a vendor report](docs/applications.md#compare-a-vendor-report-with-a-saved-reader) with `--format native-to-api`.
+Before switching readers, [compare two saved `app fetch` outputs](docs/applications.md#compare-saved-reader-output) offline with **31** or `app compare-connector PROFILE --format api`. A changed activity date or protection flag can leave audit totals unchanged. For ClickUp Enterprise, Outreach, Salesforce, Slack Enterprise+, GitHub Copilot and Google Workspace, you can also [check one saved read against a vendor report](docs/applications.md#compare-a-vendor-report-with-a-saved-reader) with `--format native-to-api`.
 
 For repeat comparisons, [pin the reviewed reference](docs/applications.md#pin-a-connector-reference) with `--show-reference-pin`, then require it with `--expect-reference-pin SHA256`. This catches changes to the common roster or policy even when both outputs still match.
 

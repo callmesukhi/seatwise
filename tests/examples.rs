@@ -2533,6 +2533,7 @@ fn plan_dates_match_eligible_readers_and_native_rosters_before_setup() {
                 continue;
             }
             let account = match app.collection {
+                Collection::Mapped if app.id == "salesforce" => "00D000000000001EAA",
                 Collection::Directory => "C123",
                 Collection::AccessLogs if row.plan == "enterprise-plus" => "E77",
                 Collection::AccessLogs => "T77",

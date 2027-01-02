@@ -23,6 +23,7 @@ mod gong;
 mod miro;
 mod monday;
 mod outreach;
+mod salesforce;
 mod slack_enterprise;
 mod zoom;
 
@@ -546,7 +547,17 @@ impl Roster<'_> {
         Ok(())
     }
 
-    pub(crate) fn enrich(self, agent: &Agent, token: &str) -> Result<Vec<u8>> {
+    #[cfg(test)]
+    fn enrich(self, agent: &Agent, token: &str) -> Result<Vec<u8>> {
+        self.enrich_from(agent, token, None)
+    }
+
+    pub(crate) fn enrich_from(
+        self,
+        agent: &Agent,
+        token: &str,
+        domain: Option<&super::SalesforceDomain>,
+    ) -> Result<Vec<u8>> {
         let Self {
             adapter,
             as_of,
@@ -585,6 +596,13 @@ impl Roster<'_> {
             Adapter::Monday(a) => monday::fetch(agent, &auth, a, &self)?,
             Adapter::Clickup(a) => clickup::fetch(agent, &auth, a, &self)?,
             Adapter::Outreach(_) => outreach::fetch(agent, &auth, &self)?,
+            Adapter::Salesforce(account) => salesforce::fetch(
+                agent,
+                &auth,
+                domain.ok_or("missing production Salesforce My Domain")?,
+                account,
+                &self,
+            )?,
             Adapter::Miro(a) => {
                 let roster = records
                     .iter()

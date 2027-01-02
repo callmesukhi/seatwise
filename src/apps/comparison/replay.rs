@@ -196,6 +196,10 @@ impl ConnectorExports<'_> {
             ),
         };
         // Bind comparison settings, not paths, prices or the profile's usual delivery date.
+        let account = match &profile.salesforce_domain {
+            Some(domain) => json!([profile.account, domain]),
+            None => json!(profile.account),
+        };
         let context = serde_json::to_vec(&(
             "seatwise-connector-reference-v1",
             env!("CARGO_PKG_VERSION"),
@@ -204,7 +208,7 @@ impl ConnectorExports<'_> {
                 profile.version,
                 &profile.application,
                 &profile.workspace,
-                &profile.account,
+                account,
             ),
             &profile.policy,
             profile

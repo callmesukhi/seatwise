@@ -835,6 +835,9 @@ pub struct AddProfile {
     /// Tenant ID for binding activity files or explicitly requested API reads.
     #[arg(long)]
     account: Option<String>,
+    /// Production Salesforce My Domain label only (no suffix or URL). Omit for offline use.
+    #[arg(long, requires = "account")]
+    salesforce_domain: Option<String>,
     /// Default export. Provide a new file and date together to override it at audit time.
     #[arg(long, requires = "as_of", conflicts_with = "inbox")]
     csv: Option<PathBuf>,
@@ -2254,6 +2257,15 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 ui.out,
                 "Optional reader configured. Permissions and upstream ownership not verified."
             )?;
+        } else if profile.salesforce_domain.is_none()
+            && sources
+                .iter()
+                .any(|s| s.kind == SourceKind::Native(NativeReport::Salesforce))
+        {
+            writeln!(
+                ui.out,
+                "Offline only. To enable Salesforce reads, verify My Domain and use `seatwise app edit {key}` setting 20."
+            )?;
         } else {
             writeln!(ui.out, "No live reader configured.")?;
         }
@@ -2796,6 +2808,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 name,
                 workspace,
                 account,
+                salesforce_domain,
                 csv,
                 as_of,
                 inbox,
@@ -2911,6 +2924,10 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     application: application.clone(),
                     workspace: workspace.clone().unwrap_or_else(|| key.to_owned()),
                     account: account.clone(),
+                    salesforce_domain: salesforce_domain
+                        .clone()
+                        .map(TryInto::try_into)
+                        .transpose()?,
                     config: figma.then(|| config.to_owned()),
                     figma_directory: figma_directory.clone(),
                     figma_activity: figma_activity.clone(),
@@ -3891,6 +3908,7 @@ fn new_profile(app: &apps::Application, workspace: String, config: Option<PathBu
         application: app.id.to_owned(),
         workspace,
         account: None,
+        salesforce_domain: None,
         config,
         figma_directory: None,
         figma_activity: None,

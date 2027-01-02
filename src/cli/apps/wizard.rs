@@ -311,7 +311,7 @@ pub(super) fn configure(
         } else if app.id == "box" {
             "Numeric Box enterprise ID (required for User Details, Enter to skip):"
         } else if app.id == "salesforce" {
-            "18-character Salesforce organization ID (required for SOQL imports, Enter to skip):"
+            "18-character Salesforce organization ID (required for SOQL imports or reads, Enter to skip):"
         } else if app.id == "github" && capabilities.preset.is_some() {
             "GitHub.com enterprise slug (required, not an organization login):"
         } else if app.id == "microsoft-365" && capabilities.preset.is_some() {
@@ -463,11 +463,42 @@ pub(super) fn configure(
     }
     renewal(ui, profile)?;
     profile.policy = Some(p);
+    if app.id == "salesforce"
+        && profile.sources()?.iter().any(|s| {
+            s.kind == crate::apps::SourceKind::Native(crate::apps::NativeReport::Salesforce)
+        })
+    {
+        salesforce_domain(ui, profile)?;
+    }
     if let Some(inventory) = inventory {
         return inventory.preview(ui, profile);
     }
     source(ui, profile)?;
     Ok(true)
+}
+
+fn salesforce_domain(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
+    writeln!(
+        ui.out,
+        "Optional REST reads only. Verify the production login URL in Salesforce Setup. Enter only the label before .my.salesforce.com."
+    )?;
+    if let Some(domain) = &profile.salesforce_domain {
+        writeln!(
+            ui.out,
+            "Current host: {}. To forget its credential first, cancel and use app logout. Credentials never transfer to a different host.",
+            domain.host()
+        )?;
+    }
+    let label =
+        ui.prompt("Production My Domain label (Enter to leave unchanged, - for offline only):")?;
+    if !label.is_empty() {
+        profile.salesforce_domain = if label == "-" {
+            None
+        } else {
+            Some(label.try_into()?)
+        };
+    }
+    Ok(())
 }
 
 fn choose_owner(ui: &mut Terminal<'_>, current: Owner) -> Result<Owner> {
@@ -1031,11 +1062,19 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             writeln!(ui.out, " 19  Require IdP group evidence for every audit")?;
         }
     }
+    let salesforce = app.id == "salesforce" && profile.account.is_some();
+    if salesforce {
+        writeln!(
+            ui.out,
+            " 20  Set or clear the production Salesforce My Domain label for optional reads"
+        )?;
+    }
     let setting = ui.prompt("Choose a setting (Enter to cancel):")?;
     let mut first_report = false;
     match setting.as_str() {
         "" => return Ok(()),
         "1" => source(ui, &mut profile)?,
+        "20" if salesforce => salesforce_domain(ui, &mut profile)?,
         "2" => {
             if let Some(id) = &profile.agreement {
                 super::Agreements::read()?.resolve(&profile)?;

@@ -2127,7 +2127,16 @@ def check_evidence(directory, binary, run):
     (directory / "crm-seats.csv").write_text(roster, encoding="ascii")
     (directory / "crm-users.csv").write_text(users, encoding="ascii")
     run("app", "add", "salesforce", "--plan", "enterprise", "--account", "00D000000000001EAA",
-        "--recommended", "--coverage-days", "90")
+        "--recommended", "--coverage-days", "90", "--salesforce-domain", "example-crm")
+    complete_roster("salesforce", "api", "crm-api.csv", roster)
+    check = run("app", "fetch", "salesforce", "--roster", "crm-api.csv", "--check-only",
+                "--as-of", datetime.now(timezone.utc).date().isoformat(),
+                "--require-report", "crm-users.csv", "--period", "90")
+    if ("Native report checked" not in check or "2 assignments checked locally" not in check
+            or "No credential read" not in check or any(s in check for s in ("@", "example-crm", "00D000"))):
+        raise SystemExit("Unexpected Salesforce preflight or disclosure")
+    check_reader_reference("salesforce", "salesforce", "crm-api.csv", "crm-users.csv", 90,
+                           {"005000000000001AAA": "2026-04-02", "00500000000000BAAQ": "2026-04-01"})
     run("app", "import", "salesforce", "--format", "salesforce", "--roster", "crm-seats.csv",
         "--report", "crm-users.csv", "--as-of", "2026-12-20", "--period", "90", "--out", "crm.csv")
     audit = run("audit", "--app", "salesforce", "crm.csv", "--as-of", "2026-12-20")

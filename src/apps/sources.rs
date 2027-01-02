@@ -164,6 +164,7 @@ impl Source<'_> {
                 s.kind,
                 SourceKind::Native(
                     NativeReport::Outreach
+                        | NativeReport::Salesforce
                         | NativeReport::Clickup
                         | NativeReport::SlackActivity
                         | NativeReport::GoogleWorkspace
@@ -319,6 +320,9 @@ impl Profile {
             .as_ref()
             .ok_or("use the Figma People workflow")?;
         let mut sources = self.scope().sources(policy)?;
+        if self.application == "salesforce" && self.salesforce_domain.is_none() {
+            sources.retain(|source| source.kind != SourceKind::Api);
+        }
         for source in &mut sources {
             if (self.requires_directory_check()
                 || !self.required_by.is_empty()
@@ -414,6 +418,8 @@ impl Scope<'_> {
                 if format == NativeReport::GoogleWorkspace {
                     roster.push("licenses_assigned");
                 }
+            } else if kind == SourceKind::Api && self.application == "salesforce" {
+                roster.extend(NativeReport::Salesforce.input_only());
             }
             let roster_activity = columns
                 .iter()

@@ -908,6 +908,7 @@ fn inspect_csv(
     // Imports evaluate the original roster before independent grants are loaded.
     // A normalized ID here could falsely match a different assignment later.
     let suite = membership == Some(super::membership::Membership::Microsoft365);
+    let salesforce_reader = matches!(reader_adapter, Some(super::usage::Adapter::Salesforce(_)));
     let ids: Vec<_> = headers
         .iter()
         .filter(|(h, _)| {
@@ -921,10 +922,13 @@ fn inspect_csv(
                 ))
                 || (membership == Some(super::membership::Membership::Apollo)
                     && h.as_str() == "permission_set_id")
+                || (salesforce_reader && h.as_str() == "salesforce_license_id")
         })
         .map(|(_, &index)| index)
         .collect();
     let mut licenses_used = None;
+    let mut salesforce_licenses =
+        salesforce_reader.then(super::reports::salesforce::LicenseMap::default);
     for (i, row) in csv.records().enumerate() {
         let mut row = row.map_err(|_| "malformed application CSV record")?;
         if ids.iter().any(|&i| row[i].trim() != &row[i]) {
@@ -988,6 +992,9 @@ fn inspect_csv(
         }
         let email = UserEmail::parse(get(&policy.email)).map_err(|_| "invalid assignment email")?;
         let license = get(&policy.license);
+        if let Some(licenses) = &mut salesforce_licenses {
+            licenses.record(get("salesforce_license_id"), license)?;
+        }
         let status_review = if let Some(product) = membership {
             if policy.signals.iter().any(|column| !get(column).is_empty()) {
                 product.check_human_activity(get("member_role"), get("service_account"))?;

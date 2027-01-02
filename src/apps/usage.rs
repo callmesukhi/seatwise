@@ -5,7 +5,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 
 use super::collector;
 use super::evidence::{self, Policy};
-use super::reports::column;
+use super::reports::{column, salesforce};
 use crate::config::ObjectId;
 
 #[cfg(feature = "cli")]
@@ -61,6 +61,37 @@ impl super::collector::Scope<'_> {
 
 type Result<T> = std::result::Result<T, &'static str>;
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(try_from = "String")]
+pub(crate) struct SalesforceDomain(String);
+
+impl TryFrom<String> for SalesforceDomain {
+    type Error = &'static str;
+
+    fn try_from(label: String) -> Result<Self> {
+        if !(1..=34).contains(&label.len())
+            || label.contains("--")
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err(
+                "use only the lowercase Salesforce production My Domain label, not a URL, hostname or sandbox",
+            );
+        }
+        Ok(Self(label))
+    }
+}
+
+#[cfg(feature = "cli")]
+impl SalesforceDomain {
+    pub(crate) fn host(&self) -> String {
+        format!("{}.my.salesforce.com", self.0)
+    }
+}
+
 pub(crate) enum Adapter<'a> {
     Google(&'a str),
     Slack(&'a str),
@@ -70,6 +101,7 @@ pub(crate) enum Adapter<'a> {
     Gitlab(&'a str),
     Gong(&'a str),
     Outreach(&'a str),
+    Salesforce(&'a str),
     Clickup(&'a str),
     Miro(&'a str),
     Monday(&'a str),
@@ -203,6 +235,14 @@ impl<'a> Adapter<'a> {
             Collection::MiroMembers if numeric_id(account) => Self::Miro(account),
             Collection::MondayUsers if numeric_id(account) => Self::Monday(account),
             Collection::Mapped if app == "clickup" && numeric_id(account) => Self::Clickup(account),
+            Collection::Mapped if app == "salesforce" => {
+                salesforce::requirements(Some(account), p)?;
+                super::NativeReport::Salesforce.check_mapping(p)?;
+                if p.signals != application.signals {
+                    return Err("use the exact Salesforce login and independent activity signals");
+                }
+                Self::Salesforce(account)
+            }
             Collection::OutreachUsers => {
                 super::reports::outreach::validate(Some(account), p)?;
                 if p.signals != application.signals {
@@ -261,7 +301,7 @@ impl<'a> Adapter<'a> {
 
     pub(crate) fn signal(&self) -> &'static str {
         match self {
-            Self::Google(_) => "last_login",
+            Self::Google(_) | Self::Salesforce(_) => "last_login",
             Self::Slack(_) => "last_access",
             Self::SlackEnterprise(_) => "last_read_or_post",
             Self::Gitlab(_) => "last_gitlab_activity",
@@ -292,6 +332,7 @@ impl<'a> Adapter<'a> {
             | Self::Zoom(a)
             | Self::Gong(a)
             | Self::Outreach(a)
+            | Self::Salesforce(a)
             | Self::Clickup(a)
             | Self::Slack(a)
             | Self::SlackEnterprise(a)
@@ -308,6 +349,7 @@ impl<'a> Adapter<'a> {
             Self::Gitlab(_) => "gitlab",
             Self::Gong(_) => "gong",
             Self::Outreach(_) => "outreach",
+            Self::Salesforce(_) => "salesforce",
             Self::Clickup(_) => "clickup",
             Self::Miro(_) => "miro",
             Self::Monday(_) => "monday",
@@ -331,7 +373,10 @@ impl<'a> Adapter<'a> {
 
     pub(super) fn includes_activity(&self, day: Date, assigned: &str, as_of: Date) -> bool {
         match self {
-            Self::Copilot(_) | Self::Outreach(_) | Self::SlackEnterprise(_) => {
+            Self::Copilot(_)
+            | Self::Outreach(_)
+            | Self::Salesforce(_)
+            | Self::SlackEnterprise(_) => {
                 evidence::date(assigned, as_of).is_some_and(|start| start <= day)
             }
             Self::Zoom(_) => evidence::date(assigned, as_of)
@@ -369,6 +414,9 @@ impl<'a> Adapter<'a> {
         };
         let original = scope.evaluate(input, p, as_of, None)?;
         self.check_identities(&original)?;
+        if matches!(self, Self::Salesforce(_)) {
+            salesforce::bindings(input, &original, p, as_of)?;
+        }
         Ok((csv, original))
     }
 
@@ -382,6 +430,7 @@ impl<'a> Adapter<'a> {
                 | Self::Miro(_)
                 | Self::Monday(_)
                 | Self::Outreach(_)
+                | Self::Salesforce(_)
                 | Self::Clickup(_)
                 | Self::SlackEnterprise(_)
                 | Self::Zoom(_)
@@ -399,6 +448,7 @@ impl<'a> Adapter<'a> {
                 | Self::Clickup(_) => numeric_id(id),
                 Self::Gong(_) => gong_id(id),
                 Self::Outreach(_) => super::grants::valid_user_id(id),
+                Self::Salesforce(_) => salesforce::user_id(id),
                 Self::Zoom(_) => zoom::valid_id(id),
                 Self::Google(_) => google_id(id),
                 Self::Slack(_) => id.bytes().all(|b| b.is_ascii_alphanumeric()),
@@ -459,7 +509,11 @@ impl<'a> Adapter<'a> {
         }
         if matches!(
             self,
-            Self::Zoom(_) | Self::Outreach(_) | Self::SlackEnterprise(_) | Self::Clickup(_)
+            Self::Zoom(_)
+                | Self::Outreach(_)
+                | Self::Salesforce(_)
+                | Self::SlackEnterprise(_)
+                | Self::Clickup(_)
         ) {
             for name in policy.columns().chain([&policy.assigned]) {
                 column(headers, name)?;
