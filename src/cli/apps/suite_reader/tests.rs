@@ -139,10 +139,11 @@ fn suite_reader_saves_only_the_checked_sku_and_rechecks_the_private_inputs() {
             .unwrap();
         let text = String::from_utf8(screen).unwrap();
         assert!(
-            text.contains("Saved 5") && text.contains(&crate::hex_digest(Sha256::digest(saved)))
+            text.contains("Saved 5") && text.contains(&crate::hex_digest(Sha256::digest(&saved)))
         );
         assert!(!text.contains('@') && !text.contains("10000000-") && !text.contains("synthetic"));
-        let mut answers = &b"13\n?365 productivity\n1\n4\n3\nusers.csv\ncancelled.json\n\n\n"[..];
+        let mut answers = &b"13\n?365 productivity\n1\n4\n5\n3\nmissing.csv\nusers.csv\n\
+            incoming/licenses.json\nabsent/roster.json\nnew.csv\ncancelled.json\n\n\n"[..];
         let mut screen = Vec::new();
         super::super::home(
             &mut Terminal {
@@ -153,11 +154,11 @@ fn suite_reader_saves_only_the_checked_sku_and_rechecks_the_private_inputs() {
             Path::new("seatwise.toml"),
         )
         .unwrap();
-        assert!(
-            String::from_utf8(screen)
-                .unwrap()
-                .contains("Cancelled. No credential read")
-        );
+        let screen = String::from_utf8(screen).unwrap();
+        assert!(screen.contains("File not found") && screen.contains("file already exists"));
+        assert!(screen.contains("Cancelled. No credential read"));
+        assert!(answers.is_empty());
+        assert_eq!(fs::read(out).unwrap(), saved);
         assert!(!Path::new("cancelled.json").exists());
     });
 }

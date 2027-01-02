@@ -4808,7 +4808,9 @@ Use one Graph v1.0 CSV period (90 or 180 days; D7 and D28 cannot cover the minim
 
 Use only after authorizing the integration. No background reads. `app login` uses a hidden prompt and the native credential manager. Only an explicit fetch sends a token to the vendor. Seatwise doesn't upload the roster file, but ClickUp, [Zendesk](#read-zendesk-agent-access) and [Google Workspace with `--google-licenses`](#complete-a-workspace-edition-with-directory-lookups) send roster IDs. `app logout` forgets the local credential; separately revoke it with the vendor.
 
-In a terminal choose **13**, enter an account-bound profile, then choose **4** to see the reader's scope and permissions. Storing a token and fetching activity are separate operations. Check the account, independent signals and UTC date before confirming a fetch (default **no**). The reader may retrieve data for the whole account, not just the people in the roster. To save a new private CSV, supply a filename. Audit it with the matching date or set it as the saved source in `app edit`. For scripted collection:
+In a terminal choose **13**, enter an account-bound profile, then choose **4** to see the reader's scope and permissions. Storing a token and fetching activity are separate operations. You can correct the operation, missing input paths, UTC roster date and output choice before confirmation. Use the actual date required by the reader. `:deliver` is available only with an inbox and a date of today or yesterday UTC. Press Enter to cancel.
+
+Check the account, independent signals and UTC date before confirming a fetch (default **no**). The reader may retrieve data for the whole account, not just the people in the roster. To save a new private CSV, supply a filename. Audit it with the matching date or set it as the saved source in `app edit`. For scripted collection:
 
 ```sh
 seatwise app add google-workspace --name office --account C123 --plan business-standard --recommended --coverage-days 120

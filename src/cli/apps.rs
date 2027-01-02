@@ -3650,7 +3650,12 @@ fn prompt_file(
         match fs::metadata(&path) {
             Ok(meta) if meta.is_file() => return Ok(Some(PathBuf::from(path))),
             Ok(_) => writeln!(ui.out, "Choose a file, not a directory or device.")?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
                 writeln!(
                     ui.out,
                     "File not found. Check the path or press Enter to cancel."
@@ -3752,6 +3757,43 @@ fn choose_roster<'a>(
     }
 }
 
+fn prompt_evidence_date(
+    ui: &mut Terminal<'_>,
+    rule: EvidenceDate,
+    label: &str,
+) -> Result<Option<Date>> {
+    let prompt = format!("{label} (YYYY-MM-DD, Enter to cancel):");
+    loop {
+        let answer = ui.prompt(&prompt)?;
+        if answer.is_empty() {
+            return Ok(None);
+        }
+        let today = crate::people::today();
+        match parse_date(&answer) {
+            Ok(date) if rule.allows_collection(date, today) => return Ok(Some(date)),
+            Ok(_) => match rule {
+                EvidenceDate::Today => {
+                    writeln!(ui.out, "This reader requires today's UTC roster ({today}).")?
+                }
+                EvidenceDate::Yesterday => writeln!(
+                    ui.out,
+                    "This reader requires yesterday's UTC roster ({}).",
+                    today.yesterday()?
+                )?,
+                EvidenceDate::CompletedDay => writeln!(
+                    ui.out,
+                    "Use a completed UTC day before {today}, not a future or incomplete day."
+                )?,
+                _ => writeln!(
+                    ui.out,
+                    "The inventory cannot be from the future (today: {today} UTC)."
+                )?,
+            },
+            Err(message) => writeln!(ui.out, "{message}")?,
+        }
+    }
+}
+
 fn prompt_import_window(
     ui: &mut Terminal<'_>,
     source: &apps::Source<'_>,
@@ -3764,26 +3806,8 @@ fn prompt_import_window(
     } else {
         date_label(source.date)
     };
-    let prompt = format!("UTC {label} matching the roster (YYYY-MM-DD, Enter to cancel):");
-    loop {
-        let answer = ui.prompt(&prompt)?;
-        if answer.is_empty() {
-            return Ok(None);
-        }
-        let date = match parse_date(&answer) {
-            Ok(date) if source.date.allows_collection(date, crate::people::today()) => date,
-            Ok(_) => {
-                writeln!(
-                    ui.out,
-                    "Use the actual UTC {label}, not a future or incomplete day."
-                )?;
-                continue;
-            }
-            Err(message) => {
-                writeln!(ui.out, "{message}")?;
-                continue;
-            }
-        };
+    let prompt = format!("UTC {label} matching the roster");
+    while let Some(date) = prompt_evidence_date(ui, source.date, &prompt)? {
         let Some(days) = prompt_period(
             ui,
             "Continuous coverage in days (Enter to cancel):",
@@ -3801,20 +3825,24 @@ fn prompt_import_window(
         }
         return Ok(Some((date, days)));
     }
+    Ok(None)
 }
 
 fn prompt_new_file(
     ui: &mut Terminal<'_>,
     prompt: &str,
     extension: &str,
-    shortcuts: &[&str],
+    shortcuts: &[(&str, &str)],
 ) -> Result<Option<String>> {
+    for (key, label) in shortcuts {
+        writeln!(ui.out, "  {key}  {label}")?;
+    }
     loop {
         let answer = ui.prompt(prompt)?;
         if answer.is_empty() {
             return Ok(None);
         }
-        if shortcuts.contains(&answer.as_str()) {
+        if shortcuts.iter().any(|(key, _)| *key == answer) {
             return Ok(Some(answer));
         }
         let path = Path::new(&answer);
@@ -3828,7 +3856,10 @@ fn prompt_new_file(
             .is_some_and(|p| !p.as_os_str().is_empty() && !p.is_dir())
         {
             writeln!(ui.out, "Choose an existing output directory.")?;
-        } else if path.extension().is_none_or(|ext| ext != extension) || path.try_exists()? {
+        } else if path.extension().is_none_or(|ext| ext != extension)
+            || path.try_exists()?
+            || path.is_symlink()
+        {
             writeln!(
                 ui.out,
                 "Choose a new .{extension} file. Existing files won't be replaced."
@@ -3837,6 +3868,35 @@ fn prompt_new_file(
             return Ok(Some(answer));
         }
     }
+}
+
+fn prompt_inventory_output(
+    ui: &mut Terminal<'_>,
+    profile: &Profile,
+    as_of: Date,
+    file_import: bool,
+) -> Result<Option<String>> {
+    let mut choices = Vec::new();
+    if file_import {
+        choices.extend([(":check", "validate"), (":verify", "match a saved CSV")]);
+    }
+    choices.push((":audit", "show totals without saving"));
+    if profile.inbox.is_some() {
+        if crate::people::fresh_export(as_of, crate::people::today()) {
+            choices.push((":deliver", "publish to the saved inbox"));
+        } else {
+            writeln!(
+                ui.out,
+                "Inbox delivery requires an export from today or yesterday UTC."
+            )?;
+        }
+    }
+    prompt_new_file(
+        ui,
+        "New private .csv path or option above (Enter to cancel):",
+        "csv",
+        &choices,
+    )
 }
 
 fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
@@ -4126,26 +4186,12 @@ fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
     let Some((as_of, period)) = prompt_import_window(ui, source, graph_usage.is_some())? else {
         return Ok(());
     };
-    let (prompt, shortcuts): (_, &[&str]) = if report.is_none() {
-        ("New private .csv path (Enter to cancel):", &[])
-    } else if p.inbox.is_some() && crate::people::fresh_export(as_of, crate::people::today()) {
-        (
-            "New private .csv path, :check to validate, :verify a saved CSV, :audit for totals or :deliver to the saved inbox (Enter to cancel):",
-            &[":check", ":verify", ":audit", ":deliver"],
-        )
+    let output = if report.is_some() {
+        prompt_inventory_output(ui, &p, as_of, true)?
     } else {
-        if p.inbox.is_some() {
-            writeln!(
-                ui.out,
-                "Inbox delivery requires an export from today or yesterday UTC."
-            )?;
-        }
-        (
-            "New private .csv path, :check to validate, :verify a saved CSV or :audit for totals without saving (Enter to cancel):",
-            &[":check", ":verify", ":audit"],
-        )
+        prompt_new_file(ui, "New private .csv path (Enter to cancel):", "csv", &[])?
     };
-    let Some(out) = prompt_new_file(ui, prompt, "csv", shortcuts)? else {
+    let Some(out) = output else {
         return Ok(());
     };
     let saved;

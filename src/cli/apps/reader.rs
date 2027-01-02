@@ -6,8 +6,8 @@ use jiff::civil::Date;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Policy, Profile, Result, Terminal, check_collection_profile, parse_date, portfolio::delivery,
-    write_private_file,
+    Policy, Profile, Result, Terminal, check_collection_profile, portfolio::delivery,
+    prompt_evidence_date, prompt_file, prompt_inventory_output, write_private_file,
 };
 use crate::apps::usage::Adapter;
 use crate::apps::{EvidenceDate, NativeReport, Source, SourceKind};
@@ -323,160 +323,148 @@ impl<'a> Reader<'a> {
             Vec::new()
         };
         let native = Source::reader_reference(&sources);
+        let google_licenses =
+            native.is_some_and(|s| s.kind == SourceKind::Native(NativeReport::GoogleWorkspace));
         if let Some(source) = native {
             writeln!(
                 ui.out,
                 "5  Check a roster and {} report offline\n6  Fetch from the vendor and require agreement with a report",
                 super::roster_key(source.kind)
             )?;
-            if source.kind == SourceKind::Native(NativeReport::GoogleWorkspace) {
+            if google_licenses {
                 writeln!(
                     ui.out,
                     "7  Check local Workspace Licensing pages and roster offline\n8  Read each licensed Directory ID from Google for a native edition CSV"
                 )?;
             }
         }
-        match ui
-            .prompt("Choose a reader operation (Enter to cancel):")?
-            .as_str()
-        {
-            "" => Ok(()),
-            "1" if adapter.is_ok() => self.login(ui),
-            choice @ ("2" | "4" | "5" | "6" | "7" | "8") if adapter.is_ok() => {
-                let adapter = adapter?;
-                let source = sources
-                    .iter()
-                    .find(|s| s.kind == SourceKind::Api)
-                    .ok_or("reader not available for this profile")?;
-                let google = matches!(choice, "7" | "8");
-                let required = if matches!(choice, "5" | "6") || google {
-                    let native = native.ok_or("no comparable native report for this profile")?;
-                    let path = if google {
-                        if native.kind != SourceKind::Native(NativeReport::GoogleWorkspace) {
-                            return Err("choose an available reader operation".into());
-                        }
-                        super::show_source(ui, native)?;
-                        ui.prompt(
-                            "Workspace Licensing JSON without users or events (Enter to cancel):",
-                        )?
-                    } else {
-                        super::discovery::show_reader_reference(ui, native)?;
-                        ui.prompt("Native report path (Enter to cancel):")?
-                    };
-                    if path.is_empty() {
-                        return Ok(());
-                    }
-                    let Some(days) = super::prompt_period(
-                        ui,
-                        "Actual report coverage in days (Enter to cancel):",
-                        native,
-                        false,
-                    )?
-                    else {
-                        return Ok(());
-                    };
-                    Some((path, days))
-                } else {
-                    super::show_source(ui, source)?;
-                    None
-                };
-                let reference = required.as_ref().map(|(path, days)| {
-                    if google {
-                        Report::GoogleLicenses {
-                            path: Path::new(path),
-                            period: *days,
-                            guided: true,
-                        }
-                    } else {
-                        Report::Require(Path::new(path), *days)
-                    }
-                });
-                let roster = ui.prompt("Trusted roster CSV (Enter to cancel):")?;
-                if roster.is_empty() {
-                    return Ok(());
-                }
-                let as_of = parse_date(&ui.prompt(match source.date {
-                    EvidenceDate::CompletedDay => "Completed UTC inventory day (YYYY-MM-DD):",
-                    EvidenceDate::Yesterday => "Yesterday's UTC inventory date (YYYY-MM-DD):",
-                    EvidenceDate::Refresh => "UTC Graph refresh and inventory date (YYYY-MM-DD):",
-                    _ => "Today's UTC inventory date (YYYY-MM-DD):",
-                })?)?;
-                if matches!(choice, "4" | "5" | "7") {
-                    return self.fetch(
-                        ui,
-                        Path::new(&roster),
-                        as_of,
-                        Destination::Check,
-                        reference,
-                    );
-                }
-                check_date(&adapter, as_of)?;
-                let out = ui.prompt(if self.profile.inbox.is_some() {
-                    "New private CSV path, :audit for totals only or :deliver to the saved inbox (Enter to cancel):"
-                } else {
-                    "New private CSV path or :audit for totals without saving (Enter to cancel):"
-                })?;
-                let destination = match out.as_str() {
-                    "" => return Ok(()),
-                    ":audit" => Destination::Audit,
-                    ":deliver" => {
-                        if self.profile.inbox.is_none() {
-                            return Err("configure a dedicated inbox first".into());
-                        }
-                        writeln!(
-                            ui.out,
-                            "This will publish the complete private inventory to the saved inbox for scheduled audits."
-                        )?;
-                        Destination::Inbox
-                    }
-                    path => Destination::File(Path::new(path)),
-                };
-                if google {
-                    return self.fetch(ui, Path::new(&roster), as_of, destination, reference);
-                }
-                if matches!(adapter, Adapter::Clickup(_)) {
-                    writeln!(
-                        ui.out,
-                        "This uses the saved OAuth token to read seat counts and sends each member ID to ClickUp. No licenses change."
-                    )?;
-                } else if matches!(adapter, Adapter::Zendesk(_)) {
-                    writeln!(
-                        ui.out,
-                        "This uses the saved OAuth token to send paid agent IDs to {}.zendesk.com in batches of up to 100. Agent work stays local. No licenses change.",
-                        self.account
-                    )?;
-                } else if matches!(adapter, Adapter::Salesforce(_)) {
-                    writeln!(
-                        ui.out,
-                        "This uses the saved OAuth token to read the organization, all base license counts and all active users. Your roster stays local. No licenses change."
-                    )?;
-                } else {
-                    writeln!(
-                        ui.out,
-                        "This reads the saved OS credential and may retrieve activity for the whole account. Your roster stays local. No licenses change."
-                    )?;
-                }
-                let action = if matches!(destination, Destination::Inbox) {
-                    "and deliver to the saved inbox now?"
-                } else {
-                    "now?"
-                };
-                if !ui.confirm(
-                    &format!(
-                        "Fetch from {} for account {} {action}",
-                        app.name, self.account
-                    ),
-                    false,
-                )? {
-                    writeln!(ui.out, "Cancelled. No credential read or vendor contacted.")?;
-                    return Ok(());
-                }
-                check_collection_profile(Some(self.profile), &super::load(self.key)?)?;
-                self.fetch(ui, Path::new(&roster), as_of, destination, reference)
+        let operation = loop {
+            let choice = ui.prompt("Choose a reader operation (Enter to cancel):")?;
+            match choice.as_str() {
+                "" => return Ok(()),
+                "1" if adapter.is_ok() => return self.login(ui),
+                "3" => return self.forget(ui),
+                "2" | "4" if adapter.is_ok() => break choice,
+                "5" | "6" if native.is_some() => break choice,
+                "7" | "8" if google_licenses => break choice,
+                _ => writeln!(ui.out, "Choose a listed reader operation or press Enter.")?,
             }
-            "3" => self.forget(ui),
-            _ => Err("choose an available reader operation".into()),
+        };
+        let choice = operation.as_str();
+        let adapter = adapter?;
+        let source = sources
+            .iter()
+            .find(|s| s.kind == SourceKind::Api)
+            .ok_or("reader not available for this profile")?;
+        let google = matches!(choice, "7" | "8");
+        let required = if matches!(choice, "5" | "6") || google {
+            let native = native.ok_or("no comparable native report for this profile")?;
+            let prompt = if google {
+                super::show_source(ui, native)?;
+                "Workspace Licensing JSON without users or events (Enter to cancel):"
+            } else {
+                super::discovery::show_reader_reference(ui, native)?;
+                "Native report path (Enter to cancel):"
+            };
+            let Some(path) = prompt_file(ui, prompt, None)? else {
+                return Ok(());
+            };
+            let Some(days) = super::prompt_period(
+                ui,
+                "Actual report coverage in days (Enter to cancel):",
+                native,
+                false,
+            )?
+            else {
+                return Ok(());
+            };
+            Some((path, days))
+        } else {
+            super::show_source(ui, source)?;
+            None
+        };
+        let reference = required.as_ref().map(|(path, days)| {
+            if google {
+                Report::GoogleLicenses {
+                    path,
+                    period: *days,
+                    guided: true,
+                }
+            } else {
+                Report::Require(path, *days)
+            }
+        });
+        let Some(roster) = prompt_file(ui, "Trusted roster CSV (Enter to cancel):", None)? else {
+            return Ok(());
+        };
+        let label = match source.date {
+            EvidenceDate::CompletedDay => "Completed UTC inventory day",
+            EvidenceDate::Yesterday => "Yesterday's UTC inventory date",
+            EvidenceDate::Refresh => "UTC Graph refresh and inventory date",
+            _ => "Today's UTC inventory date",
+        };
+        let Some(as_of) = prompt_evidence_date(ui, source.date, label)? else {
+            return Ok(());
+        };
+        if matches!(choice, "4" | "5" | "7") {
+            return self.fetch(ui, &roster, as_of, Destination::Check, reference);
         }
+        let Some(out) = prompt_inventory_output(ui, self.profile, as_of, false)? else {
+            return Ok(());
+        };
+        let destination = match out.as_str() {
+            ":audit" => Destination::Audit,
+            ":deliver" => {
+                writeln!(
+                    ui.out,
+                    "This will publish the complete private inventory to the saved inbox for scheduled audits."
+                )?;
+                Destination::Inbox
+            }
+            path => Destination::File(Path::new(path)),
+        };
+        if google {
+            return self.fetch(ui, &roster, as_of, destination, reference);
+        }
+        if matches!(adapter, Adapter::Clickup(_)) {
+            writeln!(
+                ui.out,
+                "This uses the saved OAuth token to read seat counts and sends each member ID to ClickUp. No licenses change."
+            )?;
+        } else if matches!(adapter, Adapter::Zendesk(_)) {
+            writeln!(
+                ui.out,
+                "This uses the saved OAuth token to send paid agent IDs to {}.zendesk.com in batches of up to 100. Agent work stays local. No licenses change.",
+                self.account
+            )?;
+        } else if matches!(adapter, Adapter::Salesforce(_)) {
+            writeln!(
+                ui.out,
+                "This uses the saved OAuth token to read the organization, all base license counts and all active users. Your roster stays local. No licenses change."
+            )?;
+        } else {
+            writeln!(
+                ui.out,
+                "This reads the saved OS credential and may retrieve activity for the whole account. Your roster stays local. No licenses change."
+            )?;
+        }
+        let action = if matches!(destination, Destination::Inbox) {
+            "and deliver to the saved inbox now?"
+        } else {
+            "now?"
+        };
+        if !ui.confirm(
+            &format!(
+                "Fetch from {} for account {} {action}",
+                app.name, self.account
+            ),
+            false,
+        )? {
+            writeln!(ui.out, "Cancelled. No credential read or vendor contacted.")?;
+            return Ok(());
+        }
+        check_collection_profile(Some(self.profile), &super::load(self.key)?)?;
+        self.fetch(ui, &roster, as_of, destination, reference)
     }
 }
 
@@ -524,17 +512,81 @@ pub(super) mod tests {
         let blocked = guided("free", "\n");
         assert!(blocked.contains("Reader unavailable") && !blocked.contains("Fetch activity"));
         assert!(blocked.contains("Forget the local token"));
-        let cancelled = guided("pro", &format!("2\nabsent.csv\n{}\nnew.csv\n\n", today()));
+        let roster = "examples/connector.roster.csv";
+        let cancelled = guided(
+            "pro",
+            &format!(
+                "6\n8\n2\nabsent.csv\nexamples\n{roster}\nbad\n{}\n{}\n{roster}\nnew.csv\n\n",
+                today().yesterday().unwrap(),
+                today()
+            ),
+        );
+        assert_eq!(
+            cancelled
+                .matches("Choose a listed reader operation")
+                .count(),
+            2
+        );
+        assert!(cancelled.contains("File not found") && !cancelled.contains("absent.csv"));
+        assert!(cancelled.contains("requires today's UTC roster"));
+        assert!(cancelled.contains("Existing files won't be replaced"));
         assert!(!cancelled.contains("require agreement"));
         assert!(cancelled.contains("admin user token") && cancelled.contains("Omit last_access"));
         assert!(cancelled.contains("Fetch from Slack for account T1 now? [y/N]"));
         assert!(cancelled.contains("Cancelled. No credential read or vendor contacted."));
-        let cancelled = guided("pro", &format!("2\nabsent.csv\n{}\n:audit\n\n", today()));
+        let cancelled = guided("pro", &format!("2\n{roster}\n{}\n:audit\n\n", today()));
         assert!(cancelled.contains("Fetch from Slack for account T1 now? [y/N]"));
         assert!(cancelled.contains("Cancelled. No credential read or vendor contacted."));
-        let cancelled = guided("pro", &format!("2\nabsent.csv\n{}\n:deliver\n\n", today()));
+        let cancelled = guided("pro", &format!("2\n{roster}\n{}\n:deliver\n\n", today()));
         assert!(cancelled.contains("and deliver to the saved inbox now? [y/N]"));
         assert!(cancelled.contains("Cancelled. No credential read or vendor contacted."));
+        for answers in [
+            "2\nabsent.csv\n\n".to_owned(),
+            format!("2\n{roster}\nbad\n\n"),
+            format!("2\n{roster}\n{}\n:check\n\n", today()),
+        ] {
+            assert!(!guided("pro", &answers).contains("Fetch from Slack"));
+        }
+    }
+
+    #[test]
+    fn guided_reader_retries_yesterday_and_excludes_stale_inbox_delivery() {
+        let profile = Profile::parse(
+            "chat",
+            "version=1\napplication='slack'\nworkspace='chat'\naccount='E77'\ninbox='incoming'\n\
+             [policy]\nplan='enterprise-plus'\ncoverage_days=90\nlicenses.seat.inactive='review'\n\
+             signals=['last_read_or_post','last_other_use']",
+        )
+        .unwrap();
+        let day = today();
+        let yesterday = day.yesterday().unwrap();
+        let old = yesterday.yesterday().unwrap();
+        let answers = format!(
+            "2\nexamples/connector.roster.csv\n{day}\n{old}\n{yesterday}\n:deliver\n\n:deliver\n:audit\n"
+        );
+        let mut input = answers.as_bytes();
+        let mut screen = Vec::new();
+        let mut ui = Terminal {
+            input: Some(&mut input),
+            out: &mut screen,
+            color: false,
+        };
+        Reader::new("chat", &profile)
+            .unwrap()
+            .guided(&mut ui)
+            .unwrap();
+        assert_eq!(
+            prompt_inventory_output(&mut ui, &profile, old, false)
+                .unwrap()
+                .as_deref(),
+            Some(":audit")
+        );
+        assert!(input.is_empty());
+        let screen = String::from_utf8(screen).unwrap();
+        assert_eq!(screen.matches("requires yesterday's UTC roster").count(), 2);
+        assert!(screen.contains("and deliver to the saved inbox now? [y/N]"));
+        assert!(screen.contains("Cancelled. No credential read or vendor contacted."));
+        assert!(screen.contains("Inbox delivery requires") && screen.contains("isn't available"));
     }
 
     #[test]
@@ -571,7 +623,10 @@ pub(super) mod tests {
         ] {
             assert!(Profile::parse("crm", &config.replace("example-crm", invalid)).is_err());
         }
-        let answers = format!("2\nabsent.csv\n{}\n:audit\n\n", today());
+        let answers = format!(
+            "2\nexamples/connector.roster.csv\n{}\n:deliver\n:audit\n\n",
+            today()
+        );
         let mut screen = Vec::new();
         let mut input = answers.as_bytes();
         reader
@@ -583,6 +638,7 @@ pub(super) mod tests {
             .unwrap();
         let screen = String::from_utf8(screen).unwrap();
         assert!(screen.contains("example-crm.my.salesforce.com"));
+        assert!(!screen.contains(":deliver") && screen.contains("isn't available"));
         assert!(screen.contains("Cancelled. No credential read or vendor contacted."));
     }
 
@@ -596,8 +652,11 @@ pub(super) mod tests {
     fn guided_report_check_requires_separate_consent_to_contact_the_vendor() {
         let profile = super::super::parse_profile("dev", COPILOT).unwrap();
         let reader = Reader::new("dev", &profile).unwrap();
-        let answers = format!("6\nactivity.csv\n90\nbilled.csv\n{}\n:audit\n\n", today());
-        for input in ["5\n\n", "6\nactivity.csv\n\n", &answers] {
+        let answers = format!(
+            "6\nmissing.csv\nexamples/connector.signals.csv\nbad\n90\nexamples/connector.roster.csv\n{}\n:audit\n\n",
+            today()
+        );
+        for input in ["5\n\n", "6\nexamples/connector.signals.csv\n\n", &answers] {
             let mut output = Vec::new();
             reader
                 .guided(&mut Terminal {

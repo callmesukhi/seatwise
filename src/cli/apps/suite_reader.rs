@@ -173,25 +173,36 @@ pub(super) fn guided(ui: &mut Terminal<'_>, key: &str, profile: &Profile) -> Res
         ui.out,
         "Global Graph v1.0: Organization.Read.All and User.Read.All with full license visibility. Reads all users, saves one SKU. No usage or writes to Graph.\n1  Check today's roster offline\n2  Store a read token\n3  Read and save a new private report\n4  Forget the local token"
     )?;
-    match ui.prompt("Choose 1-4 (Enter to cancel):")?.as_str() {
-        "" => Ok(()),
-        "2" => reader.login(ui),
-        "4" => reader.credential.forget(ui),
-        choice @ ("1" | "3") => {
-            let roster =
-                ui.prompt("Today's independent assignment roster CSV (Enter to cancel):")?;
-            if roster.is_empty() {
-                return Ok(());
-            }
-            if choice == "1" {
-                return reader.collect(ui, Path::new(&roster), None, false);
-            }
-            let out = ui.prompt("New private .json path (Enter to cancel):")?;
-            if out.is_empty() {
-                return Ok(());
-            }
-            reader.collect(ui, Path::new(&roster), Some(Path::new(&out)), true)
+    let live = loop {
+        match ui.prompt("Choose 1-4 (Enter to cancel):")?.as_str() {
+            "" => return Ok(()),
+            "1" => break false,
+            "2" => return reader.login(ui),
+            "3" => break true,
+            "4" => return reader.credential.forget(ui),
+            _ => writeln!(ui.out, "Choose a listed reader operation or press Enter.")?,
         }
-        _ => Err("choose 1-4 or Enter to cancel".into()),
+    };
+    let Some(roster) = super::prompt_file(
+        ui,
+        "Today's independent assignment roster CSV (Enter to cancel):",
+        None,
+    )?
+    else {
+        return Ok(());
+    };
+    if !live {
+        return reader.collect(ui, &roster, None, false);
+    }
+    loop {
+        let out = ui.prompt("New private .json path (Enter to cancel):")?;
+        if out.is_empty() {
+            return Ok(());
+        }
+        let path = Path::new(&out);
+        match check_output(path) {
+            Ok(()) => return reader.collect(ui, &roster, Some(path), true),
+            Err(reason) => writeln!(ui.out, "{reason}")?,
+        }
     }
 }
