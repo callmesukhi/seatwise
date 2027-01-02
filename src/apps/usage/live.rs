@@ -11,7 +11,6 @@ use ureq::{
 
 use super::{Adapter, COPILOT_RETENTION, Result, numeric_id, utc};
 use crate::apps::{
-    collector,
     evidence::{self, Policy},
     graph,
     reports::column,
@@ -428,21 +427,6 @@ fn microsoft_copilot(
 }
 
 impl Adapter<'_> {
-    fn application(&self) -> &'static str {
-        match self {
-            Self::Google(_) => "google-workspace",
-            Self::Slack(_) | Self::SlackEnterprise(_) => "slack",
-            Self::Gitlab(_) => "gitlab",
-            Self::Gong(_) => "gong",
-            Self::Outreach(_) => "outreach",
-            Self::Miro(_) => "miro",
-            Self::Monday(_) => "monday",
-            Self::Zoom(_) => "zoom",
-            Self::Copilot(_) => "github-copilot",
-            Self::MicrosoftCopilot(_) => "microsoft-365-copilot",
-        }
-    }
-
     pub(crate) fn prepare(
         &self,
         workspace: &str,
@@ -450,31 +434,13 @@ impl Adapter<'_> {
         input: &[u8],
         as_of: Date,
     ) -> Result<Roster<'_>> {
-        let mut csv = csv::ReaderBuilder::new()
-            .trim(csv::Trim::All)
-            .from_reader(input);
+        let (mut csv, original) = self.checked_roster(workspace, p, input, as_of)?;
         let headers = csv.headers().map_err(|_| "invalid roster")?.clone();
         let id = column(&headers, "user_id")?;
-        column(&headers, "account")?;
         let protected = column(&headers, &p.protected)?;
         let license = column(&headers, &p.license)?;
         let assigned = column(&headers, &p.assigned)?;
-        if headers
-            .iter()
-            .any(|h| h == self.signal() || collector::MARKERS.contains(&h))
-            || p.columns()
-                .any(|h| h != self.signal() && column(&headers, h).is_err())
-        {
-            return Err("omit the API column and include independent signals in the input roster");
-        }
-        let scope = collector::Scope {
-            application: self.application(),
-            workspace,
-            account: Some(self.account()),
-        };
-        let original = scope.evaluate(input, p, as_of, None)?;
         let mut records = vec![];
-        self.check_identities(&original)?;
         let mut ids = BTreeMap::new();
         let mut missing_activity = 0;
         for (row, person) in csv.records().zip(original) {
@@ -594,17 +560,7 @@ impl Roster<'_> {
             }
             let date = usage
                 .and_then(|u| u.last)
-                .filter(|&day| match adapter {
-                    Adapter::Copilot(_) => {
-                        evidence::date(&row[assigned], as_of).is_some_and(|start| start <= day)
-                    }
-                    Adapter::Zoom(_) => {
-                        evidence::date(&row[assigned], as_of).is_some_and(|start| {
-                            super::zoom::HOSTS.start(day).is_some_and(|d| d >= start)
-                        })
-                    }
-                    _ => true,
-                })
+                .filter(|&day| adapter.includes_activity(day, &row[assigned], as_of))
                 .map(|d| d.to_string())
                 .unwrap_or_default();
             let fields = row.iter().enumerate().map(|(i, s)| {
@@ -625,6 +581,7 @@ impl Roster<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::apps::collector;
     use crate::figma::mock::{Requests, agent, response};
     use serde_json::json;
 

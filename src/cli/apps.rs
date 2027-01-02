@@ -584,7 +584,7 @@ impl CheckCollector {
 pub struct CompareConnector {
     /// Mapped profile key. Only its settings are read.
     profile: String,
-    /// signals-v1, signals-v2, signals-v1-to-v2 (v1 reference, v2 candidate), a native format from app check, microsoft-usage, bound-flat or directory.
+    /// signals-v1, signals-v2, signals-v1-to-v2 (v1 reference, v2 candidate), a native format from app check, api (saved app fetch CSVs), microsoft-usage, bound-flat or directory.
     #[arg(long)]
     format: String,
     /// Original trusted assignment roster, common to both outputs.
@@ -607,7 +607,7 @@ pub struct CompareConnector {
     /// Actual UTC export date for both outputs.
     #[arg(long, value_parser = parse_date)]
     as_of: Date,
-    /// Coverage days for report imports. Omit for grants.
+    /// Coverage days for report imports. Omit for grants and saved reader CSVs.
     #[arg(long)]
     period: Option<u32>,
     /// Print only aggregate comparison JSON.
@@ -659,6 +659,9 @@ impl CompareConnector {
         {
             return Err("omit --period for grant comparisons".into());
         }
+        if self.period.is_some() && self.format == roster_key(SourceKind::Api) {
+            return Err("omit --period for saved reader comparisons".into());
+        }
         if self.reference.canonicalize()? == self.candidate.canonicalize()? {
             return Err("provide separate reference and candidate paths".into());
         }
@@ -674,6 +677,13 @@ impl CompareConnector {
                 self.as_of,
                 self.period
                     .ok_or("provide --period for report comparisons")?,
+            )?
+        } else if self.format == roster_key(SourceKind::Api) {
+            profile.compare_reader(
+                &roster,
+                &read_artifact(&self.reference, "reference reader CSV", 64)?,
+                &read_artifact(&self.candidate, "candidate reader CSV", 64)?,
+                self.as_of,
             )?
         } else if self.format == apps::collector::UPGRADE {
             profile.compare_collector_upgrade(
@@ -704,7 +714,7 @@ impl CompareConnector {
                         matches!(kind, SourceKind::Collector | SourceKind::BoundCollector | SourceKind::Native(_))
                             && roster_key(kind) == self.format
                     })
-                    .ok_or("use directory, bound-flat or a file import from `seatwise app check PROFILE`")?;
+                    .ok_or("use directory, bound-flat, api or a file import from `seatwise app check PROFILE`")?;
                 ConnectorInput::Report {
                     kind,
                     period: self
@@ -729,9 +739,14 @@ impl CompareConnector {
                     assignments,
                     changed_assignments,
                 } => {
+                    let context = if format == roster_key(SourceKind::Api) {
+                        "in saved reader output"
+                    } else {
+                        "after import"
+                    };
                     writeln!(
                         ui.out,
-                        "{format} | {assignments} assignments | {changed_assignments} changed after import"
+                        "{format} | {assignments} assignments | {changed_assignments} changed {context}"
                     )?;
                 }
                 ConnectorComparison::BoundFlat {
@@ -1829,6 +1844,10 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
         EvidenceDate::Today => "today",
     };
     writeln!(ui.out, "{} | UTC {date}", source_label(source.kind))?;
+    show_source_fields(ui, source)
+}
+
+fn show_source_fields(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
     writeln!(ui.out, "  Roster: {}", source.roster.join(", "))?;
     if let Some(license) = source.license {
         writeln!(ui.out, "  One {license} assignment per user.")?;

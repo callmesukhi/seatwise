@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 use jiff::civil::Date;
 use serde_json::{Value, json};
 
-use super::{CATALOG_VERSION, Profile, SourceKind, collector, grants, graph};
+use super::{
+    CATALOG_VERSION, EvidenceDate, Profile, SourceKind, collector, evidence, grants, graph,
+    reports::column, usage::Adapter,
+};
 use grants::{Grants, schema};
 
 /// File format and coverage shared by both connector outputs.
@@ -26,9 +29,9 @@ pub enum ConnectorInput {
 /// vendor compatibility, or authority to make a change.
 #[derive(Debug)]
 pub enum ConnectorComparison {
-    /// Normalized imports in trusted roster order.
+    /// Normalized imports or saved reader results matched to a trusted roster.
     Report {
-        /// Import format key or [`collector::UPGRADE`] for a cross-version comparison.
+        /// Import format key, `api` for saved reader output or [`collector::UPGRADE`].
         format: &'static str,
         /// Assignments including protected and retained rows.
         assignments: usize,
@@ -110,6 +113,114 @@ impl ConnectorComparison {
 }
 
 impl Profile {
+    pub(crate) fn compare_reader(
+        &self,
+        roster: &[u8],
+        reference: &[u8],
+        candidate: &[u8],
+        date: Date,
+    ) -> Result<ConnectorComparison, &'static str> {
+        let policy = self.policy.as_ref().ok_or("use a mapped reader profile")?;
+        let adapter = Adapter::for_policy(
+            &self.application,
+            self.account.as_deref().ok_or("expected a reader account")?,
+            policy,
+        )?;
+        let today = crate::people::today();
+        if date > today
+            || (date == today
+                && matches!(
+                    adapter.evidence_date(),
+                    EvidenceDate::Yesterday | EvidenceDate::CompletedDay
+                ))
+        {
+            return Err(
+                "use the original reader's UTC snapshot date, not a future or incomplete day",
+            );
+        }
+        let (mut input, _) = adapter.checked_roster(&self.workspace, policy, roster, date)?;
+        let headers = input.headers().map_err(|_| "invalid roster")?.clone();
+        let id = column(&headers, "user_id")?;
+        let tier = column(&headers, &policy.license)?;
+        let protected = column(&headers, &policy.protected)?;
+        let assigned = column(&headers, &policy.assigned)?;
+        let rows = input
+            .into_records()
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "invalid roster")?;
+        let original: BTreeMap<_, _> = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| ((&row[id], &row[tier]), (index, row)))
+            .collect();
+        let invalid = "expected complete app fetch output from the same trusted roster";
+        let stamp = date.to_string();
+        let read = |output: &[u8]| {
+            if self.check_import(output, date)? != rows.len() {
+                return Err(invalid);
+            }
+            let mut csv = csv::Reader::from_reader(output);
+            if !csv
+                .headers()
+                .map_err(|_| invalid)?
+                .iter()
+                .eq(headers.iter().chain(adapter.columns()))
+            {
+                return Err(invalid);
+            }
+            let mut observed = vec![None; rows.len()];
+            let mut by_user = BTreeMap::new();
+            let mut zoom_caller = false;
+            for record in csv.records() {
+                let row = record.map_err(|_| invalid)?;
+                let &(index, before) = original.get(&(&row[id], &row[tier])).ok_or(invalid)?;
+                let added = before[protected] != row[protected];
+                if before.iter().enumerate().any(|(i, value)| {
+                    value != &row[i]
+                        && !(i == protected && &row[i] == "true" && adapter.can_protect())
+                }) || row[headers.len()] != self.application
+                    || row[headers.len() + 1] != stamp
+                {
+                    return Err(invalid);
+                }
+                if added && matches!(adapter, Adapter::Zoom(_)) {
+                    if zoom_caller {
+                        return Err("only the Zoom caller can gain protection during a read");
+                    }
+                    zoom_caller = true;
+                }
+                let signal = &row[headers.len() + 2];
+                let last = if signal.is_empty() {
+                    None
+                } else {
+                    let day = evidence::date(signal, date).ok_or("invalid reader activity date")?;
+                    if !adapter.includes_activity(day, &row[assigned], date) {
+                        return Err("reader activity is outside the current assignment");
+                    }
+                    Some(day)
+                };
+                // Readers enrich every tier for one user from a single observation.
+                // An already protected tier reveals nothing about new protection.
+                let (day, protection) = by_user.entry(&before[id]).or_insert((last, None));
+                if *day != last
+                    || (&before[protected] != "true"
+                        && protection.replace(added).is_some_and(|old| old != added))
+                    || observed[index].replace((last, added)).is_some()
+                {
+                    return Err(invalid);
+                }
+            }
+            Ok(observed)
+        };
+        let before = read(reference)?;
+        let after = read(candidate)?;
+        Ok(ConnectorComparison::Report {
+            format: "api",
+            assignments: rows.len(),
+            changed_assignments: before.iter().zip(&after).filter(|(a, b)| a != b).count(),
+        })
+    }
+
     fn compare_grants(
         &self,
         roster: &[u8],

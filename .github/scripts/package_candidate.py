@@ -522,6 +522,32 @@ def check_evidence(directory, binary, run):
                 "--as-of", datetime.now(timezone.utc).date().isoformat())
     if "activity on 1." not in check or "@" in check or "987654321" in check:
         raise SystemExit("Unexpected offline roster check or identity disclosure")
+    with (directory / "boards.csv").open(encoding="ascii", newline="") as f:
+        header, assignment = csv.reader(f)
+    assignment[header.index("protected")] = "true"
+    compare = ("app", "compare-connector", "miro", "--format", "api", "--as-of", "2026-01-31",
+               "--roster", "boards.csv", "--reference", "trusted.csv", "--candidate", "reader.csv",
+               "--json")
+    def save_reader(filename, day):
+        with (directory / filename).open("w", encoding="ascii", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow([*header, "seatwise_app", "seatwise_as_of", "last_miro_activity"])
+            writer.writerow([*assignment, "miro", "2026-01-31", day])
+
+    save_reader("trusted.csv", "2026-01-30")
+    save_reader("reader.csv", "2026-01-30")
+    if not json.loads(run(*compare))["matches"]:
+        raise SystemExit("Identical saved reader evidence must match")
+    save_reader("reader.csv", "2026-01-27")
+    diff = json.loads(run(*compare, expected=3))
+    if diff != {"kind": "connector_comparison", "version": 1, "catalog_version": plans["catalog_version"],
+                "format": "api", "assignments": 1, "changed_assignments": 1, "matches": False}:
+        raise SystemExit("Saved reader comparison missed protected activity drift or disclosed details")
+    assignment[header.index("last_active")] = "2026-01-10"
+    for filename in ("trusted.csv", "reader.csv"):
+        save_reader(filename, "2026-01-30")
+    if run(*compare, expected=1):
+        raise SystemExit("Identically altered reader rosters must not produce a comparison")
     fetch = ("app", "fetch", "miro", "--roster", "absent.csv", "--as-of",
              datetime.now(timezone.utc).date().isoformat(), "--deliver")
     run(*fetch, "--check-only", expected=2)

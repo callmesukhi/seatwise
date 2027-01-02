@@ -1742,6 +1742,7 @@ seatwise app compare-connector workshop --format bound-flat \
 For a rehearsal, copy each reference to the corresponding candidate path and reorder only the data rows. Both should match. In the activity copy, change `2025-10-09` to `2025-10-08`. In the grant copy, change `assignment-3` to `replacement-3`. Expect one changed assignment and one changed authority respectively, even though the candidate grants still reconcile.
 
 - **Reports:** use `signals-v1`, `signals-v2` or a native file format listed by `app check PROFILE`, its original roster and `--period` as for `app import`. Each output goes through the same checked import. Both v2 reports must match the current specification. `changed_assignments` counts roster rows with any difference in the resulting fields, including blanks and protected users. Native fields and extra users ignored by that importer are **not** compared.
+- **Saved reader output:** use [`api`](#compare-saved-reader-output) for two completed `app fetch` inventories. Omit `--period` and `--licenses`.
 - **Microsoft 365 E3/E5:** use `microsoft-licenses` for two licensing JSONs. To compare two [Graph activity CSVs](#join-microsoft-365-service-activity) instead, use `microsoft-usage` and `--licenses` with one common licensing JSON.
 - **Bound grants:** omit `--period`. Supply two complete `grants-v1` `bound-flat` exports, a profile with an account and a roster with stable application IDs.
 - **Directory grants:** omit `--period`. For a profile configured with [directory exports](#nested-directory-groups), supply two separate folders and a trusted inventory with `authority_id` and `directory_user_id`. Each folder must contain exactly `assignments.csv` and `memberships.csv`, plus `group-links.csv` if configured and `flat.csv` or `bound-flat.csv` if a [second source](#mixed-assignment-sources) is configured. These are the layout keys from `app check PROFILE`, not the paths saved in the profile. Don't include access checks, observations, subfolders, links or other files. Limit each folder to 64 MiB total.
@@ -1755,6 +1756,19 @@ seatwise app compare-connector sales --format directory \
 For both grant comparisons, the reference must reconcile to the roster first. Resolve any blocked assignments with `app ownership` rather than dropping rows. `changed_authorities` counts added, missing or changed authorities across the **entire** export, including other subscriptions and duplicate rows. Grant column order, row order and normalized email case don't matter. `candidate_reconciled` checks just the selected subscription. For example, if a nested group's ID changes in another workspace, memberships and links can still agree and the selected roster can still reconcile, but the connector outputs no longer match.
 
 Exit **0** means the normalized evidence matches. Exit **3** means a difference or unresolved candidate grants. An invalid input stops the comparison without a result (exit **1**; syntax errors **2**). `connector_comparison` JSON v1 includes `matches`, catalog version, format and aggregate counts only. Each input must be a regular file of at most 64 MiB. No joined file is written. The command only reads the named profile and supplied files, not saved inventories or other authorities. It doesn't certify the connector, authenticate either source or establish that the original roster was complete.
+
+### Compare saved reader output
+
+Use **31 > Saved app fetch CSVs** when `app check PROFILE` offers an optional API reader. This compares two saved inventories offline. It doesn't read credentials, contact the vendor or require a fresh delivery. Use the **original roster before enrichment** and the actual UTC snapshot date, not the date you're running the comparison.
+
+```sh
+seatwise app compare-connector boards --format api --as-of 2026-01-31 \
+  --roster boards.csv --reference checked.csv --candidate candidate.csv --json
+```
+
+For example, a protected Miro member's `last_miro_activity` moving from January 30 to January 27 can leave both audits at one keep. The comparison still exits **3** with `changed_assignments: 1`. A blank means unknown and differs from a known date. A reader adding protection also counts, at most once per assignment even if the date changed too.
+
+Use the same application, account, profile and frozen vendor evidence. Check the workspace independently: reader files carry the account, application and date but no workspace key. Both files must preserve the original roster columns in order, then append `seatwise_app`, `seatwise_as_of` and the reader's activity column. CSV quoting, line endings and row order can differ. Seatwise matches by `user_id` and license and checks every original field after roster trimming. A reader may add protection only where that adapter allows it. Dropping protection, changing independent activity, omitting a tier or inventing an invalid report date fails even when both files agree. A pinned collector profile cannot use this path.
 
 ### Check a collector upgrade
 

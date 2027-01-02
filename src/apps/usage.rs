@@ -3,6 +3,7 @@
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 
+use super::collector;
 use super::evidence::{self, Policy};
 use super::reports::column;
 use crate::config::ObjectId;
@@ -296,8 +297,74 @@ impl<'a> Adapter<'a> {
         }
     }
 
-    fn columns(&self) -> [&'static str; 3] {
+    fn application(&self) -> &'static str {
+        match self {
+            Self::Google(_) => "google-workspace",
+            Self::Slack(_) | Self::SlackEnterprise(_) => "slack",
+            Self::Gitlab(_) => "gitlab",
+            Self::Gong(_) => "gong",
+            Self::Outreach(_) => "outreach",
+            Self::Miro(_) => "miro",
+            Self::Monday(_) => "monday",
+            Self::Zoom(_) => "zoom",
+            Self::Copilot(_) => "github-copilot",
+            Self::MicrosoftCopilot(_) => "microsoft-365-copilot",
+        }
+    }
+
+    pub(super) fn columns(&self) -> [&'static str; 3] {
         ["seatwise_app", "seatwise_as_of", self.signal()]
+    }
+
+    pub(super) fn can_protect(&self) -> bool {
+        // monday.com admins must already be protected on the input roster.
+        matches!(
+            self,
+            Self::Google(_) | Self::Gitlab(_) | Self::Copilot(_) | Self::Miro(_) | Self::Zoom(_)
+        )
+    }
+
+    pub(super) fn includes_activity(&self, day: Date, assigned: &str, as_of: Date) -> bool {
+        match self {
+            Self::Copilot(_) | Self::Outreach(_) | Self::SlackEnterprise(_) => {
+                evidence::date(assigned, as_of).is_some_and(|start| start <= day)
+            }
+            Self::Zoom(_) => evidence::date(assigned, as_of)
+                .is_some_and(|start| zoom::HOSTS.start(day).is_some_and(|d| d >= start)),
+            _ => true,
+        }
+    }
+
+    pub(super) fn checked_roster<'r>(
+        &self,
+        workspace: &str,
+        p: &Policy,
+        input: &'r [u8],
+        as_of: Date,
+    ) -> Result<(csv::Reader<&'r [u8]>, Vec<evidence::Finding>)> {
+        let mut csv = csv::ReaderBuilder::new()
+            .trim(csv::Trim::All)
+            .from_reader(input);
+        let headers = csv.headers().map_err(|_| "invalid roster")?;
+        for name in ["user_id", "account", &p.protected, &p.license, &p.assigned] {
+            column(headers, name)?;
+        }
+        if headers
+            .iter()
+            .any(|h| h == self.signal() || collector::MARKERS.contains(&h))
+            || p.columns()
+                .any(|h| h != self.signal() && column(headers, h).is_err())
+        {
+            return Err("omit the API column and include independent signals in the input roster");
+        }
+        let scope = collector::Scope {
+            application: self.application(),
+            workspace,
+            account: Some(self.account()),
+        };
+        let original = scope.evaluate(input, p, as_of, None)?;
+        self.check_identities(&original)?;
+        Ok((csv, original))
     }
 
     fn check_identities(&self, rows: &[evidence::Finding]) -> Result<()> {

@@ -431,6 +431,22 @@ impl<'a> Workspace<'a> {
         profile.compare_connector(input, roster, reference, candidate, date)
     }
 
+    /// Compare two saved `app fetch` CSVs from the same snapshot and original
+    /// roster, including protected assignments. Supply the original UTC export
+    /// date, not today's date for an older snapshot. Neither file is authenticated;
+    /// verify the workspace, coverage and reference independently. No live reads.
+    pub fn compare_reader(
+        &self,
+        key: &str,
+        roster: &[u8],
+        reference: &[u8],
+        candidate: &[u8],
+        date: Date,
+    ) -> Result<ConnectorComparison, &'static str> {
+        let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        profile.compare_reader(roster, reference, candidate, date)
+    }
+
     /// Compare a trusted `signals-v1` reference against a `signals-v2` candidate
     /// before pinning the profile. Both must cover the same original roster,
     /// UTC date and period. Only the validated version marker is excluded.

@@ -18,6 +18,8 @@ For [reader delivery](applications.md#deliver-an-inventory), check cancellation 
 
 Before replacing a collector or assignment connector, [replay a frozen snapshot](applications.md#compare-connector-outputs). Check reordered rows, a changed date on a protected assignment and a changed grant on an unrelated subscription. Review differences privately; equal totals alone are insufficient.
 
+For [saved reader comparisons](applications.md#compare-saved-reader-output), use the same original roster and two independent `app fetch` CSVs from one frozen source. Change only a protected user's date and expect exit 3 with one difference. Change an original roster field in **both** outputs and expect exit 1 without a result. Neither operation should prompt for credentials. Confirm vendor coverage separately.
+
 For [Microsoft 365 E3/E5 activity](applications.md#join-microsoft-365-service-activity), compare the two CSVs against one verified license snapshot. Reordering should match. A changed protected user's date should count once when the service date is blank in the roster, but a contradiction with a known roster date should stop the comparison.
 
 Try [inventory delivery](applications.md#deliver-an-inventory) with an incorrect account, a missing activity column and a second delivery for the same day. None should replace an earlier export. Check both the source and delivered file for appropriate access restrictions.

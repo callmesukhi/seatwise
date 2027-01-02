@@ -3692,6 +3692,105 @@ fn connector_comparison_is_private_and_distinguishes_drift_from_invalid_inputs()
 }
 
 #[test]
+fn saved_reader_comparison_finds_evidence_drift_hidden_by_equal_audit_totals() {
+    let dir = Workspace::new("saved-reader");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "github-copilot",
+            "--plan",
+            "business",
+            "--account",
+            "example",
+            "--recommended",
+            "--coverage-days",
+            "90",
+        ])
+        .status
+        .success()
+    );
+    let fields = "account,user_id,email,license,assigned_on,protected,last_active";
+    let row = "example,12345,jo@example.com,copilot,2026-01-04,true,";
+    fs::write(dir.0.join("roster.csv"), format!("{fields}\n{row}\n")).unwrap();
+    let saved = format!(
+        "{fields},seatwise_app,seatwise_as_of,last_copilot_activity\n\
+                         {row},github-copilot,2026-01-31,2026-01-30\n"
+    );
+    fs::write(dir.0.join("reference.csv"), &saved).unwrap();
+    let candidate = dir.0.join("candidate.csv");
+    let compare = |file, options: &[&str]| {
+        let mut args = vec![
+            "app",
+            "compare-connector",
+            "github-copilot",
+            "--format",
+            "api",
+            "--as-of",
+            "2026-01-31",
+            "--roster",
+            "roster.csv",
+            "--reference",
+            "reference.csv",
+            "--candidate",
+            file,
+        ];
+        args.extend_from_slice(options);
+        run(&args)
+    };
+    fs::write(&candidate, &saved).unwrap();
+    let same = compare("candidate.csv", &["--json"]);
+    assert!(same.status.success(), "{}", text(&same.stderr));
+    fs::write(&candidate, saved.replace("2026-01-30", "2026-01-28")).unwrap();
+    let audit = |file| {
+        let result = run(&[
+            "audit",
+            "--app",
+            "github-copilot",
+            file,
+            "--as-of",
+            "2026-01-31",
+        ]);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        result.stdout
+    };
+    assert_eq!(audit("reference.csv"), audit("candidate.csv"));
+    let changed = compare("candidate.csv", &["--json"]);
+    assert_eq!(changed.status.code(), Some(3));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&changed.stdout).unwrap(),
+        serde_json::json!({
+            "kind":"connector_comparison","version":1,"catalog_version":seatwise::apps::CATALOG_VERSION,
+            "format":"api","assignments":1,"changed_assignments":1,"matches":false
+        })
+    );
+    let human = compare("candidate.csv", &[]);
+    assert_eq!(human.status.code(), Some(3));
+    assert!(text(&human.stdout).contains("1 changed in saved reader output"));
+    assert!(!text(&human.stdout).contains('@'));
+    for private in ["example", "12345", "2026-", ".csv"] {
+        assert!(!text(&human.stdout).contains(private));
+    }
+    for rejected in [
+        compare("./reference.csv", &[]),
+        compare("candidate.csv", &["--period", "90"]),
+        compare(
+            "candidate.csv",
+            &["--licenses", "unused.json", "--period", "90"],
+        ),
+    ] {
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(rejected.stdout.is_empty() && !text(&rejected.stderr).contains('@'));
+    }
+    fs::write(&candidate, saved.replace("2026-01-30", "2026-01-03")).unwrap();
+    let invalid = compare("candidate.csv", &["--json"]);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(invalid.stdout.is_empty() && !text(&invalid.stderr).contains('@'));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 4);
+}
+
+#[test]
 fn directory_connector_uses_only_explicit_complete_export_folders() {
     let dir = Workspace::new("directory-replay");
     fs::create_dir(dir.0.join("seatwise.d")).unwrap();

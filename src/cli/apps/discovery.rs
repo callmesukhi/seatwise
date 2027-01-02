@@ -262,6 +262,12 @@ fn comparison(
             ));
         }
     }
+    if sources.iter().any(|s| s.kind == SourceKind::Api) {
+        options.push((
+            roster_key(SourceKind::Api),
+            "Saved app fetch CSVs (offline, no vendor connection)",
+        ));
+    }
     if options.is_empty() {
         writeln!(
             ui.out,
@@ -294,7 +300,14 @@ fn comparison(
     } else {
         sources.iter().find(|s| roster_key(s.kind) == format)
     };
-    let period = if let Some(source) = source {
+    let period = if let Some(reader) = source.filter(|s| s.kind == SourceKind::Api) {
+        writeln!(
+            ui.out,
+            "Use the original input roster and both saved reader outputs, not vendor reports."
+        )?;
+        super::show_source_fields(ui, reader)?;
+        None
+    } else if let Some(source) = source {
         show_source(ui, source)?;
         let days = ui.prompt("Continuous days covered by both reports (Enter to cancel):")?;
         if days.is_empty() {
@@ -347,6 +360,8 @@ fn comparison(
         "folder"
     } else if graph_usage {
         "Graph CSV"
+    } else if format == roster_key(SourceKind::Api) {
+        "app fetch CSV"
     } else {
         "file"
     };
@@ -571,6 +586,23 @@ mod tests {
         assert!(screen.contains("90 or 180") && screen.contains("candidate Graph CSV"));
         let longer = format!("{suite}\nsignal_days.last_other_use=181");
         assert!(!choose(&longer, "\n").1.contains("Graph activity CSVs"));
+        let miro = "version=1\napplication='miro'\nworkspace='boards'\naccount='987654321'\n\
+            [policy]\nplan='enterprise-flp'\nsignals=['last_miro_activity','last_active']";
+        let (request, screen) = choose(miro, "5\n2026-01-31\nroster.csv\nold.csv\nnew.csv\n");
+        let request = request.unwrap();
+        assert_eq!((request.format.as_str(), request.period), ("api", None));
+        assert!(screen.contains("last_miro_activity") && screen.contains("last_active"));
+        assert!(!screen.contains("Continuous days") && !screen.contains("987654321"));
+        assert!(
+            choose(miro, "5\n2026-01-31\nroster.csv\nold.csv\n\n")
+                .0
+                .is_none()
+        );
+        assert!(
+            !choose(&miro.replace("enterprise-flp", "free"), "\n")
+                .1
+                .contains("Saved app fetch")
+        );
     }
 
     #[test]

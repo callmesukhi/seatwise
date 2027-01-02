@@ -974,6 +974,124 @@ fn independently_encoded_tier_mapping_binds_every_workshop_assignment() {
 }
 
 #[test]
+fn saved_reader_comparison_binds_both_exports_to_the_original_assignments() {
+    use seatwise::apps::{ConnectorComparison, portfolio::Workspace};
+    let profile = "version=1\napplication='miro'\nworkspace='boards'\naccount='42'\n\
+        inbox='not-opened'\n[policy]\nplan='enterprise-flp'\ncoverage_days=90\n\
+        signals=['last_miro_activity','last_active']";
+    let fields = "account,user_id,email,license,assigned_on,protected,last_active";
+    let first = "42,111,jo@example.com,full,2025-01-01,true,2025-12-20";
+    let second = "42,222,lee@example.com,full,2025-06-01,false,";
+    let roster = format!("{fields}\n{first}\n{second}\n");
+    let header = format!("{fields},seatwise_app,seatwise_as_of,last_miro_activity");
+    let jo = format!("{first},miro,2026-01-31,2026-01-30");
+    let lee = format!("{second},miro,2026-01-31,");
+    let reference = format!("{header}\n{jo}\n{lee}\n");
+    let compare = |settings: &str, trusted: &str, candidate: &str| {
+        Workspace::from_files([("seatwise.d/art.toml", settings.as_bytes())])
+            .unwrap()
+            .compare_reader(
+                "art",
+                roster.as_bytes(),
+                trusted.as_bytes(),
+                candidate.as_bytes(),
+                "2026-01-31".parse().unwrap(),
+            )
+    };
+    let reordered = format!("{header}\r\n{lee}\r\n{jo}\r\n").replace(",111,", ",\"111\",");
+    assert!(compare(profile, &reference, &reordered).unwrap().matches());
+    for (candidate, count) in [
+        (reordered.replace("2026-01-30", "2026-01-27"), 1),
+        (reordered.replace(",false,", ",true,"), 1),
+        (format!("{header}\n{jo}\n{lee}2026-01-15\n"), 1),
+        (
+            format!("{header}\n{jo}\n{lee}2026-01-15\n")
+                .replace(",false,", ",true,")
+                .replace("2026-01-30", ""),
+            2,
+        ),
+    ] {
+        assert!(matches!(
+            compare(profile, &reference, &candidate).unwrap(),
+            ConnectorComparison::Report { format: "api", assignments: 2, changed_assignments }
+                if changed_assignments == count
+        ));
+    }
+    for invalid in [
+        reference.replace(",true,", ",false,"),
+        reference.replace("2025-12-20", "2025-11-20"),
+        reference.replace("jo@", "other@"),
+        reference.replace("111", "333"),
+        reference.replace("42,", "43,"),
+        reference.replace("full", "free"),
+        reference.replace("2025-06-01", "2025-06-02"),
+        reference.replace(",miro,", ",other,"),
+        reference.replace("2026-01-31", "2026-02-01"),
+        reference.replace("2026-01-30", "2026-02-01"),
+        reference.replace("2026-01-30", "unknown"),
+        reference.replace("last_miro_activity", "last_login"),
+        format!("{header}\n{jo}\n"),
+        format!("{header}\n{jo}\n{jo}\n"),
+        format!("{reference}{lee}\n"),
+    ] {
+        assert!(compare(profile, &invalid, &invalid).is_err());
+        assert!(compare(profile, &invalid, &reference).is_err());
+        assert!(compare(profile, &reference, &invalid).is_err());
+    }
+    let (_, pin) = Workspace::from_files([("seatwise.d/art.toml", profile.as_bytes())])
+        .unwrap()
+        .collector_spec("art")
+        .unwrap();
+    for settings in [
+        profile.replace("enterprise-flp", "free"),
+        format!("{profile}\nowner='hybrid'"),
+        format!("{profile}\ncollector_spec_sha256='{pin}'"),
+    ] {
+        assert!(compare(&settings, &reference, &reference).is_err());
+    }
+}
+
+#[test]
+fn reader_activity_is_shared_across_tiers_but_local_protections_are_not() {
+    use seatwise::apps::portfolio::Workspace;
+    let profile =
+        b"version=1\napplication='google-workspace'\nworkspace='office'\naccount='C123'\n\
+        [policy]\nplan='business-standard'\nsignals=['last_login','last_active']";
+    let host = Workspace::from_files([("seatwise.d/office.toml", profile.as_slice())]).unwrap();
+    let fields = "user_id,email,account,license,protected,assigned_on,last_active";
+    let first = "u1,lee@example.com,C123,base,false,2025-01-01,";
+    let second = "u1,lee@example.com,C123,extra,false,2025-02-01,";
+    let roster = format!("{fields}\n{first}\n{second}\n");
+    let suffix = ",google-workspace,2026-01-31,2026-01-28";
+    let saved = format!(
+        "{fields},seatwise_app,seatwise_as_of,last_login\n\
+        {first}{suffix}\n{second}{suffix}\n"
+    );
+    let compare = |input: &str, reference: &str, candidate: &str| {
+        host.compare_reader(
+            "office",
+            input.as_bytes(),
+            reference.as_bytes(),
+            candidate.as_bytes(),
+            "2026-01-31".parse().unwrap(),
+        )
+    };
+    let protected = saved.replace(",false,", ",true,");
+    assert_eq!(
+        compare(&roster, &saved, &protected).unwrap().json()["changed_assignments"],
+        2
+    );
+    let one_protected = saved.replacen(",false,", ",true,", 1);
+    assert!(compare(&roster, &saved, &one_protected).is_err());
+    assert!(compare(&roster, &saved, &saved.replacen("2026-01-28", "", 1)).is_err());
+    let local = roster.replacen(",false,", ",true,", 1);
+    assert_eq!(
+        compare(&local, &one_protected, &protected).unwrap().json()["changed_assignments"],
+        1
+    );
+}
+
+#[test]
 fn collector_upgrade_compares_all_dates_but_never_relaxes_a_reviewed_mapping() {
     use seatwise::apps::{ConnectorComparison, collector, portfolio::Workspace};
 

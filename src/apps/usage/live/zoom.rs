@@ -285,6 +285,19 @@ mod tests {
         }
         assert_eq!(rows[3].outcome, Outcome::Keep);
         assert_eq!(rows[5].reason, "protected assignment");
+        let profile = crate::apps::Profile::parse(
+            "calls",
+            "version=1\napplication='zoom'\nworkspace='calls'\naccount='12345'\n\
+                [policy]\nplan='pro'\ncoverage_days=120\nsignals=['last_active','last_host_period_end']\n\
+                licenses.licensed={inactive='downgrade',target='basic',premium_activity='last_paid_feature'}\n\
+                licenses.basic.inactive='keep'",
+        )
+        .unwrap();
+        let compare = |other: &str| {
+            profile.compare_reader(ROSTER.as_bytes(), csv.as_bytes(), other.as_bytes(), DATE)
+        };
+        assert!(compare(&csv).unwrap().matches());
+        assert!(compare(&csv.replacen(",false,", ",true,", 1)).is_err());
         for changed in [
             csv.replace("2026-01-24", "2026-01-23"),
             csv.replace("2026-01-24", "2025-12-31"),
@@ -293,6 +306,7 @@ mod tests {
             csv.replace(",licensed,", ",basic,"),
         ] {
             assert!(audit(&changed).is_err());
+            assert!(compare(&changed).is_err());
         }
     }
 

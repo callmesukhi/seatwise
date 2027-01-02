@@ -118,6 +118,8 @@ The collector can [check your request](docs/applications.md#check-a-collector-re
 
 **Just need totals?** Enter `:audit` at the output prompt in task **13**. [File imports](docs/applications.md#external-activity-collectors) stay offline. [`app fetch --audit`](docs/applications.md#explicit-read-only-activity-enrichment-experimental) reads the vendor API with your saved credential. Both skip saving the joined CSV and leave your default inventory unchanged.
 
+Before switching readers, [compare two saved `app fetch` outputs](docs/applications.md#compare-saved-reader-output) offline with **31** or `app compare-connector PROFILE --format api`. A changed activity date or protection flag can leave audit totals unchanged.
+
 For recurring audits, type `:inbox` at the inventory prompt. [Deliver a completed CSV](docs/applications.md#deliver-an-inventory) with **29** or `seatwise app deliver sales --csv joined.csv --as-of YYYY-MM-DD`. An authorized reader can use `app fetch --deliver` to put the result directly in the inbox. Each profile needs its own private folder. Stop on delivery failure, then check all inputs with **28** before scheduling. For stable rosters, [compare subscription counts](docs/applications.md#check-all-scheduled-audit-inputs) with a trusted summary before saving a forecast.
 
 If one vendor reports today and another reports yesterday, [set each profile's required UTC day](docs/applications.md#require-a-different-day-per-profile) with `app edit` setting **17**. Otherwise either day qualifies, so yesterday's file could hide a missed refresh.
