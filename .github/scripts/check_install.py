@@ -32,6 +32,11 @@ WORKSHOP_OUTPUTS = {
     "collector.json": "76d1ff545db6ac5315c5a123bead644b3011c9a3165f32cc224d58c5bb7f2ee7",
     "blank-v2.csv": "888490ba0c8bd5329938673fbdf49e54d12b9d5ad35359e5f02702b9fc6d5383",
 }
+# LF copies with only the protected activity date or assignment ID changed.
+CHANGED_CANDIDATES = {
+    "activity": "7a2894264f69db54bb819367b9c2730528271e020823ff9d0505bfdce7b4905f",
+    "grants": "6fe4958823d2dbb19336cce92a79dba532e85c4bf658d7511428791a9943dad5",
+}
 # LF examples from 1ba6229. The ownership vector was calculated separately
 # from the four directory grants, the map digests and normalized assignments.
 PROVIDER_INPUTS = "f64b7334ff405b3f0cbbba31a159144475a4a43c8251b1976a732ac020cefcd9"
@@ -95,6 +100,19 @@ def workshop_inputs(directory):
     return files
 
 
+def workshop_result(source, catalog, changed):
+    result = {
+        "kind": "connector_comparison", "version": 1, "catalog_version": catalog,
+        "assignments": 4, "matches": not changed,
+    }
+    if source == "grants":
+        result.update(format="grants-v1", layout="bound-flat", candidate_reconciled=True,
+                      changed_authorities=int(changed))
+    else:
+        result.update(format="signals-v1-to-v2", changed_assignments=int(changed))
+    return result
+
+
 def connector_evidence(version, catalog):
     # Independent v1 reference vectors. Only the release and catalog vary.
     if type(catalog) is not int or not 1 <= catalog <= 0xffffffff:
@@ -115,12 +133,21 @@ def connector_evidence(version, catalog):
                    key, "2026-01-31", period, WORKSHOP["connector.roster.csv"], None, WORKSHOP[name]]
         return hashlib.sha256(json.dumps(context, separators=(",", ":")).encode("ascii")).hexdigest()
 
-    return {
+    evidence = {
         "catalog_version": catalog, "assignments": 4, "outputs": WORKSHOP_OUTPUTS,
         "activity_reference": reference("signals-v1-to-v2", 120, "connector.signals.csv"),
         "grants_reference": reference("bound-flat", None, "connector.grants.csv"),
         "changed_assignments": 1, "changed_authorities": 1, "substitutions_refused": 2,
+        "comparisons": {},
     }
+    for source, name in (("activity", "connector.signals-v2.csv"), ("grants", "connector.grants.csv")):
+        for changed, verdict in ((False, "match"), (True, "difference")):
+            digest = CHANGED_CANDIDATES[source] if changed else WORKSHOP[name]
+            context = ["seatwise-connector-comparison-v1", evidence[f"{source}_reference"], digest,
+                       workshop_result(source, catalog, changed), None]
+            material = json.dumps(context, sort_keys=True, separators=(",", ":")).encode("ascii")
+            evidence["comparisons"][f"{source}_{verdict}"] = hashlib.sha256(material).hexdigest()
+    return evidence
 
 
 def check_connectors(installed, workspace, env, version, files):
@@ -156,37 +183,43 @@ def check_connectors(installed, workspace, env, version, files):
             or (workspace / "changed.csv").read_bytes() != changed_csv):
         raise ValueError("Unexpected output or write while checking a changed inventory")
 
-    for key, original, candidate, field, pin, change in (
-        ("signals-v1-to-v2", "connector.signals.csv", "connector.signals-v2.csv",
-         "changed_assignments", evidence["activity_reference"], (b"2025-10-09", b"2025-10-08")),
-        ("bound-flat", "connector.grants.csv", "connector.grants.csv",
-         "changed_authorities", evidence["grants_reference"], (b"assignment-9", b"other-9")),
+    for source, key, original, candidate, change in (
+        ("activity", "signals-v1-to-v2", "connector.signals.csv", "connector.signals-v2.csv",
+         (b"2025-10-09", b"2025-10-08")),
+        ("grants", "bound-flat", "connector.grants.csv", "connector.grants.csv",
+         (b"assignment-9", b"other-9")),
     ):
-        grants = key == "bound-flat"
+        pin = evidence[f"{source}_reference"]
+        grants = source == "grants"
         args = ("compare-connector", *common, "--json", "--format", key, "--candidate", "candidate.csv")
         if not grants:
             args += period
         reference = ("--reference", f"examples/{original}")
         guard = ("--expect-reference-pin", pin)
-        expected = {
-            "kind": "connector_comparison", "version": 2, "seatwise_version": version,
-            "catalog_version": catalog, "as_of": "2026-01-31", "period": None if grants else 120,
-            "format": key, "assignments": 4, "reference_pin": pin,
-        }
-        if grants:
-            expected.update(format="grants-v1", layout=key, candidate_reconciled=True)
-        for changed in (False, True):
-            data = files[candidate]
-            if changed:
-                data = data.replace(*change)
-            (workspace / "candidate.csv").write_bytes(data)
-            output = app(*args, *reference, *(guard if changed else ("--show-reference-pin",)),
-                         expected=3 if changed else 0)
-            expected.update(reference_checked=changed, matches=not changed,
-                            candidate_sha256=hashlib.sha256(data).hexdigest())
-            expected[field] = int(changed)
+        path = workspace / "candidate.csv"
+
+        def compare(expected, *options):
+            output = app(*args, *reference, *options, expected=0 if expected["matches"] else 3)
             if json.dumps(checked_object(output), sort_keys=True) != json.dumps(expected, sort_keys=True):
                 raise ValueError(f"Unexpected workshop comparison: {key}")
+
+        for changed, verdict in ((False, "match"), (True, "difference")):
+            data = files[candidate].replace(*change) if changed else files[candidate]
+            path.write_bytes(data)
+            expected = dict(workshop_result(source, catalog, changed), version=2, seatwise_version=version,
+                            as_of="2026-01-31", period=None if grants else 120, reference_pin=pin,
+                            reference_checked=changed, candidate_sha256=hashlib.sha256(data).hexdigest())
+            compare(expected, *(guard if changed else ("--show-reference-pin",)))
+            exact = evidence["comparisons"][f"{source}_{verdict}"]
+            frozen = dict(expected, version=4, comparison_pin=exact, reference_checked=True)
+            compare(dict(frozen, comparison_checked=False), *guard, "--show-comparison-pin")
+            compare(dict(frozen, comparison_checked=True), *guard, "--expect-comparison-pin", exact)
+            if not changed:
+                crlf = data.replace(b"\n", b"\r\n")
+                path.write_bytes(crlf)
+                compare(dict(expected, reference_checked=True, candidate_sha256=hashlib.sha256(crlf).hexdigest()),
+                        *guard)
+                app(*args, *reference, "--expect-comparison-pin", exact, refusal="connector comparison changed")
         (workspace / "replacement.csv").write_bytes(files[original].replace(*change))
         app(*args, "--reference", "replacement.csv", *guard, refusal="connector reference changed")
     if workshop_inputs(workspace) != files or profile.read_bytes() != files["connector.toml"]:
@@ -390,7 +423,7 @@ def rehearse(directory, version, revision, pin, previous, old_pin, sample):
         counts, providers = check_upgrade(Path(temp).resolve(), candidate, pin, previous, old_pin, people,
                                           provider_files)
     return {
-        "kind": "installation_rehearsal", "version": 4, "os": sys.platform,
+        "kind": "installation_rehearsal", "version": 5, "os": sys.platform,
         "machine": platform.machine(), "revision": revision, "candidate": version,
         "binary_sha256": pin.lower(), "baseline": "0.2.0", "baseline_sha256": old_pin.lower(),
         "audit": counts, "removal": {"fresh": True, "preserved_upgrade": True, "reinstalled": True},

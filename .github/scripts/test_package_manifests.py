@@ -244,7 +244,7 @@ class PackageDrafts(unittest.TestCase):
                 "os": host, "machine": machine, "revision": self.revision, "candidate": self.version,
                 "binary_sha256": hashlib.sha256(self.headers[target] + bytes(8192)).hexdigest(),
                 "baseline": "0.2.0", "baseline_sha256": baseline, "kind": "installation_rehearsal",
-                "version": 4, "audit": {"audited": 12, "changes": 3, "keeps": 5, "reviews": 4, "quarantined": 0},
+                "version": 5, "audit": {"audited": 12, "changes": 3, "keeps": 5, "reviews": 4, "quarantined": 0},
                 "removal": {"fresh": True, "preserved_upgrade": True, "reinstalled": True},
                 "provider_schedule": {
                     "ownership_pin": "108d576d9284960e63d2150d381028a4af82e8713ba752df657336947d518716",
@@ -254,6 +254,12 @@ class PackageDrafts(unittest.TestCase):
                     "catalog_version": 74, "assignments": 4, "outputs": check_install.WORKSHOP_OUTPUTS,
                     "activity_reference": "e1492f40ee49393ca6a3288069d2198b4cd9afef584da7eb2852e4b5302bdab1",
                     "grants_reference": "c59a144b9b573a3e44821ca9b5ce247b662f628e51ebac09b346b1b4bffbc114",
+                    "comparisons": {
+                        "activity_match": "244c79c8d10244e49d6d33b9eb39ba836f9383016823e6aa992690b2ada3f1a5",
+                        "activity_difference": "4c98c068ecdc608055485ba8a0cd228c26244302244c2ed8af0c2a2e522e77e8",
+                        "grants_match": "b640dd46537a8d5517c9f6a3f9073dd0915d5a03c36912c8c53734c99e1fac0b",
+                        "grants_difference": "3fd3a1c32f412334823cf62a37c51e3fc58f44e7c7409ae6cc0386c879d0d00a",
+                    },
                     "changed_assignments": 1, "changed_authorities": 1, "substitutions_refused": 2,
                 },
             }
@@ -279,7 +285,7 @@ class PackageDrafts(unittest.TestCase):
         extra.unlink()
         for key, value in [("baseline_sha256", "a" * 64), ("binary_sha256", "b" * 64),
                            ("revision", self.revision[:12] + "0" * 28), ("candidate", "1.2.4"),
-                           ("machine", "arm64"), ("os", "darwin"), ("version", True)]:
+                           ("machine", "arm64"), ("os", "darwin"), ("version", True), ("version", 4)]:
             result = json.loads(original)
             result[key] = value
             receipt.write_text(json.dumps(result), encoding="ascii")
@@ -289,6 +295,12 @@ class PackageDrafts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "rehearsal"):
             self.prepare()
         legacy = json.loads(original)
+        legacy["connectors"].pop("comparisons")
+        for version in [5, 4]:
+            legacy["version"] = version
+            receipt.write_text(json.dumps(legacy), encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "rehearsal"):
+                self.prepare()
         legacy.pop("provider_schedule")
         for version in [4, 3]:
             legacy["version"] = version
@@ -309,7 +321,7 @@ class PackageDrafts(unittest.TestCase):
         receipt.write_bytes(original.replace(b'"preserved_upgrade": true', b'"preserved_upgrade": false'))
         with self.assertRaisesRegex(ValueError, "rehearsal"):
             self.prepare()
-        receipt.write_bytes(original.replace(b'"version": 4', b'"version": 4,"version": 1'))
+        receipt.write_bytes(original.replace(b'"version": 5', b'"version": 5,"version": 1'))
         with self.assertRaisesRegex(ValueError, "Duplicate field"):
             self.prepare()
         for key, value in [("ownership_pin", "a" * 64), ("blocked", 1), ("audited", 3), ("reinstalled", 1)]:
@@ -326,6 +338,12 @@ class PackageDrafts(unittest.TestCase):
             receipt.write_text(json.dumps(result), encoding="ascii")
             with self.assertRaisesRegex(ValueError, "rehearsal"):
                 self.prepare()
+        result = json.loads(original)
+        pins = result["connectors"]["comparisons"]
+        pins["activity_difference"] = pins["activity_match"]
+        receipt.write_text(json.dumps(result), encoding="ascii")
+        with self.assertRaisesRegex(ValueError, "rehearsal"):
+            self.prepare()
         receipt.write_bytes(original)
         self.sources["src/apps.rs"] = b"pub const CATALOG_VERSION: u32 = 75;\n"
         with self.assertRaisesRegex(ValueError, "rehearsal"):
