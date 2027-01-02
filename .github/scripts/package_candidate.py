@@ -2769,6 +2769,14 @@ def check_agreement(directory, run):
             # The manual comparison already supplied two of the four assigned Pro seats.
             for n in range(2):
                 roster.write(f"{key}-{n},user{n}@example.com,pro,true,2020-01-01,,,\n")
+    register = json.loads(run("contracts", "list", "--json", "--export", "register.json"))
+    if (register != json.loads((directory / "register.json").read_bytes())
+            or register["agreements"]["suite"]["notice_deadline"] != "2027-11-02"
+            or register["agreements"]["suite"]["fixed_monthly_cents"] != 1000
+            or any(register["profiles"][key]["agreement"] != "suite"
+                   or register["profiles"][key]["pricing"]["tiers"]["pro"]["purchased"] != stock
+                   for key, stock in (("east", 5), ("west", 4)))):
+        raise SystemExit("Contract register must keep shared terms separate from subscription stock")
     run("audit", "--all", "--only", "east,west", "--report-details", "records", "--export", "joint.json")
     review = ("review", "--all", "--from", "joint.json", "--select", "east:2", "--preview", "--json")
     partial = json.loads(run(*review))["totals"]

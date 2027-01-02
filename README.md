@@ -106,6 +106,7 @@ seatwise audit --all --export portfolio.json
 seatwise report --all --by-application
 seatwise report --all --by-application --export applications.html
 seatwise report --all --export overview.html
+seatwise contracts list --export terms.json
 seatwise renewals --within 90
 seatwise renewals --export renewals.ics
 seatwise renewals --scheduled --export deadlines.json
@@ -168,6 +169,8 @@ Use **35** or [`seatwise app submit`](docs/applications.md#submit-a-request-to-l
 Workflow owners can integrate an [experimental Rust receiver](docs/applications.md#run-a-trusted-workflow-receiver) with their own approval service and conditional assignment operation. The CLI never runs it. Use **27**, then **23** to [replay a completed receiver journal](docs/applications.md#replay-a-completed-receiver-journal) offline, including unchanged grants and protected users.
 
 For subscriptions with [bundles and add-ons](docs/applications.md#bundles-and-add-ons), check use of every included service. [Link a separate add-on roster](docs/applications.md#protect-a-base-in-another-profile) to protect the base license even when auditing just the base subscription.
+
+Choose **5** or run `seatwise contracts list` to [check saved terms](docs/applications.md#contracts-and-deadlines) before the first inventory arrives. See purchased quantities, pricing gaps and notice deadlines. Use `--json` for scripts or `--export terms.json` for a new private file. The register contains local names and negotiated rates, not actual spend.
 
 Model [seat minimums and caps](docs/applications.md#shared-seat-commitments) across tiers of one subscription. If several subscriptions share one invoice, run `seatwise contracts agreement suite` to [group them under one agreement](docs/applications.md#shared-commercial-agreements) and count its fee, spending floor and renewal once. [Combined seat commitments](docs/applications.md#quantity-commitments-across-subscriptions) account for shortfall fees without pooling access. Add `--members` to change the group or split it into separate invoices. For standalone prepaid contracts, [estimate peak-seat overages](docs/applications.md#estimate-peak-seat-overages) from completed billing periods.
 

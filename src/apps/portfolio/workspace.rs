@@ -106,6 +106,46 @@ impl Agreements {
     }
 }
 
+impl Profile {
+    pub(super) fn declared_plan(&self, native: Option<&Config>) -> &str {
+        self.policy
+            .as_ref()
+            .map(|p| p.plan.as_str())
+            .or_else(|| native?.figma_plan().map(|plan| plan.as_str()))
+            .unwrap_or("unknown")
+    }
+
+    pub(super) fn check_saved_links(
+        &self,
+        settings: &Bindings,
+        native: Option<&Config>,
+    ) -> Result<(), &'static str> {
+        if let Some(cfg) = native {
+            self.check_figma_activity(cfg)?;
+        }
+        for (addon, link) in &self.required_by {
+            let (dependent, _) = settings.get(addon).ok_or("missing linked add-on profile")?;
+            self.dependent_settings(link, dependent)?;
+        }
+        Ok(())
+    }
+}
+
+impl SubscriptionIndex {
+    pub(super) fn include_settings<'a>(
+        &mut self,
+        profile: &'a Profile,
+        native: Option<&'a Config>,
+    ) -> Result<Scope<'a>, &'static str> {
+        let mut scope = profile.scope();
+        if let Some(settings) = native {
+            scope.account = figma_tenant(settings, scope.account)?;
+        }
+        self.include_profile(scope, profile.policy.as_ref(), profile.contract.as_ref())?;
+        Ok(scope)
+    }
+}
+
 pub(crate) fn billing_scope<E: From<&'static str>>(
     profiles: &Bindings,
     config: impl Fn(&Path) -> Result<Config, E>,
@@ -114,14 +154,12 @@ pub(crate) fn billing_scope<E: From<&'static str>>(
     let mut subscriptions = Vec::with_capacity(profiles.len());
     for (profile, agreement) in profiles.values() {
         let native = profile.config.as_deref().map(&config).transpose()?;
-        let mut scope = profile.scope();
+        let scope = index.include_settings(profile, native.as_ref())?;
         let currency = if let Some(settings) = &native {
-            scope.account = figma_tenant(settings, scope.account)?;
             settings.billing().map(|b| b.currency().to_owned())
         } else {
             profile.contract.as_ref().map(|c| c.currency.clone())
         };
-        index.include_profile(scope, profile.policy.as_ref(), profile.contract.as_ref())?;
         subscriptions.push(Subscription {
             application: profile.application.clone(),
             workspace: profile.workspace.clone(),
@@ -742,6 +780,12 @@ impl<'a> Workspace<'a> {
     ) -> Result<ConnectorComparison, &'static str> {
         let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
         profile.compare_directory(roster, reference, candidate, date)
+    }
+
+    /// List saved commercial terms without inventories, usage or account IDs.
+    /// Supply all Figma policies to check the effective subscription scope.
+    pub fn contract_register(&self) -> Result<super::ContractRegister<'_>, &'static str> {
+        super::ContractRegister::from_profiles(&self.profiles, |path| self.figma_config(path))
     }
 
     /// Private inputs for [`crate::apps::contracts::invoices::reconcile`] or

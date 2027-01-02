@@ -14,6 +14,7 @@ mod ownership;
 mod proposals;
 mod quantities;
 mod readiness;
+mod register;
 mod totals;
 mod workspace;
 
@@ -40,6 +41,7 @@ pub use quantities::{
 use readiness::EvaluationError;
 pub(crate) use readiness::ScheduleChecks;
 pub use readiness::{CheckBlocker, InputStatus, MappedPin, Schedule, SchedulePins, ScheduledCheck};
+pub use register::{ContractRegister, FigmaRate, Pricing, SharedTerms, SubscriptionTerms};
 #[cfg(feature = "cli")]
 pub(crate) use workspace::{Agreements, Bindings, ROOT, billing_scope};
 pub use workspace::{ScheduledAudit, Workspace};

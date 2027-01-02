@@ -8,7 +8,7 @@ use std::{
 use jiff::civil::Date;
 use serde::Serialize;
 
-use super::{SubscriptionIndex, figma_tenant, workspace::Bindings};
+use super::{SubscriptionIndex, workspace::Bindings};
 use crate::apps::{CATALOG_VERSION, EvidenceDate, Profile, SourceKind, evidence::Owner};
 use crate::people::ScheduledDay;
 use crate::{Config, config::BillingModel};
@@ -143,23 +143,12 @@ impl<'a> CollectionPlan<'a> {
         let mut index = SubscriptionIndex::default();
         for (key, (p, agreement)) in settings {
             let native = p.config.as_deref().map(&config).transpose()?;
-            let mut scope = p.scope();
-            if let Some(cfg) = &native {
-                scope.account = figma_tenant(cfg, scope.account)?;
-                p.check_figma_activity(cfg)?;
-            }
-            index.include_profile(scope, p.policy.as_ref(), p.contract.as_ref())?;
-            for (addon, link) in &p.required_by {
-                let (dependent, _) = settings.get(addon).ok_or("missing linked add-on profile")?;
-                p.dependent_settings(link, dependent)?;
-            }
+            index.include_settings(p, native.as_ref())?;
+            p.check_saved_links(settings, native.as_ref())?;
             let policy = p.policy.as_ref();
             let mut row = ProfileSources {
                 application: &p.application,
-                plan: policy
-                    .map(|p| p.plan.as_str())
-                    .or_else(|| native.as_ref()?.figma_plan().map(|plan| plan.as_str()))
-                    .unwrap_or("unknown"),
+                plan: p.declared_plan(native.as_ref()),
                 owner: policy.map(|p| p.owner),
                 figma_mode: native.as_ref().map(|cfg| cfg.mode().as_str()),
                 inventory: p.inventory_source(),

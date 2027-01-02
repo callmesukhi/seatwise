@@ -5469,7 +5469,20 @@ For example, the demo's prepaid subscription has USD 270 of potential annual sav
 
 ## Contracts and deadlines
 
-Use `seatwise contracts list` and `seatwise renewals --within 90` from the private directory. An optional `[renewal]` table on a standalone profile or shared agreement records a quoted `date` and `notice_days` (0–730). Deadlines are calendar days, not business days. Passed deadlines stay visible; renewals are never assumed.
+Choose **5** or run `seatwise contracts` in the private directory to review saved prices, quantities and notice deadlines. You can do this before collecting inventories. Seatwise checks the subscription profiles, linked add-ons, shared agreements and Figma policies (including effective tenants) before listing any terms. Missing or inconsistent settings stop the listing without a partial register. This does not check vendor permissions, assignment counts or invoices.
+
+```sh
+seatwise contracts list --json
+seatwise contracts list --export terms.json
+```
+
+`--json` prints the register. `--export` creates a new private `.json` file without overwriting and prints only a summary unless combined with `--json`. Both require at least one profile. Keep the output private: it includes local names and negotiated rates, but not vendor account fields, source paths, individual activity or provider settings.
+
+In `contract_register` v1, `profiles` is keyed by local profile name. Check `pricing.source` (`mapped` or `figma`) before reading `pricing.tiers`. Prices are in hundredths of the named currency. `pricing: null` means unknown, not free. Figma View costs zero and has no purchased quantity. For paid seats, `purchased: 0` is explicit zero stock; per-assignment billing has no purchased quantity. A license release term does not authorize an access change.
+
+For a profile with an `agreement`, look up that ID in `agreements` for the shared floor, fee, commitments and renewal. Member rates are not separate invoices. `contracts`, `without_pricing` and `without_renewal` count each standalone subscription and each shared agreement once. The register covers saved subscription profiles, not separate [aggregate quantity comparisons](#compare-contract-quantities).
+
+Use `seatwise renewals --within 90` to filter deadlines. An optional `[renewal]` table on a standalone profile or shared agreement records a quoted `date` and `notice_days` (0–730). `notice_deadline` uses calendar days, not business days: 60 days before 2028-01-01 is 2027-11-02. Passed deadlines stay visible; renewals are never assumed.
 
 Check renewal notices independently of an audit, even before a roster arrives:
 

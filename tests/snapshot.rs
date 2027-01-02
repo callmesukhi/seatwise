@@ -6,6 +6,52 @@ use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
 use seatwise::apps::verification::{Coverage, Snapshot};
 
 #[test]
+fn contract_register_needs_native_settings_but_not_usage_or_assignments() {
+    use seatwise::apps::portfolio::{Pricing, Workspace};
+
+    let training = (
+        "seatwise.d/training.toml",
+        include_bytes!("../examples/custom.toml").as_slice(),
+    );
+    let design = (
+        "seatwise.d/design.toml",
+        b"version=1\napplication='figma'\nworkspace='studio'\nconfig='policy.toml'".as_slice(),
+    );
+    assert!(
+        Workspace::from_files([training, design])
+            .unwrap()
+            .contract_register()
+            .is_err()
+    );
+    let policy = b"figma_plan='organization'\n[billing]\ncurrency='CAD'\nmodel='per_assignment'\nmonthly_price_cents={full=700,dev=500,collab=100}";
+    let workspace = Workspace::from_files([training, design, ("policy.toml", policy)]).unwrap();
+    let register = workspace.contract_register().unwrap();
+    let Some(Pricing::Figma {
+        currency, tiers, ..
+    }) = &register.profiles["design"].pricing
+    else {
+        panic!("expected native billing")
+    };
+    assert_eq!(currency, "CAD");
+    assert_eq!(tiers["Full"].monthly_cents, 700);
+    assert!(tiers.values().all(|rate| rate.purchased.is_none()));
+    let row = &register.profiles["training"];
+    let Some(Pricing::Mapped(terms)) = &row.pricing else {
+        panic!("expected mapped billing")
+    };
+    assert_eq!(terms.tiers["pro"].purchased, Some(5));
+    assert_eq!(row.notice_deadline.as_deref(), Some("2027-11-02"));
+    assert_eq!(
+        (
+            register.contracts,
+            register.without_pricing,
+            register.without_renewal
+        ),
+        (2, 0, 1)
+    );
+}
+
+#[test]
 fn reviewed_quantities_find_the_spare_seat_without_choosing_a_person() {
     use seatwise::apps::portfolio::Workspace;
 

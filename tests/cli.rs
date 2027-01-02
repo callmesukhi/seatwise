@@ -14710,6 +14710,7 @@ fn figma_profiles_reject_conflicting_tenants_on_setup_and_after_policy_changes()
     .unwrap();
     for args in [
         &["app", "check", "figma", "--json"][..],
+        &["contracts", "list", "--json", "--export", "report.json"],
         &["audit", "--app", "figma", "--export", "report.json"],
         &["audit", "--all", "--export", "report.json"],
         &[
@@ -14874,6 +14875,12 @@ fn included_assignments_are_not_purchases_or_discount_band_units() {
     assert_eq!(stock["additional_needed"], 0);
     let list = run_in(&dir.0, &["contracts", "list"]);
     assert!(text(&list.stdout).contains("first 2 included"));
+    let register: serde_json::Value =
+        serde_json::from_slice(&run_in(&dir.0, &["contracts", "list", "--json"]).stdout).unwrap();
+    let basic = &register["profiles"]["training"]["pricing"]["tiers"]["basic"];
+    assert_eq!(basic["included"], 2);
+    assert_eq!(basic["bands"][0]["monthly_cents"], 400);
+    assert_eq!(basic["planned_additions"], 2);
     for invalid in [
         terms.replace("included = 2", "included = 6"),
         terms.replace("included = 2", "included = 2, minimum = 1"),
@@ -15277,6 +15284,145 @@ tiers.standard = { monthly_cents = 3000 }
         .unwrap();
     }
     dir
+}
+
+#[test]
+fn contract_register_lists_shared_terms_once_and_native_stock_without_inventories() {
+    use serde_json::{Value, json};
+
+    let dir = shared_agreement("contract-register");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let profiles = dir.0.join("seatwise.d");
+    for file in ["east.csv", "west.csv"] {
+        fs::remove_file(dir.0.join(file)).unwrap();
+    }
+    fs::write(
+        profiles.join("training.toml"),
+        include_str!("../examples/connector.toml"),
+    )
+    .unwrap();
+    fs::write(
+        profiles.join("design.toml"),
+        "version=1\napplication='figma'\nworkspace='studio'\nconfig='private.toml'\ninbox='people'",
+    )
+    .unwrap();
+    fs::write(dir.0.join("private.toml"), format!("{DIRECT}\n{PREPAID}")).unwrap();
+    let args = ["contracts", "list", "--json", "--export", "terms.json"];
+    let output = run(&args);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let path = dir.0.join("terms.json");
+    let original = fs::read(&path).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&original).unwrap(), report);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+    }
+    assert_eq!(report["kind"], "contract_register");
+    assert_eq!(report["version"], 1);
+    assert_eq!(report["contracts"], 3);
+    assert_eq!(report["without_pricing"], 1);
+    assert_eq!(report["without_renewal"], 2);
+    let rows = &report["profiles"];
+    assert_eq!(rows.as_object().unwrap().len(), 4);
+    assert_eq!(rows["training"]["pricing"], Value::Null);
+    assert_eq!(rows["design"]["plan"], "enterprise");
+    let figma = &rows["design"]["pricing"];
+    assert_eq!(figma["source"], "figma");
+    assert_eq!(
+        figma["tiers"]["Full"],
+        json!({"monthly_cents":2450,"purchased":8})
+    );
+    assert_eq!(
+        figma["tiers"]["View"],
+        json!({"monthly_cents":0,"purchased":null})
+    );
+    assert_eq!(rows["east"]["pricing"]["tiers"]["basic"]["purchased"], 0);
+    assert_eq!(rows["west"]["pricing"]["model"], "per_assignment");
+    for key in ["east", "west"] {
+        assert_eq!(rows[key]["agreement"], "suite");
+        assert!(rows[key]["renewal"].is_null() && rows[key]["notice_deadline"].is_null());
+    }
+    assert_eq!(report["agreements"].as_object().unwrap().len(), 1);
+    let suite = &report["agreements"]["suite"];
+    assert_eq!(suite["fixed_monthly_cents"], 500);
+    assert_eq!(suite["renewal"]["notice_days"], 60);
+    assert_eq!(suite["notice_deadline"], "2027-11-02");
+    let screen = text(&run(&["contracts"]).stdout);
+    assert_eq!(screen, text(&run(&["contracts", "list"]).stdout));
+    assert_eq!(screen.matches("give notice by 2027-11-02").count(), 1);
+    assert!(screen.contains("Full: 2450 cents/month | purchased 8"));
+    for private in [
+        "demo-team",
+        "private.toml",
+        "allowed_user_ids",
+        "tenant_id",
+        "123",
+        "last_login",
+        ".csv",
+        "@",
+    ] {
+        assert!(
+            !screen.contains(private) && !report.to_string().contains(private),
+            "{private}"
+        );
+    }
+    for invalid in [
+        args,
+        ["contracts", "list", "--json", "--export", "rates.csv"],
+    ] {
+        let refused = run(&invalid);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(refused.stdout.is_empty());
+    }
+    assert_eq!(fs::read(path).unwrap(), original);
+    assert!(!dir.0.join("rates.csv").exists());
+}
+
+#[test]
+fn contract_listing_validates_all_effective_tenants_before_disclosing_any_terms() {
+    let dir = Workspace::new("contract-tenants");
+    let profiles = dir.0.join("seatwise.d");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    assert!(text(&run(&["contracts"]).stdout).contains("No profiles"));
+    let empty = run(&["contracts", "list", "--json", "--export", "terms.json"]);
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(empty.stdout.is_empty() && !dir.0.join("terms.json").exists());
+    fs::create_dir(&profiles).unwrap();
+    fs::copy("examples/custom.toml", profiles.join("training.toml")).unwrap();
+    for key in ["west", "zeta"] {
+        fs::write(
+            profiles.join(format!("{key}.toml")),
+            format!("version=1\napplication='figma'\nworkspace='{key}'\nconfig='{key}.toml'"),
+        )
+        .unwrap();
+    }
+    fs::write(dir.0.join("west.toml"), DIRECT).unwrap();
+    for policy in [None, Some("token='private@example.com'"), Some(DIRECT)] {
+        if let Some(contents) = policy {
+            fs::write(dir.0.join("zeta.toml"), contents).unwrap();
+        }
+        for args in [
+            &["contracts"][..],
+            &["contracts", "list", "--json", "--export", "terms.json"],
+        ] {
+            let output = run(args);
+            assert_eq!(output.status.code(), Some(1));
+            assert!(output.stdout.is_empty() && !dir.0.join("terms.json").exists());
+            assert!(!text(&output.stderr).contains("private@"));
+        }
+    }
+    fs::write(dir.0.join("zeta.toml"), DIRECT.replace("123", "456")).unwrap();
+    let saved = run(&["contracts", "list", "--export", "terms.json"]);
+    assert!(saved.status.success(), "{}", text(&saved.stderr));
+    assert!(!text(&saved.stdout).contains("training"));
+    let terms: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.0.join("terms.json")).unwrap()).unwrap();
+    let profile = &terms["profiles"]["training"];
+    assert_eq!(profile["pricing"]["discount_bps"], 1000);
+    assert_eq!(profile["pricing"]["tiers"]["pro"]["maximum"], 10);
+    assert_eq!(profile["notice_deadline"], "2027-11-02");
 }
 
 #[test]

@@ -1912,6 +1912,8 @@ fn saved_workspace_requires_the_named_addon_even_if_its_scope_exists() {
     assert_eq!(setup.profiles["base"].supplements, ["required_by"]);
     assert_eq!(setup.profiles["assistant"].inventory, None);
     assert!(workspace(&[base]).unwrap().collection_plan().is_err());
+    assert!(workspace(&[base]).unwrap().contract_register().is_err());
+    assert_eq!(incomplete.contract_register().unwrap().contracts, 2);
     let inventory = "account,user_id,email,license,protected,assigned_on,last_active\n\
         tenant-1,u1,lee@example.com,pro,false,2020-01-01,2021-01-01\n";
     let extra = inventory.replace(",pro,", ",copilot,");
@@ -4809,6 +4811,7 @@ fn microsoft_suite_consolidates_only_distinct_same_day_native_editions() {
             .all(|s| s.currency.is_none())
     );
     assert_eq!(both.renewals(day, None).unwrap().missing.len(), 2);
+    assert_eq!(both.contract_register().unwrap().without_pricing, 2);
     assert!(both.check_scheduled(day, None, None).unwrap().ready());
     let scheduled = both.scheduled(day).unwrap();
     assert!(scheduled.needs_attention && !scheduled.summary_json.contains(&b'@'));
@@ -8586,6 +8589,12 @@ fn workspace_editions_share_one_invoice_and_notice_without_loading_licenses() {
     assert!(incompatible.collection_plan().is_err());
     let dates = saved.renewals(day, Some(0)).unwrap();
     assert_eq!((dates.profiles, dates.notices.len()), (2, 1));
+    let register = saved.contract_register().unwrap();
+    assert_eq!((register.profiles.len(), register.contracts), (2, 1));
+    assert_eq!(
+        register.agreements["suite"].notice_deadline.as_deref(),
+        Some("2026-12-20")
+    );
     assert!(saved.audit(day).is_err());
     let invoice = b"application,workspace,month,currency,baseline_cents,paid_cents,confirmed\n\
         agreement,suite,2026-11,USD,3900,3700,true\n";

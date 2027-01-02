@@ -17,8 +17,15 @@ const MAX_SCOPE_MIB: u64 = 16;
 /// Local contract operations.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum ContractCommand {
-    /// Show the terms saved in each profile.
-    List,
+    /// List saved prices, commitments and deadlines without reading inventories.
+    List {
+        /// Print the private contract register as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Save the register to a new private .json file.
+        #[arg(long)]
+        export: Option<PathBuf>,
+    },
     /// Compare selected device, workforce and credit contracts without combining units.
     Capacity(super::capacity::Overview),
     /// Group a saved portfolio's forecasts by notice deadline, without opening current profiles.

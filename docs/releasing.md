@@ -67,6 +67,7 @@ The Microsoft 365 example must reject an omitted assignment path, then count six
 
 The same E3/E5 pair must appear as one Microsoft 365 entry in `report --all --by-application --json`, with two unpriced subscriptions and no local profile keys or tenant identifiers. The offline `app microsoft-licenses` preflight must reject an incorrect holder count. Comparing two licensing snapshots must detect a changed disabled plan on the protected administrator without disclosing the plan or principal.
 The Sales Navigator Advanced Plus example must reject a revoked license, reconcile five active assignments and distinguish one inactive holder from onboarding and coverage reviews without disclosing seat identifiers.
+`contracts list --json --export register.json` must show the same private terms in both outputs, with five East and four West Pro seats, one shared fee of 1000 cents and a 2027-11-02 notice deadline.
 `contracts outlook` on the shared invoice summary must place both subscriptions and one invoice in the same notice window, preserving the entire USD forecast without the local agreement ID.
 Check `--by-application` HTML from the same report and its single-run history byte for byte. The pooled comparison should show the USD 120 decline in annual renewal opportunity, not actual expenditure. Neither grouped dashboard should contain local profile or agreement names.
 

@@ -57,7 +57,11 @@ const COMMON: &[Task] = &[
         "Investigate manual reviews without emails",
         "Follow up on missing evidence",
     ),
-    ("5", "View contract terms", "Check pricing and commitments"),
+    (
+        "5",
+        "View contract terms",
+        "Check pricing, purchased seats, commitments and renewal deadlines",
+    ),
     (
         "6",
         "Review renewal deadlines",

@@ -697,7 +697,10 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         Command::Contracts {
             command: Some(ContractCommand::TrueUp { app, peaks, export }),
         } => apps::invoices::true_up(ui, app, peaks, export.as_deref()),
-        Command::Contracts { .. } => apps::contracts(ui),
+        Command::Contracts {
+            command: Some(ContractCommand::List { json, export }),
+        } => apps::contracts(ui, *json, export.as_deref()),
+        Command::Contracts { command: None } => apps::contracts(ui, false, None),
         Command::Renewals {
             within,
             export,

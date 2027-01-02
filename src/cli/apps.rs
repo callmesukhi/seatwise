@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -16,8 +16,8 @@ use crate::apps::contracts::Agreement;
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::grants::{FlatSource, Source as GrantSource};
 use crate::apps::portfolio::{
-    Agreements, Bindings, CollectionPlan, FollowUp, MappedPin, Notices, Proposal, ROOT,
-    SchedulePins, Summary,
+    Agreements, Bindings, CollectionPlan, ContractRegister, FollowUp, MappedPin, Notices, Pricing,
+    Proposal, ROOT, SchedulePins, Summary,
     document::NOTICE_WINDOW,
     figma_tenant,
     handoff::{audit_record, records_report},
@@ -2537,10 +2537,12 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
     Ok(())
 }
 
+fn saved_policy(path: &Path) -> std::result::Result<crate::Config, &'static str> {
+    crate::Config::load(path).map_err(|_| "cannot read or validate a saved Figma policy")
+}
+
 fn collection_plan(settings: &Bindings) -> Result<CollectionPlan<'_>> {
-    Ok(CollectionPlan::from_profiles(settings, |path| {
-        crate::Config::load(path).map_err(|_| "cannot read or validate a saved Figma policy")
-    })?)
+    Ok(CollectionPlan::from_profiles(settings, saved_policy)?)
 }
 
 fn show_google_licenses(ui: &mut Terminal<'_>, key: &str, limit: usize) -> Result<()> {
@@ -3588,7 +3590,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                     writeln!(ui.out, "Private portfolio report saved.")?;
                 }
             }
-            "5" => contracts(ui)?,
+            "5" => contracts(ui, false, None)?,
             "36" => capacity::guided_overview(ui)?,
             "6" => {
                 let path = ui.prompt("New private .ics or .json path (Enter for screen only, :outlook for a saved audit):")?;
@@ -4609,35 +4611,90 @@ pub(super) fn audit_profile(
     Ok(())
 }
 
-pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
-    let mut listed = BTreeSet::new();
-    for (key, (p, shared)) in billing_profiles()? {
-        if let Some(terms) = shared {
-            if listed.insert(terms.id.clone()) {
-                writeln!(
-                    ui.out,
-                    "Agreement {} | {} | {} subscriptions | shared floor {} then fixed {} cents/month",
-                    terms.id,
-                    terms.currency,
-                    terms.members.len(),
-                    terms.minimum_monthly_cents,
-                    terms.fixed_monthly_cents
-                )?;
-                agreements::show_commitment(ui, &terms)?;
-            }
+fn show_renewal(
+    ui: &mut Terminal<'_>,
+    renewal: Option<&apps::contracts::Renewal>,
+    deadline: Option<&str>,
+) -> Result<()> {
+    if let Some((terms, deadline)) = renewal.zip(deadline) {
+        writeln!(
+            ui.out,
+            "  Renewal {} | {} days' notice | give notice by {deadline}",
+            terms.date, terms.notice_days
+        )?;
+    } else {
+        writeln!(ui.out, "  No renewal terms configured")?;
+    }
+    Ok(())
+}
+
+pub(super) fn contracts(ui: &mut Terminal<'_>, json: bool, export: Option<&Path>) -> Result<()> {
+    let settings = billing_profiles()?;
+    if settings.is_empty() {
+        if json || export.is_some() {
+            return Err("no application profiles; run `seatwise app` first".into());
+        }
+        return list(ui, &[]);
+    }
+    let report = ContractRegister::from_profiles(&settings, saved_policy)?;
+    if let Some(path) = export {
+        export_json(path, &report)?;
+    }
+    if json {
+        writeln!(ui.out, "{}", serde_json::to_string(&report)?)?;
+        return Ok(());
+    }
+    writeln!(
+        ui.out,
+        "Saved terms | {} subscriptions | {} contracts | {} without pricing | {} without renewal terms",
+        report.profiles.len(),
+        report.contracts,
+        report.without_pricing,
+        report.without_renewal
+    )?;
+    if export.is_some() {
+        writeln!(ui.out, "Private contract register saved.")?;
+        return Ok(());
+    }
+    for shared in report.agreements.values() {
+        let terms = shared.terms;
+        writeln!(
+            ui.out,
+            "Agreement {} | {} | {} subscriptions | shared floor {} then fixed {} cents/month",
+            terms.id,
+            terms.currency,
+            terms.members.len(),
+            terms.minimum_monthly_cents,
+            terms.fixed_monthly_cents
+        )?;
+        agreements::show_commitment(ui, terms)?;
+        show_renewal(
+            ui,
+            terms.renewal.as_ref(),
+            shared.notice_deadline.as_deref(),
+        )?;
+    }
+    for (key, p) in report.profiles {
+        writeln!(
+            ui.out,
+            "{key} | {}/{} | plan {}",
+            p.application, p.workspace, p.plan
+        )?;
+        if let Some(id) = p.agreement {
             writeln!(
                 ui.out,
-                "{key} contributes to agreement {} (one combined invoice)",
-                terms.id
+                "{key} contributes to agreement {id} (one combined invoice)"
             )?;
+        } else {
+            show_renewal(ui, p.renewal, p.notice_deadline.as_deref())?;
         }
-        if let Some(c) = p.contract {
+        if let Some(Pricing::Mapped(c)) = p.pricing {
             writeln!(
                 ui.out,
                 "{key} | {} | {:?} | {} bps discount | fixed {} cents/month",
                 c.currency, c.model, c.discount_bps, c.fixed_monthly_cents
             )?;
-            for (tier, t) in c.tiers {
+            for (tier, t) in &c.tiers {
                 if t.unlimited {
                     writeln!(ui.out, "  {tier}: free and unlimited | no purchased stock")?;
                     continue;
@@ -4657,7 +4714,7 @@ pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
                     t.purchased
                         .map_or("per assignment".into(), |n| n.to_string())
                 )?;
-                for band in t.bands {
+                for band in &t.bands {
                     writeln!(
                         ui.out,
                         "    After {} units: {} cents/month per additional unit",
@@ -4667,8 +4724,14 @@ pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
                 if t.planned_additions > 0 {
                     writeln!(ui.out, "    Planned additions: {}", t.planned_additions)?;
                 }
+                if t.access_loss_releases_license {
+                    writeln!(
+                        ui.out,
+                        "    Access loss releases a license under the saved terms, not permission to act"
+                    )?;
+                }
             }
-            for (key, meter) in c.meters {
+            for (key, meter) in &c.meters {
                 writeln!(
                     ui.out,
                     "  {key} ({:?}): {} included, {} cents per started block of {}",
@@ -4680,7 +4743,7 @@ pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
                 "  Discounted seat spend floor: {} cents/month",
                 c.minimum_monthly_cents
             )?;
-            if let Some(terms) = c.commitment {
+            if let Some(terms) = &c.commitment {
                 writeln!(
                     ui.out,
                     "  Combined billable seats ({}): minimum {} | maximum {} | shortfall {} cents per missing seat/month before discount",
@@ -4690,20 +4753,20 @@ pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
                     terms.shortfall_monthly_cents
                 )?;
             }
-            if let Some(p) = c.proration {
+            if let Some(p) = &c.proration {
                 writeln!(
                     ui.out,
                     "  Top-up proration: {} of {} days",
                     p.remaining_days, p.period_days
                 )?;
             }
-            if let Some(terms) = c.true_up {
+            if let Some(terms) = &c.true_up {
                 writeln!(
                     ui.out,
                     "  {:?} peak billing from {}",
                     terms.frequency, terms.start
                 )?;
-                for (tier, rate) in terms.tiers {
+                for (tier, rate) in &terms.tiers {
                     writeln!(
                         ui.out,
                         "    {tier}: {} opening seats | {} net cents/year per extra seat",
@@ -4711,25 +4774,23 @@ pub(super) fn contracts(ui: &mut Terminal<'_>) -> Result<()> {
                     )?;
                 }
             }
-        } else if let Some(path) = p.config {
-            let config = figma_config(&path, p.account.as_deref())?;
-            if let Some(billing) = config.billing() {
-                writeln!(
-                    ui.out,
-                    "{key} | {} | {:?}",
-                    billing.currency(),
-                    billing.model()
-                )?;
-                for seat in crate::Seat::ALL {
-                    writeln!(
-                        ui.out,
-                        "  {seat}: {} cents/month",
-                        billing.monthly_price_cents(seat)
-                    )?;
+        } else if let Some(Pricing::Figma {
+            currency,
+            model,
+            tiers,
+        }) = p.pricing
+        {
+            writeln!(ui.out, "{key} | {currency} | {model:?}")?;
+            for seat in crate::Seat::ALL {
+                let rate = &tiers[seat.as_str()];
+                write!(ui.out, "  {seat}: {} cents/month", rate.monthly_cents)?;
+                if let Some(stock) = rate.purchased {
+                    write!(ui.out, " | purchased {stock}")?;
                 }
-            } else {
-                writeln!(ui.out, "{key} | no Figma billing configured")?;
+                writeln!(ui.out)?;
             }
+        } else if p.application == "figma" {
+            writeln!(ui.out, "{key} | no Figma billing configured")?;
         } else {
             writeln!(ui.out, "{key} | no pricing configured")?;
         }
