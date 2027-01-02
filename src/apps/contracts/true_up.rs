@@ -107,7 +107,7 @@ impl TrueUp {
 }
 
 impl Contract {
-    /// Reconcile all closed periods of the configured term from a complete vendor peak CSV.
+    /// Reconcile all closed periods of the configured term from a complete vendor peak CSV up to 64 MiB.
     /// `today` is the UTC run date, not a roster date. Coverage never falls after a lower peak.
     pub fn settle_peaks(
         &self,
@@ -127,7 +127,7 @@ impl Contract {
             .map(|(key, t)| (key, t.opening))
             .collect();
         let mut peaks = BTreeMap::new();
-        for row in csv::Reader::from_reader(readings).deserialize::<Peak>() {
+        for row in super::statement_csv(readings).deserialize::<Peak>() {
             let row = row.map_err(|_| "invalid peak statement CSV")?;
             if row.application != application
                 || row.workspace != workspace
@@ -214,6 +214,15 @@ mod tests {
         assert_eq!(
             settle(date(2024, 2, 29), input).unwrap()[0].charge_cents,
             902
+        );
+        // A complete, valid prefix must not hide excess bytes in a streamed statement.
+        let oversized = input
+            .as_bytes()
+            .chain(std::io::repeat(b'\n').take(64 * 1024 * 1024));
+        assert!(
+            contract
+                .settle_peaks("custom", "sample", date(2024, 2, 29), oversized)
+                .is_err()
         );
         let two = format!("{input}custom,sample,USD,2024-02-29,2024-05-30,pro,5\n");
         assert!(settle(date(2024, 5, 29), &two).is_err());

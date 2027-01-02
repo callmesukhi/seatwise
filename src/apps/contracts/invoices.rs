@@ -351,7 +351,7 @@ fn check_headers(csv: &mut csv::Reader<impl Read>) -> Result<(), &'static str> {
 /// `None` reports only months present in the file. A window such as
 /// `Some("2025-01"..="2025-12")` includes all intervening months, accepts a
 /// header-only file, and rejects invoices outside the requested period.
-/// Reports are limited to 100,000 month/currency groups.
+/// The CSV is limited to 64 MiB and the report to 100,000 month/currency groups.
 pub fn reconcile(
     subscriptions: &[Subscription],
     input: impl Read,
@@ -382,7 +382,7 @@ pub fn reconcile(
 /// tile the requested completed UTC months, with no gaps or overlaps.
 /// Replay checks the saved bindings, not today's application or plan eligibility.
 /// Check each snapshot's origin and effective dates independently.
-/// The same report size limit applies as for [`reconcile`].
+/// The same CSV and report size limits apply as for [`reconcile`].
 pub fn reconcile_history(
     snapshots: &[Snapshot],
     input: impl Read,
@@ -474,7 +474,7 @@ fn coverage<'a>(
             .collect::<BTreeMap<_, _>>())
     };
     let mut results = Months::new();
-    let mut csv = csv::Reader::from_reader(input);
+    let mut csv = super::statement_csv(input);
     check_headers(&mut csv)?;
     if let Some(range) = months {
         let mut month = completed_month(range.start(), today)?;

@@ -6,17 +6,24 @@ use std::path::Path;
 
 const SETTINGS_MIB: u64 = 1;
 
-struct BoundedFile {
-    file: io::Take<File>,
+struct BoundedReader<R> {
+    input: io::Take<R>,
     max_mib: u64,
 }
 
-impl Read for BoundedFile {
+pub(crate) fn bounded_reader(input: impl Read, max_mib: u64) -> impl Read {
+    BoundedReader {
+        input: input.take(max_mib * 1024 * 1024 + 1),
+        max_mib,
+    }
+}
+
+impl<R: Read> Read for BoundedReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let count = self.file.read(buf)?;
+        let count = self.input.read(buf)?;
         // A file can grow after the metadata check. Never return EOF at a
         // valid CSV boundary when the file actually contains more records.
-        if self.file.limit() == 0 {
+        if self.input.limit() == 0 {
             return Err(io::Error::other(format!(
                 "file exceeds {} MiB",
                 self.max_mib
@@ -37,10 +44,7 @@ pub(crate) fn open_artifact(path: &Path, kind: &str, max_mib: u64) -> io::Result
         ));
     }
     let file = File::open(path).map_err(cannot_open)?;
-    Ok(BoundedFile {
-        file: file.take(limit + 1),
-        max_mib,
-    })
+    Ok(bounded_reader(file, max_mib))
 }
 
 pub(crate) fn read_settings(path: &Path) -> io::Result<String> {

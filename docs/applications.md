@@ -5747,6 +5747,8 @@ With a pooled commitment, portfolio JSON v5 and preview v3 include the counts in
 
 ### Metered charges
 
+Meter readings, peak-seat statements and paid invoices each require a regular CSV file of at most 64 MiB. Seatwise rejects oversized statements instead of pricing a partial file. For large invoice histories, split by complete months and reconcile each period separately.
+
 For active-user or consumption charges, configure the meters during guided pricing or add `usage = "usage.csv"` **above all tables** in a mapped profile and append, for example:
 
 ```toml

@@ -16,6 +16,10 @@ pub mod invoices;
 mod true_up;
 pub use true_up::{Frequency, PeakRate, Settlement, TrueUp};
 
+fn statement_csv(input: impl Read) -> csv::Reader<impl Read> {
+    csv::Reader::from_reader(crate::artifact::bounded_reader(input, super::EVIDENCE_MIB))
+}
+
 /// Renewal date and advance notice for a subscription or shared agreement.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -482,7 +486,7 @@ impl Contract {
             .map_err(PricingError::message)
     }
 
-    /// Price the preceding complete month's measured units alongside the seat projection.
+    /// Price the preceding complete month's measured units (CSV up to 64 MiB) alongside the seat projection.
     /// An assignment change alone never predicts a change in measured usage.
     pub fn project_with_usage(
         &self,
@@ -511,7 +515,7 @@ impl Contract {
             consumption_cents: 0,
         };
         let mut remaining = self.meters.iter().collect::<BTreeMap<_, _>>();
-        let mut csv = csv::Reader::from_reader(readings);
+        let mut csv = statement_csv(readings);
         for row in csv.deserialize::<Reading>() {
             let row = row.map_err(|_| "invalid metered usage CSV")?;
             let meter = remaining

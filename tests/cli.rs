@@ -15658,6 +15658,31 @@ fn measured_charges_use_prior_month_blocks_and_never_inflate_license_savings() {
 }
 
 #[test]
+fn financial_statements_must_be_regular_files_within_the_evidence_limit() {
+    let dir = mapped_workspace("statement-limits");
+    let path = dir.0.join("seatwise.d/training.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("{config}\n[contract.true_up]\nstart='2024-01-01'\nfrequency='annual'\ntiers.pro={{opening=5,annual_cents=21600}}\n")).unwrap();
+    fs::File::create(dir.0.join("oversized.csv"))
+        .unwrap()
+        .set_len(64 * 1024 * 1024 + 1)
+        .unwrap();
+    for command in [
+        vec!["contracts", "true-up", "--app", "training", "--peaks"],
+        vec!["contracts", "reconcile", "--invoices"],
+    ] {
+        for source in ["seatwise.d", "oversized.csv"] {
+            let mut args = command.clone();
+            args.extend([source, "--export", "totals.json"]);
+            let output = run_in(&dir.0, &args);
+            assert!(!output.status.success() && output.stdout.is_empty());
+            assert!(text(&output.stderr).contains("regular file of at most 64 MiB"));
+            assert!(!dir.0.join("totals.json").exists());
+        }
+    }
+}
+
+#[test]
 fn peak_true_up_preserves_high_water_counts_and_separates_charges_from_savings() {
     let dir = mapped_workspace("true-up");
     let path = dir.0.join("seatwise.d/training.toml");

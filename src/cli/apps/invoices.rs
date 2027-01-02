@@ -7,7 +7,9 @@ use clap::Subcommand;
 use serde_json::json;
 
 use super::{Result, Terminal, billing_profiles, export_json, load_config};
+use crate::apps::EVIDENCE_MIB;
 use crate::apps::contracts::invoices::{self, Snapshot, Subscription};
+use crate::artifact::open_artifact;
 use crate::cli::export::decimal;
 use crate::cli::managed::read_artifact;
 use crate::people::today;
@@ -164,7 +166,7 @@ pub(in crate::cli) fn true_up(
     let contract = profile
         .contract
         .ok_or("true-up requires a mapped prepaid contract")?;
-    let input = std::fs::File::open(peaks).map_err(|_| "cannot open peak statement CSV")?;
+    let input = open_artifact(peaks, "peak statement CSV", EVIDENCE_MIB)?;
     let rows = contract.settle_peaks(&profile.application, &profile.workspace, today(), input)?;
     let total = rows
         .iter()
@@ -234,7 +236,7 @@ pub(in crate::cli) fn reconcile(
     scopes: &[PathBuf],
     export: Option<&Path>,
 ) -> Result<()> {
-    let input = std::fs::File::open(invoices).map_err(|_| "cannot open invoice CSV")?;
+    let input = open_artifact(invoices, "invoice CSV", EVIDENCE_MIB)?;
     let (coverage, period) = if scopes.is_empty() {
         let report = invoices::reconcile(&subscriptions()?, input, today(), months)?;
         if let Some(path) = export {
