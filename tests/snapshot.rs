@@ -1219,6 +1219,26 @@ fn independent_figma_pin_covers_protected_and_excluded_people_across_deliveries(
         .check_schedule_with_figma_pin(day, schedule, None, None)
         .unwrap();
     assert_eq!(capture.figma_pin.as_deref(), Some(pin));
+    let individual = saved
+        .check_schedule_with_roster_pin(day, schedule, SchedulePins::default(), "first")
+        .unwrap();
+    assert_eq!(individual.roster_pin.as_deref(), Some(pin));
+    assert!(individual.figma_pin.is_none());
+    let mut guarded = files;
+    let pinned = format!("scheduled_roster_sha256='{pin}'\n{profile}");
+    guarded[0].1 = &pinned;
+    assert!(load(&guarded).scheduled(day).is_ok());
+    let changed = policy.replace("'Core'", "'Design'");
+    guarded[1].1 = &changed;
+    let drift = load(&guarded);
+    assert!(drift.audit(day).is_ok());
+    let check = drift.check_schedule(day, schedule).unwrap();
+    assert_eq!(check.profiles["first"], InputStatus::RosterMismatch);
+    assert_eq!(
+        check.scheduled_attention,
+        Err(CheckBlocker::FigmaContinuity)
+    );
+    assert!(drift.scheduled(day).is_err());
     let earlier = profile.replace("2026-01-31", "2026-01-30");
     let groups = directory
         .replace("2026-01-31", "2026-01-30")
@@ -2219,6 +2239,78 @@ fn collector_upgrade_compares_all_dates_but_never_relaxes_a_reviewed_mapping() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn saved_roster_is_local_to_a_subscription_and_separate_from_grant_continuity() {
+    use seatwise::apps::portfolio::{
+        CheckBlocker, InputStatus, MappedPin, Schedule, SchedulePins, Workspace,
+    };
+
+    let day = "2026-01-31".parse().unwrap();
+    let schedule = Schedule::default();
+    let settings = include_str!("../examples/connector.toml");
+    let grants = include_bytes!("../examples/connector.grants.csv");
+    let workspace = Workspace::from_files([
+        ("seatwise.d/workshop.toml", settings.as_bytes()),
+        ("joined.csv", JOINED),
+        ("examples/connector.grants.csv", grants.as_slice()),
+    ])
+    .unwrap();
+    let pin = workspace
+        .check_schedule_with_pin(day, schedule, None)
+        .unwrap()
+        .mapped_pin
+        .unwrap();
+    let guarded = format!("scheduled_roster_sha256='{pin}'\n{settings}");
+    let inputs = [
+        ("seatwise.d/workshop.toml", guarded.as_bytes()),
+        ("joined.csv", JOINED),
+        ("examples/connector.grants.csv", grants.as_slice()),
+    ];
+    let bound = Workspace::from_files(inputs).unwrap();
+    let ownership = "e1c04906c57fdc2dfdd9efd2a8d46cf0a978a7726bf99167a1d58c649b1540af";
+    bound
+        .run_schedule_with_ownership_pin(day, schedule, ownership)
+        .unwrap();
+    let capture = SchedulePins {
+        mapped: Some(MappedPin::Ownership(None)),
+        ..Default::default()
+    };
+    let pins = workspace
+        .check_schedule_with_roster_pin(day, schedule, capture, "workshop")
+        .unwrap();
+    assert_eq!(pins.ownership_pin.as_deref(), Some(ownership));
+    assert_eq!(pins.roster_pin.as_deref(), Some(pin.as_str()));
+    let unrelated = [
+        ("seatwise.d/other.toml", b"version=1\napplication='custom'\nworkspace='other'\ncsv='other.csv'\nas_of='2026-01-31'\n[policy]\nowner='manual'".as_slice()),
+        ("other.csv", b"email,license,assigned_on,protected,last_active\nkit@example.com,pro,2020-01-01,true,\n".as_slice()),
+    ];
+    let both = Workspace::from_files(inputs.into_iter().chain(unrelated)).unwrap();
+    assert!(both.scheduled(day).is_ok());
+    let capture_one =
+        |key| both.check_schedule_with_roster_pin(day, schedule, SchedulePins::default(), key);
+    assert_eq!(capture_one("workshop").unwrap().json()["roster_pin"], pin);
+    assert!(!capture_one("other").unwrap().ready());
+    assert!(capture_one("unknown").is_err());
+    let replacement = guarded.replace(&pin, ownership);
+    let mut updated = inputs;
+    updated[0].1 = replacement.as_bytes();
+    let changed = Workspace::from_files(updated.into_iter().chain(unrelated)).unwrap();
+    let check = changed.check_schedule(day, schedule).unwrap();
+    assert_eq!(check.profiles["workshop"], InputStatus::RosterMismatch);
+    assert_ne!(
+        check.profiles["other"],
+        InputStatus::UnidentifiedAssignments
+    );
+    assert_eq!(check.scheduled_attention, Err(CheckBlocker::Assignments));
+    assert!(changed.run_schedule(day, schedule).is_err());
+    assert!(changed.audit(day).is_ok());
+    let changed = Workspace::from_files(updated).unwrap();
+    let blocked = changed
+        .check_schedule_with_roster_pin(day, schedule, capture, "workshop")
+        .unwrap();
+    assert!(blocked.ownership_pin.is_none() && blocked.roster_pin.is_none() && !blocked.ready());
 }
 
 #[test]

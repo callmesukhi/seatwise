@@ -773,6 +773,14 @@ fn rebind(
 ) -> Result<()> {
     let app = profile.validate()?;
     ui.step("Set up a replacement subscription from scratch. No evidence, policies or commercial terms will transfer.")?;
+    if profile.scheduled_roster_sha256.is_some()
+        && !ui.confirm(
+            "The new workspace will not require the old roster. Continue?",
+            false,
+        )?
+    {
+        return Ok(());
+    }
     if profile.requires_directory_check()
         && !ui.confirm(
             "The replacement will not require the current IdP check. Continue?",
@@ -1071,12 +1079,52 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             " 20  Set or clear the production Salesforce My Domain label for optional reads"
         )?;
     }
+    let can_pin = if profile.config.is_some() {
+        profile.figma_directory.is_some()
+    } else {
+        profile.account.is_some()
+    };
+    if can_pin {
+        let action = if profile.scheduled_roster_sha256.is_some() {
+            "Replace or remove the required"
+        } else {
+            "Require a reviewed"
+        };
+        writeln!(
+            ui.out,
+            " 21  {action} roster for deliveries and scheduled audits"
+        )?;
+    }
     let setting = ui.prompt("Choose a setting (Enter to cancel):")?;
     let mut first_report = false;
     match setting.as_str() {
         "" => return Ok(()),
         "1" => source(ui, &mut profile)?,
         "20" if salesforce => salesforce_domain(ui, &mut profile)?,
+        "21" if can_pin => {
+            writeln!(ui.out, "Use this subscription's roster pin, not a delivery or portfolio pin. Verify the full roster independently before saving. Ordinary audits remain available for investigation.")?;
+            writeln!(ui.out, "Type :show to check all saved inventories and show this roster pin without changing settings.")?;
+            let saved = profile.scheduled_roster_sha256.is_some();
+            let pin = ui.prompt(if saved {
+                "Replacement roster SHA-256 (Enter to cancel, - to remove the requirement):"
+            } else {
+                "Reviewed roster SHA-256 (Enter to cancel):"
+            })?;
+            match pin.as_str() {
+                "" => return Ok(()),
+                ":show" => {
+                    let _ = super::portfolio::check_all(ui, false, super::portfolio::ScheduleFiles::default(), Some(key))?;
+                    return Ok(());
+                }
+                "-" if saved => {
+                    if !ui.confirm("Allow deliveries and scheduled audits without the saved roster check?", false)? {
+                        return Ok(());
+                    }
+                    profile.scheduled_roster_sha256 = None;
+                }
+                _ => profile.scheduled_roster_sha256 = Some(pin),
+            }
+        }
         "2" => {
             if let Some(id) = &profile.agreement {
                 super::Agreements::read()?.resolve(&profile)?;
@@ -2410,6 +2458,58 @@ mod tests {
             fs::remove_file(file).unwrap();
         }
         fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn saved_roster_edits_require_confirmation_and_preserve_the_backup() {
+        let dir = std::env::temp_dir().join(format!("seatwise-roster-edit-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("training.toml");
+        let original = format!(
+            "account='test'\n{}",
+            include_str!("../../../examples/custom.toml")
+        );
+        fs::write(&path, &original).unwrap();
+        let edit = |answers: &str| {
+            edit_file(
+                &mut Terminal {
+                    input: Some(&mut answers.as_bytes()),
+                    out: &mut Vec::new(),
+                    color: false,
+                },
+                "training",
+                &path,
+            )
+        };
+        let pin = "ab".repeat(32);
+        edit("21\n\n").unwrap();
+        assert!(edit("21\ninvalid\ny\n").is_err());
+        edit(&format!("21\n{pin}\n\n")).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        edit(&format!("21\n{pin}\ny\n")).unwrap();
+        let pinned = fs::read_to_string(&path).unwrap();
+        assert!(pinned.contains(&pin));
+        let files = || {
+            fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+        };
+        assert!(files().any(|p| fs::read_to_string(p).unwrap() == original));
+        edit("21\n-\n\n").unwrap();
+        edit("21\n-\ny\n\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), pinned);
+        edit("21\n-\ny\ny\n").unwrap();
+        assert!(
+            !fs::read_to_string(&path)
+                .unwrap()
+                .contains("scheduled_roster_sha256")
+        );
+        assert!(files().any(|p| fs::read_to_string(p).unwrap() == pinned));
+        for file in files() {
+            fs::remove_file(file).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

@@ -13,7 +13,6 @@ use super::{
     ScheduleChecks, ScheduleGuard, Summary, Terminal, collect, parse_date, profiles, read_artifact,
     summary_guard,
 };
-use crate::apps::portfolio::{MappedPin, SchedulePins};
 use crate::cli::{
     activity::{latest_delivery, trusted_inbox},
     write_private_file_as,
@@ -57,7 +56,7 @@ pub struct Population {
     /// Show a private assignment pin for this subscription. Requires --check-only and verified IDs.
     #[arg(long, requires = "check_only", conflicts_with = "expect_roster_pin")]
     show_roster_pin: bool,
-    /// Require this subscription's assignments to match a separately reviewed roster.
+    /// Require a reviewed roster in addition to any saved scheduled_roster_sha256.
     #[arg(long, value_name = "SHA256")]
     expect_roster_pin: Option<String>,
 }
@@ -177,29 +176,21 @@ impl Population {
         self.reference(&entries, None)
     }
 
-    fn pin_roster(&self) -> bool {
-        self.show_roster_pin || self.expect_roster_pin.is_some()
-    }
-
-    fn checks(&self, figma: bool) -> std::result::Result<ScheduleChecks, &'static str> {
-        if !self.pin_roster() {
-            return Ok(ScheduleChecks::default());
-        }
-        ScheduleChecks::new(
-            false,
-            SchedulePins {
-                mapped: (!figma).then_some(MappedPin::Assignments(None)),
-                figma: figma.then_some(None),
-                settings: None,
-            },
-        )
+    fn pin_roster(&self, profile: &Profile) -> bool {
+        self.show_roster_pin
+            || self.expect_roster_pin.is_some()
+            || profile.scheduled_roster_sha256.is_some()
     }
 
     fn compare(
         &self,
+        profile: &Profile,
         checks: &ScheduleChecks,
     ) -> std::result::Result<Option<String>, &'static str> {
-        let pin = self.pin_roster().then(|| checks.roster_pin()).transpose()?;
+        let pin = self
+            .pin_roster(profile)
+            .then(|| checks.roster_pin(profile))
+            .transpose()?;
         if self.expect_roster_pin.is_some() && self.expect_roster_pin != pin {
             return Err("roster pin mismatch; verify assignments before delivery");
         }
@@ -218,13 +209,14 @@ impl Population {
         }) {
             return Err(COUNT_MISMATCH);
         }
-        if !self.pin_roster() {
+        if !self.pin_roster(profile) {
             return Ok(None);
         }
         let policy = profile.policy.as_ref().ok_or("expected a mapped policy")?;
-        let mut checks = self.checks(false)?;
+        let mut checks = ScheduleChecks::default();
+        checks.track_roster(profile, true);
         checks.observe(profile.scope(), &policy.plan, rows, None);
-        self.compare(&checks)
+        self.compare(profile, &checks)
     }
 
     pub(in crate::cli::apps) fn display(
@@ -446,6 +438,7 @@ pub(in crate::cli::apps) fn destination<'a>(
     }
     let filename = format!("people-{as_of}.csv");
     let mut coverage = Coverage {
+        check_dependencies: true,
         grants: super::super::grants::Exports::for_delivery(),
         ..Coverage::default()
     };
@@ -517,6 +510,7 @@ struct Checked {
     summary: Summary,
     pin: String,
     roster_pin: Option<String>,
+    roster_checked: bool,
 }
 
 fn check(
@@ -529,7 +523,9 @@ fn check(
     let entries = profiles()?;
     let (profile, inbox, mut coverage) = destination(key, as_of, sources, &entries)?;
     let reference = population.reference(&entries, Some((&inbox, as_of)))?;
-    coverage.checks = population.checks(profile.config.is_some())?;
+    coverage
+        .checks
+        .track_roster(profile, population.pin_roster(profile));
     let inventory = Inventory {
         path: inbox.join(format!("people-{as_of}.csv")),
         as_of,
@@ -565,7 +561,7 @@ fn check(
     {
         return Err(COUNT_MISMATCH.into());
     }
-    let roster_pin = population.compare(&coverage.checks)?;
+    let roster_pin = population.compare(profile, &coverage.checks)?;
     // The review ID binds the evaluated inputs, not the resolved local inbox.
     let mut digest = Sha256::new();
     digest.update(b"seatwise-delivery-v1\0");
@@ -594,6 +590,8 @@ fn check(
         summary: entry.summary,
         pin: crate::hex_digest(pin),
         roster_pin,
+        roster_checked: population.expect_roster_pin.is_some()
+            || profile.scheduled_roster_sha256.is_some(),
     })
 }
 
@@ -612,7 +610,7 @@ impl Checked {
             if counts || self.roster_pin.is_some() {
                 report["version"] = 2.into();
                 report["counts_checked"] = counts.into();
-                report["roster_checked"] = options.population.expect_roster_pin.is_some().into();
+                report["roster_checked"] = self.roster_checked.into();
                 report["roster_pin"] = if options.population.show_roster_pin {
                     serde_json::json!(self.roster_pin)
                 } else {

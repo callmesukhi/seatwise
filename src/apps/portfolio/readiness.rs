@@ -14,7 +14,7 @@ use crate::apps::{CATALOG_VERSION, Profile, grants::ProviderAssignments};
 
 /// Additional requirements for [`super::Workspace::check_schedule`] and
 /// [`super::Workspace::run_schedule`]. The default requires fresh exports
-/// matching any per-profile `scheduled_day`.
+/// matching any per-profile `scheduled_day` and `scheduled_roster_sha256`.
 #[derive(Clone, Copy, Default)]
 pub struct Schedule<'a> {
     /// Require this exact export date in addition to any per-profile day.
@@ -87,6 +87,9 @@ struct PinSet {
     expected: Option<String>,
 }
 
+const MAPPED: &[u8] = b"seatwise-mapped-assignments-v1\0";
+const FIGMA: &[u8] = b"seatwise-figma-assignments-v1\0";
+
 impl PinSet {
     fn new(domain: &'static [u8], expected: Option<&str>) -> Result<Self, &'static str> {
         if expected.is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit())) {
@@ -100,9 +103,13 @@ impl PinSet {
     }
 
     fn digest(&self) -> String {
+        Self::hash(self.domain, &self.subscriptions)
+    }
+
+    fn hash<'a>(domain: &[u8], pins: impl IntoIterator<Item = &'a [u8; 32]>) -> String {
         let mut hash = Sha256::new();
-        hash.update(self.domain);
-        for pin in &self.subscriptions {
+        hash.update(domain);
+        for pin in pins {
             hash.update(pin);
         }
         crate::hex_digest(hash.finalize())
@@ -119,6 +126,17 @@ impl PinSet {
     }
 }
 
+struct Roster {
+    expected: Option<String>,
+    observed: Option<String>,
+}
+
+impl Roster {
+    fn matches(&self) -> bool {
+        self.observed.is_some() && (self.expected.is_none() || self.expected == self.observed)
+    }
+}
+
 /// Observe the same rows used for pricing. Never reread inputs or retain findings.
 #[derive(Default)]
 pub(crate) struct ScheduleChecks {
@@ -132,6 +150,7 @@ pub(crate) struct ScheduleChecks {
     figma: Option<PinSet>,
     settings: Option<PinSet>,
     incomplete_figma: BTreeSet<String>,
+    rosters: BTreeMap<(String, String), Roster>,
 }
 
 impl ScheduleChecks {
@@ -142,9 +161,7 @@ impl ScheduleChecks {
     ) -> Result<Self, &'static str> {
         let pin_ownership = matches!(requests.mapped, Some(MappedPin::Ownership(_)));
         let pins = match requests.mapped {
-            Some(MappedPin::Assignments(value)) => {
-                Some(PinSet::new(b"seatwise-mapped-assignments-v1\0", value)?)
-            }
+            Some(MappedPin::Assignments(value)) => Some(PinSet::new(MAPPED, value)?),
             Some(MappedPin::Ownership(value)) => {
                 Some(PinSet::new(b"seatwise-mapped-ownership-v1\0", value)?)
             }
@@ -156,7 +173,7 @@ impl ScheduleChecks {
             pins,
             figma: requests
                 .figma
-                .map(|value| PinSet::new(b"seatwise-figma-assignments-v1\0", value))
+                .map(|value| PinSet::new(FIGMA, value))
                 .transpose()?,
             settings: requests
                 .settings
@@ -164,6 +181,19 @@ impl ScheduleChecks {
                 .transpose()?,
             ..Self::default()
         })
+    }
+
+    // Workspace prepares every profile before any rows are evaluated. Capture
+    // must never replace a saved expectation for that same subscription.
+    pub(crate) fn track_roster(&mut self, profile: &Profile, capture: bool) {
+        if capture || profile.scheduled_roster_sha256.is_some() {
+            self.rosters
+                .entry((profile.application.clone(), profile.workspace.clone()))
+                .or_insert_with(|| Roster {
+                    expected: profile.scheduled_roster_sha256.clone(),
+                    observed: None,
+                });
+        }
     }
 
     pub(crate) fn observe_settings(
@@ -237,16 +267,36 @@ impl ScheduleChecks {
                 .insert((scope.application.to_owned(), scope.workspace.to_owned()));
             return;
         }
+        if self.pins.is_none() && self.rosters.is_empty() {
+            return;
+        }
+        let key = (scope.application.to_owned(), scope.workspace.to_owned());
+        let roster = self.rosters.get_mut(&key);
+        if self.pins.is_none() && roster.is_none() {
+            return;
+        }
+        if scope.account.is_none() || crate::apps::collector::identities(rows).is_err() {
+            self.unidentified.insert(key);
+            return;
+        }
+        let assignments = if roster.is_some() || !self.pin_ownership {
+            assignment_pin(scope, plan, rows, None)
+        } else {
+            None
+        };
+        if let (Some(pin), Some(roster)) = (&assignments, roster) {
+            roster.observed = Some(PinSet::hash(MAPPED, [pin]));
+        }
         if let Some(pins) = &mut self.pins {
-            let bindings = grants.filter(|_| self.pin_ownership);
-            if scope.account.is_none() || crate::apps::collector::identities(rows).is_err() {
-                self.unidentified
-                    .insert((scope.application.to_owned(), scope.workspace.to_owned()));
-            } else if let Some(pin) = assignment_pin(scope, plan, rows, bindings) {
+            let pin = if self.pin_ownership {
+                assignment_pin(scope, plan, rows, grants)
+            } else {
+                assignments
+            };
+            if let Some(pin) = pin {
                 pins.subscriptions.insert(pin);
             } else {
-                self.unbound
-                    .insert((scope.application.to_owned(), scope.workspace.to_owned()));
+                self.unbound.insert(key);
             }
         }
     }
@@ -259,27 +309,32 @@ impl ScheduleChecks {
         config: &crate::Config,
         people: &crate::People,
     ) {
-        if let Some(pins) = &mut self.figma {
-            if let Some(pin) = figma_pin(workspace, tenant, date, config, people) {
-                pins.subscriptions.insert(pin);
-            } else {
-                self.incomplete_figma.insert(workspace.to_owned());
+        if self.figma.is_none() && self.rosters.is_empty() {
+            return;
+        }
+        let key = ("figma".to_owned(), workspace.to_owned());
+        let roster = self.rosters.get_mut(&key);
+        if self.figma.is_none() && roster.is_none() {
+            return;
+        }
+        if let Some(pin) = figma_pin(workspace, tenant, date, config, people) {
+            if let Some(roster) = roster {
+                roster.observed = Some(PinSet::hash(FIGMA, [&pin]));
             }
+            if let Some(pins) = &mut self.figma {
+                pins.subscriptions.insert(pin);
+            }
+        } else {
+            self.incomplete_figma.insert(workspace.to_owned());
         }
     }
 
-    /// Delivery observes just the incoming subscription, not the whole portfolio.
-    #[cfg(feature = "cli")]
-    pub(crate) fn roster_pin(&self) -> Result<String, &'static str> {
+    pub(crate) fn roster_pin(&self, profile: &Profile) -> Result<String, &'static str> {
         self.validate().map_err(|(_, message)| message)?;
-        match (&self.pins, &self.figma) {
-            (Some(set), None) | (None, Some(set))
-                if !self.pin_ownership && set.subscriptions.len() == 1 =>
-            {
-                Ok(set.digest())
-            }
-            _ => Err("expected one identified subscription for the roster pin"),
-        }
+        self.rosters
+            .get(&(profile.application.clone(), profile.workspace.clone()))
+            .and_then(|r| r.observed.clone())
+            .ok_or("expected one identified subscription for the roster pin")
     }
 
     pub(crate) fn validate(&self) -> Result<(), (CheckBlocker, &'static str)> {
@@ -295,7 +350,7 @@ impl ScheduleChecks {
                 "unresolved mapped ownership; run `seatwise app ownership --all` before scheduling",
             ));
         }
-        if self.pins.is_some() && (!self.mapped || !self.unidentified.is_empty()) {
+        if (self.pins.is_some() && !self.mapped) || !self.unidentified.is_empty() {
             return Err((
                 CheckBlocker::Assignments,
                 "pinning requires mapped profiles with verified account and unique, stable user_id values",
@@ -319,19 +374,33 @@ impl ScheduleChecks {
                 "mapped assignments changed; review the complete rosters before replacing the pin",
             ));
         }
-        if let Some(pins) = &self.figma {
-            if pins.subscriptions.is_empty() || !self.incomplete_figma.is_empty() {
-                return Err((
-                    CheckBlocker::FigmaContinuity,
-                    "Figma pins require a bound tenant, verified directory and complete membership and seat evidence for every Figma profile",
-                ));
-            }
-            if pins.changed() {
-                return Err((
-                    CheckBlocker::FigmaContinuity,
-                    "Figma assignments or protections changed; review People, directory and policy before replacing the pin",
-                ));
-            }
+        if self
+            .figma
+            .as_ref()
+            .is_some_and(|pins| pins.subscriptions.is_empty())
+            || !self.incomplete_figma.is_empty()
+        {
+            return Err((
+                CheckBlocker::FigmaContinuity,
+                "Figma pins require a bound tenant, verified directory and complete membership and seat evidence for every pinned Figma profile",
+            ));
+        }
+        if self.figma.as_ref().is_some_and(PinSet::changed) {
+            return Err((
+                CheckBlocker::FigmaContinuity,
+                "Figma assignments or protections changed; review People, directory and policy before replacing the pin",
+            ));
+        }
+        if let Some(((application, _), _)) = self.rosters.iter().find(|(_, r)| !r.matches()) {
+            let blocker = if application == "figma" {
+                CheckBlocker::FigmaContinuity
+            } else {
+                CheckBlocker::Assignments
+            };
+            return Err((
+                blocker,
+                "saved roster pin mismatch; verify assignments with `seatwise app check --all`",
+            ));
         }
         if self
             .settings
@@ -501,6 +570,8 @@ pub enum InputStatus {
     UnboundGrant,
     /// A Figma profile lacks a tenant, saved directory or required membership evidence.
     IncompleteFigma,
+    /// Assignments differ from this profile's independently reviewed roster.
+    RosterMismatch,
 }
 
 /// Why a scheduled check could not predict the outcome of a complete audit.
@@ -555,6 +626,10 @@ pub struct ScheduledCheck {
     pub figma_pin: Option<String>,
     /// Private portfolio settings digest, only on successful explicit capture.
     pub settings_pin: Option<String>,
+    /// Local profile key requested for single-subscription capture, even when blocked.
+    pub roster_profile: Option<String>,
+    /// Private assignment digest for just `roster_profile`, only on a ready check.
+    pub roster_pin: Option<String>,
 }
 
 impl ScheduledCheck {
@@ -570,7 +645,8 @@ impl ScheduledCheck {
         reference_counts: Option<bool>,
         checks: &ScheduleChecks,
         scheduled_attention: Result<bool, CheckBlocker>,
-    ) -> Self {
+        roster: Option<(&str, &Profile)>,
+    ) -> Result<Self, &'static str> {
         let capture = |pins: &Option<PinSet>| {
             pins.as_ref()
                 .filter(|_| scheduled_attention.is_ok())
@@ -582,7 +658,7 @@ impl ScheduledCheck {
         } else {
             (pin, None)
         };
-        Self {
+        Ok(Self {
             today,
             profiles,
             scope: guard.map(|g| g.scope),
@@ -598,10 +674,16 @@ impl ScheduledCheck {
             mapped_pin,
             ownership_pin,
             scheduled_attention,
-        }
+            roster_profile: roster.map(|(key, _)| key.to_owned()),
+            roster_pin: roster
+                .filter(|_| scheduled_attention.is_ok())
+                .map(|(_, p)| checks.roster_pin(p))
+                .transpose()?,
+        })
     }
 
-    /// The `app check --all --json` format (v8 with a settings pin, v7 with a Figma pin, v6 with an ownership pin, v5 with an assignment pin,
+    /// The `app check --all --json` format (v9 for one roster, v8 with a settings pin,
+    /// v7 with a Figma pin, v6 with an ownership pin, v5 with an assignment pin,
     /// v4 with ownership, v3 with counts, v2 with scope alone, else v1).
     pub fn json(&self) -> Value {
         let mut report = json!({
@@ -660,6 +742,11 @@ impl ScheduledCheck {
             report["version"] = json!(8);
             report["settings_pin"] = json!(self.settings_pin);
         }
+        if let Some(key) = &self.roster_profile {
+            report["version"] = json!(9);
+            report["roster_profile"] = json!(key);
+            report["roster_pin"] = json!(self.roster_pin);
+        }
         report
     }
 
@@ -683,6 +770,8 @@ impl ScheduledCheck {
             InputStatus::UnboundGrant
         } else if scope.0 == "figma" && checks.incomplete_figma.contains(&scope.1) {
             InputStatus::IncompleteFigma
+        } else if checks.rosters.get(&scope).is_some_and(|r| !r.matches()) {
+            InputStatus::RosterMismatch
         } else if entry.needs_attention(today)? {
             InputStatus::Attention
         } else {

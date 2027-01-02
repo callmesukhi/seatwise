@@ -146,6 +146,14 @@ pub enum AppCommand {
         /// Require independent grants for every mapped assignment, including protected users.
         #[arg(long, requires = "all")]
         require_ownership: bool,
+        /// Show one profile's private assignment pin only if the entire schedule is ready.
+        #[arg(
+            long,
+            requires = "all",
+            conflicts_with = "profile",
+            value_name = "PROFILE"
+        )]
+        show_roster_pin: Option<String>,
         /// Show a private SHA-256 for the complete mapped assignment set. Requires accounts and stable user IDs. Excludes Figma.
         #[arg(long)]
         show_mapped_pin: bool,
@@ -2124,6 +2132,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         if let Some(day) = profile.scheduled_day {
             report["scheduled_day"] = json!(day);
         }
+        if profile.scheduled_roster_sha256.is_some() {
+            report["scheduled_roster_pinned"] = json!(true);
+        }
         if profile.figma_directory.is_some() {
             report["figma_directory"] = json!(true);
             report["figma_activity"] = json!(profile.figma_activity.is_some());
@@ -2162,6 +2173,12 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
     }
     if let Some(day) = profile.scheduled_day {
         writeln!(ui.out, "Scheduled inventory: {day:?} (UTC) only.")?;
+    }
+    if profile.scheduled_roster_sha256.is_some() {
+        writeln!(
+            ui.out,
+            "Deliveries and scheduled audits require a reviewed roster."
+        )?;
     }
     if let (Some(p), Some(sources)) = (&profile.policy, sources) {
         if let Some(terms) = shared {
@@ -2713,6 +2730,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             expect_scope,
             expect_counts,
             require_ownership,
+            show_roster_pin,
             show_mapped_pin,
             expect_mapped_pin,
             show_ownership_pin,
@@ -2752,6 +2770,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                             },
                         },
                     },
+                    show_roster_pin.as_deref(),
                 );
             }
         },
@@ -3145,6 +3164,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     as_of: as_of.map(|d| d.to_string()),
                     inbox: inbox.clone(),
                     scheduled_day: *scheduled_day,
+                    scheduled_roster_sha256: None,
                     direct_check: None,
                     group_check: None,
                     grants,
@@ -3562,7 +3582,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 }
             }
             "28" => {
-                let _ = portfolio::check_all(ui, false, portfolio::ScheduleFiles::default())?;
+                let _ = portfolio::check_all(ui, false, portfolio::ScheduleFiles::default(), None)?;
             }
             "29" => {
                 if let Some(key) = discovery::eligible_profile(
@@ -4468,6 +4488,7 @@ fn new_profile(app: &apps::Application, workspace: String, config: Option<PathBu
         as_of: None,
         inbox: None,
         scheduled_day: None,
+        scheduled_roster_sha256: None,
         grants: None,
         grant_inbox: None,
         direct_check: None,
@@ -5003,6 +5024,7 @@ fn evaluate_bytes(
         let assignments = addon
             .scope()
             .evaluate(input.as_slice(), policy, date, None)?;
+        coverage.check_saved_roster(&addon, &assignments)?;
         evidence::protect_base(&mut rows, link, &assignments)?;
         digest.linked(snapshot.profile, snapshot.inventory);
     }
@@ -5053,6 +5075,7 @@ fn audit_summary(
     coverage: &mut portfolio::Coverage,
 ) -> Result<(Summary, Evaluation)> {
     let evaluation = evaluate_bytes(profile, bytes, date, coverage)?;
+    coverage.check_saved_roster(profile, &evaluation.rows)?;
     let summary = summarize(profile, date, &evaluation)?;
     display_mapped_summary(ui, &summary, &evaluation)?;
     Ok((summary, evaluation))
@@ -5061,20 +5084,16 @@ fn audit_summary(
 pub(super) fn audit(
     ui: &mut Terminal<'_>,
     profile: &Profile,
-    path: &Path,
-    date: Date,
+    (path, date): (&Path, Date),
+    scheduled: bool,
     show: Option<Show>,
     export: Option<&Path>,
     level: ReportDetails,
 ) -> Result<Summary> {
     let bytes = fs::read(path).map_err(|_| "cannot open assignment CSV")?;
-    let (summary, evaluation) = audit_summary(
-        ui,
-        profile,
-        &bytes,
-        date,
-        &mut portfolio::Coverage::default(),
-    )?;
+    let mut coverage = portfolio::Coverage::default();
+    coverage.check_dependencies = scheduled;
+    let (summary, evaluation) = audit_summary(ui, profile, &bytes, date, &mut coverage)?;
     if let Some(file) = export {
         export_json(
             file,

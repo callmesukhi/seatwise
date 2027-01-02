@@ -846,8 +846,8 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
                 let summary = apps::audit(
                     ui,
                     profile,
-                    &path,
-                    date,
+                    (&path, date),
+                    *scheduled,
                     *show,
                     export.as_deref(),
                     report_details.unwrap_or_default(),
@@ -880,6 +880,16 @@ fn execute(cli: &Cli, ui: &mut Terminal<'_>) -> Result<ExitCode> {
             activity::check_date(&config, date)?;
             let people = load_audit_people(&path, open_csv(&path)?)?;
             config.check_profile_directory(&people, date)?;
+            if let Some(p) = profile
+                .as_ref()
+                .filter(|p| *scheduled && p.scheduled_roster_sha256.is_some())
+            {
+                let tenant = crate::apps::portfolio::figma_tenant(&config, p.account.as_deref())?;
+                let mut checks = crate::apps::portfolio::ScheduleChecks::default();
+                checks.track_roster(p, false);
+                checks.observe_figma(&p.workspace, tenant, date, &config, &people);
+                checks.validate().map_err(|(_, message)| message)?;
+            }
             ui.step("[3/3] Evaluate seat usage\n")?;
             if ui.input.is_some() && show.is_none() && export.is_none() {
                 let review = review::Review {

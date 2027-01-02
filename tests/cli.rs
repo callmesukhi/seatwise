@@ -4918,6 +4918,18 @@ fn microsoft_edition_inboxes_compare_today_without_blocking_rollover() {
     assert_eq!(blocked.status.code(), Some(1));
     assert!(blocked.stdout.is_empty() && !text(&blocked.stderr).contains(tenant));
     assert_eq!(fs::read_dir(dir.join("spe-e5")).unwrap().count(), 1);
+    let e3 = dir.join("seatwise.d/spe-e3.toml");
+    let settings = fs::read_to_string(&e3).unwrap();
+    fs::write(
+        &e3,
+        format!("scheduled_roster_sha256='{}'\n{settings}", "0".repeat(64)),
+    )
+    .unwrap();
+    let sibling = deliver("spe-e5", today, true);
+    assert_eq!(sibling.status.code(), Some(1));
+    assert!(text(&sibling.stderr).contains("saved roster pin mismatch"));
+    assert_eq!(fs::read_dir(dir.join("spe-e5")).unwrap().count(), 1);
+    fs::write(&e3, settings).unwrap();
     assert!(deliver("spe-e5", today, true).status.success());
     assert!(dir.join(format!("spe-e5/people-{yesterday}.csv")).is_file());
     let all = run(&["audit", "--all"]);
@@ -11338,6 +11350,53 @@ fn linked_addons_protect_base_seats_even_outside_the_selected_portfolio() {
         fs::write(&linked, invalid).unwrap();
         assert!(!audit().status.success());
     }
+    fs::write(&linked, &addon).unwrap();
+    let roster = |key: &str| {
+        let output = run(&[
+            "app",
+            "check",
+            "--all",
+            "--show-mapped-pin",
+            "--show-roster-pin",
+            key,
+            "--json",
+        ]);
+        assert!(output.status.success(), "{}", text(&output.stdout));
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let assistant = roster("assistant");
+    let pin = assistant["roster_pin"].as_str().unwrap();
+    let suite = roster("training");
+    assert_ne!(suite["roster_pin"], pin);
+    assert_ne!(suite["mapped_pin"], pin);
+    assert_eq!(suite["mapped_pin"], assistant["mapped_pin"]);
+    fs::write(&linked, format!("scheduled_roster_sha256='{pin}'\n{addon}")).unwrap();
+    fs::write(&path, extra.replace("u1,LEE@", "u2,jo@")).unwrap();
+    let blocked = run(&[
+        "app",
+        "check",
+        "--all",
+        "--show-roster-pin",
+        "training",
+        "--json",
+    ]);
+    assert_eq!(blocked.status.code(), Some(3));
+    let diagnostic: serde_json::Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    assert_eq!(diagnostic["profiles"]["assistant"], "roster_mismatch");
+    assert_eq!(diagnostic["blocked_at"], "assignments");
+    assert_eq!(diagnostic.get("roster_pin"), Some(&serde_json::Value::Null));
+    for scope in [&["--app", "training"][..], &["--all", "--only", "training"]] {
+        let job = run(&[
+            &["audit"][..],
+            scope,
+            &["--scheduled", "--export", "blocked.json"],
+        ]
+        .concat());
+        assert_eq!(job.status.code(), Some(1));
+        assert!(text(&job.stderr).contains("saved roster pin mismatch"));
+        assert!(job.stdout.is_empty() && !dir.0.join("blocked.json").exists());
+    }
+    fs::write(&path, &extra).unwrap();
     fs::write(&linked, &addon).unwrap();
     let start = run(&["app", "roster", "training", "--out", "starter.csv"]);
     assert!(start.status.success(), "{}", text(&start.stderr));
@@ -20073,6 +20132,9 @@ fn collector_delivery_checks_the_join_against_previously_reviewed_assignments() 
     };
     let counts = ["--expect-counts-from", "approved.json"];
     let both = [counts, ["--expect-roster-pin", pin]].concat();
+    let profile = dir.0.join("seatwise.d/custom.toml");
+    let original_profile = fs::read_to_string(&profile).unwrap();
+    let guarded = format!("scheduled_roster_sha256='{pin}'\n{original_profile}");
     for (second, reason) in [
         (None, "inventory counts changed"),
         (Some("u3"), "roster pin mismatch"),
@@ -20090,6 +20152,21 @@ fn collector_delivery_checks_the_join_against_previously_reviewed_assignments() 
             assert!(!text(&blocked.stderr).contains(pin));
             assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
         }
+        fs::write(&profile, &guarded).unwrap();
+        for args in [
+            &["--check-only"][..],
+            &["--check-only", "--show-roster-pin"],
+            &["--deliver"],
+        ] {
+            let blocked = import(args);
+            assert_eq!(blocked.status.code(), Some(1));
+            assert!(
+                blocked.stdout.is_empty()
+                    && text(&blocked.stderr).contains("saved roster pin mismatch")
+            );
+        }
+        assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
+        fs::write(&profile, &original_profile).unwrap();
     }
     input(Some("u2"));
     for args in [
@@ -20104,6 +20181,8 @@ fn collector_delivery_checks_the_join_against_previously_reviewed_assignments() 
     let screen = text(&capture.stdout);
     assert!(screen.contains(pin) && screen.contains("counts match") && !screen.contains('@'));
     assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
+    fs::write(&profile, &guarded).unwrap();
+    assert!(text(&import(&["--check-only"]).stdout).contains("Reviewed roster matches"));
     let published = import(&[&["--deliver"], &both[..]].concat());
     assert!(published.status.success(), "{}", text(&published.stderr));
     assert!(!text(&published.stdout).contains(pin));
@@ -21017,7 +21096,7 @@ fn inbox_delivery_checks_excluded_guests_and_verified_figma_assignments() {
     let settings = dir.0.join("seatwise.d/figma.toml");
     let original = fs::read_to_string(&settings).unwrap();
     fs::write(
-        settings,
+        &settings,
         format!("{original}\naccount='123'\nfigma_directory='directory.csv'\n"),
     )
     .unwrap();
@@ -21044,13 +21123,266 @@ fn inbox_delivery_checks_excluded_guests_and_verified_figma_assignments() {
     let blocked = deliver(&guard);
     assert!(blocked.stdout.is_empty() && text(&blocked.stderr).contains("roster pin mismatch"));
     assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
-    fs::write(path, directory).unwrap();
-    assert!(deliver(&guard).status.success());
+    let pin = guard[1];
+    let bound = fs::read_to_string(&settings).unwrap();
+    fs::write(
+        &settings,
+        format!("scheduled_roster_sha256='{pin}'\n{bound}"),
+    )
+    .unwrap();
+    assert!(text(&deliver(&[]).stderr).contains("saved roster pin mismatch"));
+    assert!(deliver(&capture).stdout.is_empty());
+    fs::write(&path, &directory).unwrap();
+    assert!(deliver(&[]).status.success());
     let scheduled: Value = serde_json::from_slice(
-        &run(&["app", "check", "--all", "--show-figma-pin", "--json"]).stdout,
+        &run(&[
+            "app",
+            "check",
+            "--all",
+            "--show-figma-pin",
+            "--show-roster-pin",
+            "figma",
+            "--json",
+        ])
+        .stdout,
     )
     .unwrap();
     assert_eq!(scheduled["figma_pin"], reviewed["roster_pin"]);
+    assert_eq!(scheduled["roster_pin"], reviewed["roster_pin"]);
+    fs::write(
+        &path,
+        directory.replace("harper@example.net,47,", "harper@example.net,947,"),
+    )
+    .unwrap();
+    let result = run(&[
+        "app",
+        "check",
+        "--all",
+        "--show-figma-pin",
+        "--show-settings-pin",
+        "--json",
+    ]);
+    assert_eq!(result.status.code(), Some(3));
+    let check: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(check["profiles"]["figma"], "roster_mismatch");
+    assert_eq!(check["blocked_at"], "figma_continuity");
+    assert!(check["figma_pin"].is_null() && check["settings_pin"].is_null());
+    for scope in [&["--all"][..], &["--app", "figma"]] {
+        let job = run(&[
+            &["audit"],
+            scope,
+            &["--scheduled", "--export", "blocked.json"],
+        ]
+        .concat());
+        assert_eq!(job.status.code(), Some(1));
+        assert!(job.stdout.is_empty() && text(&job.stderr).contains("saved roster pin mismatch"));
+        assert!(!dir.0.join("blocked.json").exists());
+    }
+    assert!(run(&["audit", "--app", "figma"]).status.success());
+}
+
+#[test]
+fn saved_roster_blocks_substitution_at_delivery_and_again_at_scheduled_pickup() {
+    use serde_json::Value;
+
+    let dir = Workspace::new("saved-roster");
+    let inbox = dir.0.join("incoming");
+    fs::create_dir(&inbox).unwrap();
+    fs::create_dir(dir.0.join("seatwise.d")).unwrap();
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let path = dir.0.join("seatwise.d/west.toml");
+    let settings = "version=1\napplication='custom'\nworkspace='west'\naccount='test'\ninbox='incoming'\npolicy.licenses.pro.inactive='review'\n";
+    fs::write(&path, settings).unwrap();
+    let csv = dir.0.join("candidate.csv");
+    let header = "account,user_id,email,license,protected,assigned_on,last_active\n";
+    let first = "test,u1,lee@example.com,pro,false,2020-01-01,2023-01-01\n";
+    let second = "test,u2,kit@example.com,pro,true,2020-01-01,\n";
+    let original = format!("{header}{first}{second}");
+    let changed = original.replace(",u2,", ",u3,");
+    let deliver = |extra: &[&str]| {
+        run(&[
+            &[
+                "app",
+                "deliver",
+                "west",
+                "--csv",
+                "candidate.csv",
+                "--as-of",
+                &day,
+            ][..],
+            extra,
+        ]
+        .concat())
+    };
+    let preview = ["--check-only", "--json"];
+    let capture = |rows: &str| {
+        fs::write(&csv, rows).unwrap();
+        let out = deliver(&["--check-only", "--show-roster-pin", "--json"]);
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        result["roster_pin"].as_str().unwrap().to_owned()
+    };
+    let pin = capture(&original);
+    let replacement = capture(&changed);
+    let saved = format!("scheduled_roster_sha256='{pin}'\n{settings}");
+    let inspect = ["app", "check", "west", "--json"];
+    for invalid in [
+        saved.replace(&pin, &"A".repeat(64)),
+        saved.replace(&pin, "bad"),
+        saved.replace("account='test'\n", ""),
+    ] {
+        fs::write(&path, invalid).unwrap();
+        assert_eq!(run(&inspect).status.code(), Some(1));
+    }
+    fs::write(&path, &saved).unwrap();
+    let profile = run(&inspect);
+    let info: Value = serde_json::from_slice(&profile.stdout).unwrap();
+    assert_eq!(info["scheduled_roster_pinned"], true);
+    assert!(!text(&profile.stdout).contains(&pin));
+    for args in [
+        &[][..],
+        &preview,
+        &["--check-only", "--show-roster-pin"],
+        &["--expect-roster-pin", &replacement],
+    ] {
+        let blocked = deliver(args);
+        assert_eq!(blocked.status.code(), Some(1));
+        assert!(
+            blocked.stdout.is_empty()
+                && text(&blocked.stderr).contains("saved roster pin mismatch")
+        );
+    }
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 0);
+    fs::write(
+        &csv,
+        format!("{header}{second}{first}").replace("2023-01-01", &day),
+    )
+    .unwrap();
+    let result = deliver(&preview);
+    let checked: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(checked["roster_checked"], true);
+    assert!(checked["roster_pin"].is_null() && !text(&result.stdout).contains(&pin));
+    assert_eq!(
+        deliver(&["--expect-roster-pin", &replacement])
+            .status
+            .code(),
+        Some(1)
+    );
+    let accept = [
+        "--expect-delivery-pin",
+        checked["delivery_pin"].as_str().unwrap(),
+    ];
+    fs::write(&path, settings).unwrap();
+    assert_eq!(deliver(&accept).status.code(), Some(1));
+    fs::write(&path, &saved).unwrap();
+    assert!(deliver(&accept).status.success());
+    let job = ["--scheduled", "--export", "blocked.json"];
+    let single = ["audit", "--app", "west"];
+    let override_csv = [&single[..], &["candidate.csv", "--as-of", &day]].concat();
+    fs::write(&csv, &changed).unwrap();
+    assert!(run(&["app", "check", "--all"]).status.success());
+    assert_eq!(
+        run(&[&override_csv[..], &job].concat()).status.code(),
+        Some(1)
+    );
+    assert!(!dir.0.join("blocked.json").exists());
+
+    let delivered = inbox.join(format!("people-{day}.csv"));
+    fs::write(&delivered, &changed).unwrap();
+    let status = run(&[
+        "app",
+        "check",
+        "--all",
+        "--show-roster-pin",
+        "west",
+        "--show-mapped-pin",
+        "--show-settings-pin",
+        "--json",
+    ]);
+    assert_eq!(status.status.code(), Some(3));
+    let report: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(report["version"], 9);
+    assert_eq!(report["roster_profile"], "west");
+    assert_eq!(report.get("roster_pin"), Some(&Value::Null));
+    assert_eq!(report["blocked_at"], "assignments");
+    assert_eq!(report["profiles"]["west"], "roster_mismatch");
+    assert!(report["settings_pin"].is_null() && report["mapped_pin"].is_null());
+    for private in [&pin[..], &replacement, "@", "incoming", "2020-01-01"] {
+        assert!(!text(&status.stdout).contains(private));
+    }
+    for scope in [
+        &single[..],
+        &["audit", "--all"],
+        &["audit", "--all", "--only", "west"],
+    ] {
+        let blocked = run(&[scope, &job].concat());
+        assert_eq!(blocked.status.code(), Some(1));
+        assert!(
+            blocked.stdout.is_empty()
+                && text(&blocked.stderr).contains("saved roster pin mismatch")
+        );
+        assert!(!dir.0.join("blocked.json").exists());
+        assert!(run(scope).status.success());
+    }
+    fs::write(
+        &delivered,
+        original
+            .replace("user_id,", "")
+            .replace("u1,", "")
+            .replace("u2,", ""),
+    )
+    .unwrap();
+    let missing = run(&["app", "check", "--all", "--json"]);
+    assert_eq!(missing.status.code(), Some(3));
+    assert!(text(&missing.stdout).contains("unidentified_assignments"));
+}
+
+#[test]
+fn capture_one_saved_roster_requires_a_ready_portfolio_but_not_ids_on_other_profiles() {
+    use serde_json::Value;
+    let (dir, day) = mixed_workspace("first-roster-pin");
+    save_bound_assignment(&dir, &day, "art");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let check = ["app", "check", "--all", "--json"];
+    let capture = |key: &str| run(&[&check[..], &["--show-roster-pin", key]].concat());
+    let baseline: Value =
+        serde_json::from_slice(&run(&[&check[..], &["--show-mapped-pin"]].concat()).stdout)
+            .unwrap();
+    assert_eq!(baseline["version"], 5);
+    assert!(baseline.get("roster_pin").is_none());
+    let pin = baseline["mapped_pin"].as_str().unwrap();
+    assert_eq!(capture("missing").status.code(), Some(1));
+    assert_eq!(
+        run(&["app", "check", "training", "--show-roster-pin", "training"])
+            .status
+            .code(),
+        Some(2)
+    );
+    let roster = dir.0.join("seatwise.d/other.toml");
+    fs::write(&roster, format!("version=1\napplication='custom'\nworkspace='other'\nas_of='{day}'\ncsv='second.csv'\n[policy]\nowner='manual'")).unwrap();
+    let blocked = capture("training");
+    assert_eq!(blocked.status.code(), Some(3));
+    assert!(!text(&blocked.stdout).contains(pin));
+    fs::write(
+        dir.0.join("second.csv"),
+        "email,license,assigned_on,protected,last_active\nkit@example.com,pro,2020-01-01,true,\n",
+    )
+    .unwrap();
+    let result = capture("training");
+    assert!(result.status.success(), "{}", text(&result.stdout));
+    let captured: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(captured["version"], 9);
+    assert_eq!(captured["roster_pin"], pin);
+    assert_eq!(captured["roster_profile"], "training");
+    assert!(!text(&result.stdout).contains('@'));
+    assert!(captured.get("mapped_pin").is_none());
+    let unbound = capture("other");
+    assert_eq!(unbound.status.code(), Some(3));
+    assert!(text(&unbound.stdout).contains("unidentified_assignments"));
+    assert!(!text(&unbound.stdout).contains(pin));
 }
 
 #[test]
@@ -21992,6 +22324,38 @@ fn scheduled_settings_pin_blocks_policy_and_price_drift_on_the_same_roster() {
             );
         }
     };
+    let roster = saved
+        .check_schedule_with_roster_pin(today, options, pins.expectations(), "training")
+        .unwrap()
+        .roster_pin
+        .unwrap();
+    fs::write(
+        &training,
+        format!("scheduled_roster_sha256='{roster}'\n{profile}"),
+    )
+    .unwrap();
+    changed();
+    let current = run(&[
+        &check[..],
+        &["--show-settings-pin", "--show-roster-pin", "training"],
+    ]
+    .concat());
+    let enrolled: Value = serde_json::from_slice(&current.stdout).unwrap();
+    assert_eq!(enrolled["roster_pin"], roster);
+    fs::write(&training, &profile).unwrap();
+    let removed = run(&[
+        &check[..],
+        &[
+            "--expect-settings-pin",
+            enrolled["settings_pin"].as_str().unwrap(),
+            "--show-roster-pin",
+            "training",
+        ],
+    ]
+    .concat());
+    let refused: Value = serde_json::from_slice(&removed.stdout).unwrap();
+    assert_eq!(refused["blocked_at"], "settings");
+    assert_eq!(refused.get("roster_pin"), Some(&Value::Null));
     fs::write(&training, format!("scheduled_day='today'\n{profile}")).unwrap();
     changed();
     fs::write(&training, profile.replace("\ndays=180", "\ndays=90")).unwrap();

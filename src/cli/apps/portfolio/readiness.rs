@@ -34,6 +34,7 @@ impl Status {
             Self::UnidentifiedAssignments => "Bind the vendor account and verify stable user_id values for all assignments.",
             Self::UnboundGrant => "Use directory or bound-flat evidence for every assignment, not email-only grants.",
             Self::IncompleteFigma => "Bind a numeric tenant, save a verified directory and check membership, paid assignment dates and protections.",
+            Self::RosterMismatch => "Saved roster pin mismatch. Verify this subscription's complete assignments independently.",
         }
         .to_owned()
     }
@@ -43,6 +44,7 @@ pub(in crate::cli::apps) fn check_all(
     ui: &mut Terminal<'_>,
     json: bool,
     schedule: ScheduleFiles<'_>,
+    roster_key: Option<&str>,
 ) -> Result<ExitCode> {
     let ScheduleFiles {
         expected_date: expected,
@@ -69,6 +71,15 @@ pub(in crate::cli::apps) fn check_all(
             }
         }
     }
+    let roster = if let Some(key) = roster_key {
+        let (_, profile) = profiles
+            .iter()
+            .find(|(k, _)| k == key)
+            .ok_or("unknown or invalid roster profile; check `seatwise app list`")?;
+        Some((key, profile))
+    } else {
+        None
+    };
     let guard = reference
         .filter(|_| checks.is_empty())
         .map(|r| super::schedule_guard(r, date, &profiles))
@@ -78,31 +89,36 @@ pub(in crate::cli::apps) fn check_all(
     // against a partial set of profile declarations or a failed join's indexes.
     let mut can_evaluate = checks.is_empty() && !changed;
     let mut summaries = Vec::new();
-    for (key, profile) in profiles {
-        let inventory = match Inventory::read(&profile, date, profile.scheduled_window(expected)) {
+    for (key, profile) in &profiles {
+        let inventory = match Inventory::read(profile, date, profile.scheduled_window(expected)) {
             Ok(input) => input,
             Err((status, _)) => {
-                checks.insert(key, status);
+                checks.insert(key.clone(), status);
                 continue;
             }
         };
         if !can_evaluate {
-            checks.insert(key, Status::InputOnly);
+            checks.insert(key.clone(), Status::InputOnly);
             continue;
         }
+        // Every linked profile is checked in its own right here. Attribute
+        // roster drift to the add-on, not to the first base that uses it.
+        coverage
+            .checks
+            .track_roster(profile, roster_key == Some(key.as_str()));
         let Ok((entry, _)) = collect(
-            (&key, &profile),
+            (key, profile),
             &mut coverage,
             &inventory,
             None,
             ReportDetails::Summary,
         ) else {
             can_evaluate = false;
-            checks.insert(key, Status::InvalidEvidence);
+            checks.insert(key.clone(), Status::InvalidEvidence);
             continue;
         };
         let status = ScheduledCheck::status(&entry, date, guard.as_ref(), &coverage.checks)?;
-        checks.insert(key, status);
+        checks.insert(key.clone(), status);
         summaries.push(entry.summary);
     }
 
@@ -122,7 +138,8 @@ pub(in crate::cli::apps) fn check_all(
         reference.map(|(_, counts)| counts),
         &coverage.checks,
         scheduled_attention,
-    );
+        roster,
+    )?;
     if json {
         writeln!(ui.out, "{}", report.json())?;
     } else {
@@ -157,6 +174,12 @@ pub(in crate::cli::apps) fn check_all(
         }
         if let Some(pin) = &report.settings_pin {
             writeln!(ui.out, "Private portfolio settings SHA-256: {pin}")?;
+        }
+        if let (Some(key), Some(pin)) = (&report.roster_profile, &report.roster_pin) {
+            writeln!(
+                ui.out,
+                "Private roster for {key}. Verify the full assignments independently before saving with `seatwise app edit {key}` (setting 21).\nRoster pin: {pin}"
+            )?;
         }
         let outcome = match scheduled_attention {
             Ok(true) => "Ready to audit. Expect findings, a due notice or withheld pricing.",

@@ -138,6 +138,8 @@ For recurring audits, type `:inbox` at the inventory prompt. Each profile needs 
 
 To skip the intermediate CSV, use those count and roster checks with `app import` or `app fetch`. Start offline with `--check-only`, then repeat the checks with `--deliver`. Only the latter contacts the vendor for `app fetch`. In **13**, choose `:both` instead of `:deliver` to check both references.
 
+To [require the same assignments on every delivery and scheduled audit](docs/applications.md#save-a-reviewed-roster), run `seatwise app check --all --show-roster-pin sales` with fresh inventories. Independently verify the complete roster, then save its private pin with `seatwise app edit sales`, setting **21**. A replacement user blocks the run even if the headcount stays the same.
+
 For [daily assignment evidence](docs/applications.md#keep-assignments-by-inventory-date), use `--grant-inbox DIR` or enter `:inbox` at the assignment prompt. Prepare `DIR/YYYY-MM-DD/` before delivering that day's inventory. Yesterday's audit keeps using yesterday's files.
 
 If one vendor reports today and another reports yesterday, [set each profile's required UTC day](docs/applications.md#require-a-different-day-per-profile) with `app edit` setting **17**. Otherwise either day qualifies, so yesterday's file could hide a missed refresh.

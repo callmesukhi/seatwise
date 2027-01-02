@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Save a reviewed roster](docs/applications.md#save-a-reviewed-roster) per subscription with `app edit` setting **21** or `scheduled_roster_sha256`. Deliveries and scheduled audits check it even without command-line guards. Capture one profile's pin from a fresh CSV or filled inbox with `app check --all --show-roster-pin PROFILE`. Blocked checks withhold all pins.
 - [Reader comparisons](docs/applications.md#distinguish-agreement-from-missing-dates) now distinguish matching activity dates from matching blanks and show changes in protection. Use **31** or `app compare-connector --json --reader-coverage` for `api` and `native-to-api`. Existing JSON and pin formats remain available.
 - Check [counts and roster pins](docs/applications.md#check-the-population-before-delivery) directly in `app import` and `app fetch` with `--check-only` or `--deliver`, or choose `:counts`, `:roster` or `:both` in **13**. Reader checks run before credential access and again on the completed delivery. Capturing a pin stays offline.
 - [Check an incoming inventory](docs/applications.md#check-the-population-before-delivery) against a trusted portfolio summary or a reviewed roster pin before it takes the day's slot. Use `app deliver --expect-counts-from FILE` to catch missing rows and `--expect-roster-pin SHA256` to catch replacements, or choose `:both` in **29**.

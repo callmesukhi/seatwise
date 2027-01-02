@@ -1493,6 +1493,8 @@ pub(crate) struct Profile {
     pub inbox: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scheduled_day: Option<crate::people::ScheduledDay>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_roster_sha256: Option<String>,
     pub grants: Option<grants::Source>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant_inbox: Option<PathBuf>,
@@ -1611,6 +1613,18 @@ impl Profile {
         }
         if self.figma_activity.is_some() && self.figma_directory.is_none() {
             return Err("figma_activity requires a saved figma_directory");
+        }
+        if let Some(pin) = &self.scheduled_roster_sha256 {
+            if !crate::valid_pin(pin) {
+                return Err("scheduled_roster_sha256 requires a lowercase SHA-256 roster pin");
+            }
+            if app.id == "figma" {
+                if self.figma_directory.is_none() {
+                    return Err("scheduled_roster_sha256 requires a saved Figma directory");
+                }
+            } else if self.account.is_none() {
+                return Err("scheduled_roster_sha256 requires a bound vendor account");
+            }
         }
         if let Some(directory) = &self.figma_directory {
             if app.id != "figma" || directory.as_os_str().is_empty() {

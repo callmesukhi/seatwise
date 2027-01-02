@@ -505,8 +505,8 @@ pub(super) fn guided(
     let summary = super::audit(
         ui,
         profile,
-        &path,
-        date,
+        (&path, date),
+        false,
         None,
         Some(report),
         super::ReportDetails::Records,

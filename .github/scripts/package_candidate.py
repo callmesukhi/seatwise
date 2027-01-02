@@ -3588,7 +3588,10 @@ def smoke_test(directory, binary, version):
     run(*join, "--deliver", "--expect-roster-pin", "0" * 64, expected=1)
     if delivery.exists():
         raise SystemExit("Unreviewed collector assignments occupied a delivery slot")
-    joined = run(*join, "--deliver", "--expect-roster-pin", expected_roster)
+    profile = directory / "seatwise.d/fresh.toml"
+    settings = profile.read_text(encoding="utf-8")
+    profile.write_text(f'scheduled_roster_sha256 = "{expected_roster}"\n' + settings, encoding="utf-8")
+    joined = run(*join, "--deliver")
     if ("@" in joined or inbox.name in joined or not json.loads(run(*check, "--expect-date", stamp))["ready"]
             or b"signals-v1,custom,fresh," not in delivery.read_bytes()):
         raise SystemExit("Direct collector delivery failed scheduled pickup or disclosed private inputs")
@@ -3602,6 +3605,11 @@ def smoke_test(directory, binary, version):
     pin = capture["mapped_pin"]
     if capture["version"] != 5 or pin != expected_roster:
         raise SystemExit("Scheduled assignments differ from the reviewed collector roster")
+    roster_check = (*check, "--show-roster-pin", "fresh")
+    captured = json.loads(run(*roster_check))
+    if (captured["version"] != 9 or captured["roster_profile"] != "fresh"
+            or captured["roster_pin"] != expected_roster):
+        raise SystemExit("Scheduled roster capture differs from the direct import")
     pinned = ("--expect-mapped-pin", pin)
     run("audit", "--all", "--scheduled", *pinned, "--export", "matched.json", expected=3)
     delivery.write_bytes(delivery.read_bytes().replace(b",u1,", b",u2,"))
@@ -3611,8 +3619,12 @@ def smoke_test(directory, binary, version):
             or refused or (directory / "substitution.json").exists()
             or pin in (directory / "matched.json").read_text(encoding="utf-8")):
         raise SystemExit("Replacing a mapped ID must block reporting without disclosing a new pin")
-    profile = directory / "seatwise.d/fresh.toml"
-    settings = profile.read_text(encoding="utf-8").replace('owner = "manual"', 'owner = "okta"')
+    drift = json.loads(run(*roster_check, expected=3))
+    run("audit", "--app", "fresh", "--scheduled", "--export", "saved-drift.json", expected=1)
+    if (drift["profiles"]["fresh"] != "roster_mismatch" or drift["roster_pin"] is not None
+            or (directory / "saved-drift.json").exists()):
+        raise SystemExit("Saved roster guard allowed a changed assignment or returned a replacement pin")
+    settings = settings.replace('owner = "manual"', 'owner = "okta"')
     profile.write_text('grants = { bound = "fresh-grants.csv" }\n' + settings, encoding="utf-8")
     path = directory / "fresh-grants.csv"
     grant = ("as_of,application,workspace,account,user_id,email,license,owner,kind,authority_id,grant_id\n"

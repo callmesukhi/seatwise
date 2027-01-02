@@ -869,7 +869,7 @@ impl<'a> Workspace<'a> {
 
     /// Produce the CLI's aggregate scheduled report from a complete snapshot.
     /// All inventories must be from today or yesterday UTC and match any
-    /// `scheduled_day` set on the profile. Invalid inputs fail the whole run;
+    /// `scheduled_day` and `scheduled_roster_sha256` set on the profile. Invalid inputs fail the whole run;
     /// no partial report or manual worklist is returned.
     pub fn scheduled(&self, today: Date) -> Result<ScheduledAudit, String> {
         self.run_schedule(today, Schedule::default())
@@ -1032,7 +1032,34 @@ impl<'a> Workspace<'a> {
         schedule: Schedule<'_>,
         pins: SchedulePins<Option<&str>>,
     ) -> Result<ScheduledCheck, &'static str> {
+        self.check_inputs(today, schedule, pins, None)
+    }
+
+    /// Request one subscription's private assignment pin from a complete
+    /// scheduled check. An unrelated profile need not have stable IDs unless
+    /// a separate guard requires them. Never adopt a pin without independent review.
+    pub fn check_schedule_with_roster_pin(
+        &self,
+        today: Date,
+        schedule: Schedule<'_>,
+        pins: SchedulePins<Option<&str>>,
+        key: &str,
+    ) -> Result<ScheduledCheck, &'static str> {
+        let (profile, _) = self.profiles.get(key).ok_or("unknown roster profile")?;
+        self.check_inputs(today, schedule, pins, Some((key, profile)))
+    }
+
+    fn check_inputs(
+        &self,
+        today: Date,
+        schedule: Schedule<'_>,
+        pins: SchedulePins<Option<&str>>,
+        roster: Option<(&str, &Profile)>,
+    ) -> Result<ScheduledCheck, &'static str> {
         let mut checks = ScheduleChecks::new(schedule.require_ownership, pins)?;
+        if let Some((_, p)) = roster {
+            checks.track_roster(p, true);
+        }
         let guard = schedule.guard(today, self.profiles().map(|(_, scope)| scope))?;
         let expected = schedule.expected_date;
         let mut profiles = BTreeMap::new();
@@ -1070,14 +1097,15 @@ impl<'a> Workspace<'a> {
                 }
             }
         };
-        Ok(ScheduledCheck::new(
+        ScheduledCheck::new(
             today,
             profiles,
             guard,
             schedule.reference.map(|_| schedule.expect_counts),
             &checks,
             scheduled_attention,
-        ))
+            roster,
+        )
     }
 
     /// Run one offline scheduled audit with all supplied requirements on the
@@ -1440,6 +1468,7 @@ impl<'a> Workspace<'a> {
             let at = |message| EvaluationError::at(p.scope(), message);
             let (as_of, inventory) = inventories[key.as_str()];
             if let Some(check) = &mut checks {
+                check.track_roster(p, false);
                 let policy = p
                     .config
                     .as_deref()

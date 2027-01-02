@@ -204,7 +204,12 @@ impl<'a> Reader<'a> {
             self.policy,
             &input,
             as_of,
-            |rows| population.check_mapped(self.profile, rows, baseline.as_ref()),
+            |rows| match destination {
+                Destination::Check(_) | Destination::Inbox(_) => {
+                    population.check_mapped(self.profile, rows, baseline.as_ref())
+                }
+                _ => Ok(None),
+            },
         )?;
         let baseline_digest = baseline.map(|r| r.digest);
         prepared.require_columns(self.profile.ownership_columns())?;
@@ -1654,6 +1659,28 @@ pub(super) mod tests {
             assert!(blocked().contains("inventory counts changed"));
             fs::write(roster, ROSTER.replace(",42,", ",43,")).unwrap();
             assert!(blocked().contains("roster pin mismatch"));
+            let settings = "seatwise.d/dev.toml";
+            let initial = fs::read_to_string(settings).unwrap();
+            fs::write(
+                settings,
+                format!("scheduled_roster_sha256='{pin}'\n{initial}"),
+            )
+            .unwrap();
+            let pinned = load("dev").unwrap();
+            let guarded = Reader::new("dev", &pinned).unwrap();
+            for destination in [
+                Destination::Inbox(&Population::NONE),
+                Destination::Check(&Population::NONE),
+            ] {
+                let err = guarded
+                    .fetch_with(&mut ui, roster, day, destination, None, || {
+                        panic!("saved roster mismatch must stop before reading credentials")
+                    })
+                    .unwrap_err();
+                assert!(err.to_string().contains("saved roster pin mismatch"));
+            }
+            assert_eq!(fs::read_dir("incoming").unwrap().count(), 1);
+            fs::write(settings, initial).unwrap();
             fs::write(roster, ROSTER).unwrap();
             fs::write(path, "{}").unwrap();
             assert!(!blocked().contains(pin));
@@ -1831,7 +1858,7 @@ pub(super) mod tests {
             ..ScheduleFiles::default()
         };
         assert_eq!(
-            check_all(&mut ui, false, schedule).unwrap(),
+            check_all(&mut ui, false, schedule, None).unwrap(),
             std::process::ExitCode::SUCCESS
         );
         let err = reader

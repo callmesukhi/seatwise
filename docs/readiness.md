@@ -355,6 +355,8 @@ If retention allows, [reproduce the original decisions](approvals.md#reproduce-o
 
 ## Optional automation and sharing
 
+For a stable subscription, [save a reviewed roster](applications.md#save-a-reviewed-roster) in a disposable workspace. Substitute one protected user ID without changing the number of rows. Without passing any roster flags, verify that delivery leaves the slot open. Put the changed file in the test inbox independently: `app check --all` must block and the scheduled audit must save nothing. Restore the reviewed roster before proceeding.
+
 Run a [scheduled audit](reports.md#schedule-an-offline-audit) on a private, completed delivery. Confirm the fresh summary matches the expected population. A well-formed CSV alone can't reveal a missing final row. Check trusted counts or assignment pins before delivery and again before scheduling. The audit never sends a notification. Inspect `seatwise notify send --report reports/summary.json --preview` before authorizing any delivery to a test receiver. Use a dedicated webhook credential, not a Figma token. Review small-population counts for sensitivity.
 
 For [self-hosting](reports.md#private-history-and-dashboard), publish only the generated HTML behind authenticated HTTPS, never the working directory. Check that no individual details are present and financials appear only if explicitly requested. A successful pilot isn't release approval; use the separate [maintainer checklist](releasing.md).

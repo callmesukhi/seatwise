@@ -5161,7 +5161,7 @@ seatwise app deliver sales --csv joined.csv --as-of YYYY-MM-DD \
   --expect-counts-from approved.json --expect-roster-pin ROSTER_SHA256 --expect-delivery-pin DELIVERY_SHA256
 ```
 
-Guarded previews use `inventory_delivery_check` v2. `counts_checked` and `roster_checked` identify successful comparisons. `roster_pin` is `null` except on explicit capture, which isn't a comparison. The delivery pin binds the chosen checks, exact summary bytes if supplied and the roster pin if requested. After capture use `--expect-roster-pin` instead of `--show-roster-pin` to publish. Reordering rows or refreshing activity doesn't change the roster pin but does require a new delivery preview. Keep references and pins private. Investigate legitimate changes independently before replacing a reference; neither check proves the export was complete in the first place.
+Guarded previews use `inventory_delivery_check` v2. `counts_checked` and `roster_checked` identify successful comparisons, including a [saved roster](#save-a-reviewed-roster). `roster_pin` is `null` except on explicit capture. Capture alone isn't a comparison. The delivery pin binds the chosen checks, exact summary bytes if supplied and the roster pin if requested. After capture use `--expect-roster-pin` instead of `--show-roster-pin` to publish. Reordering rows or refreshing activity doesn't change the roster pin but does require a new delivery preview. Keep references and pins private. Investigate legitimate changes independently before replacing a reference; neither check proves the export was complete in the first place.
 
 In **29**, enter `:counts`, `:roster` or `:both` at the check prompt. In **13**, use the same choices **instead of `:deliver`** when selecting a destination for a completed import or activity read. `:roster` and `:both` need a saved account. Type `:show` at the roster prompt to preview a new pin offline without publishing or reading credentials. Otherwise, press Enter at confirmation to cancel.
 
@@ -5177,6 +5177,23 @@ seatwise app fetch office --roster trusted.csv --as-of YYYY-MM-DD --check-only \
 Use a separate, independently reviewed pin for each subscription. Both commands accept either or both expectations with `--check-only` or `--deliver`. Capture with `--show-roster-pin` is check-only. Direct checks validate local inputs, not the inbox, vendor permissions or completeness. They don't reserve a slot or produce a delivery pin.
 
 To publish, repeat the expectations with `--deliver` instead of `--check-only`. **`app fetch --deliver` contacts the vendor.** It checks the roster before reading credentials and the enriched assignments before publication. If the trusted summary changes during collection, even in formatting, delivery stops. For an exact preview of the finished CSV, use `app import --out` or `app fetch --out` outside the inbox, then `app deliver --check-only --json` and `--expect-delivery-pin` as above.
+
+#### Save a reviewed roster
+
+Use this optional guard when one subscription's assignments should stay fixed, even if others change. It catches a missing protected user or a replacement at the same headcount. For a subscription called `sales`, start with a fresh saved CSV or the newest completed inbox delivery:
+
+```sh
+seatwise app check --all --show-roster-pin sales --json
+seatwise app edit sales
+```
+
+The first command checks the entire schedule offline, including required dates and dependencies. It returns the same private `roster_pin` as a [single delivery check](#check-the-population-before-delivery) without needing an open slot. Only the chosen profile needs pinning evidence unless other guards require it. Mapped profiles need a bound account and stable user IDs. Figma needs a numeric tenant and a saved, verified directory. A mapped pin covers assignments, not activity, protection flags or grant ownership. A Figma pin also covers membership and protections, including excluded guests.
+
+Independently compare the complete assignments with the authoritative source. A pin can't detect an omission that was already present at capture. In setting **21**, enter the reviewed pin and confirm the backup and replacement. Enter `:show` instead to run the first command's check without saving anything. You can also set `scheduled_roster_sha256` to the 64 lowercase hexadecimal characters at the **top level** of the profile TOML. Never use a delivery, settings or ownership pin here. `app check sales --json` reports `scheduled_roster_pinned: true` without revealing the pin or opening inventories.
+
+Seatwise now checks the roster on `app deliver`, `app import` and `app fetch` with `--check-only` or `--deliver`, `app check --all` and `audit --scheduled` for this profile, including a single-profile CSV override. A reader checks before opening credentials for delivery and checks the completed inventory before publication. Explicit expectations add checks; they cannot override the saved pin. A mismatch stops publication or scheduled reporting. Ordinary audits remain available to investigate.
+
+For legitimate turnover, pause the job. Review the new assignments and capture a replacement in a separate private copy of the workspace with only that copy's roster requirement removed. Replace the production pin directly in **21** and recheck the inputs. To retire the requirement, enter `-` and confirm both prompts. Adding, replacing or removing a pin changes the [settings pin](#check-scheduled-settings); keep that independent guard outside the workspace to detect unreviewed edits. Never rotate pins automatically.
 
 #### Prepare a completed inventory
 
@@ -5353,7 +5370,7 @@ The inventory `as_of` day and the contents of inventories, usage statements, gra
 
 **Exit 0** means the inputs are ready, even if the audit will have findings. **Exit 3** means the check found a blocker, not that a report exists. Exit 1 means the check could not run, for example with no profiles. Use `seatwise app check PROFILE` to troubleshoot settings, `seatwise app edit PROFILE` to save a source, and `seatwise audit --all` privately for detailed reconciliation errors. Don't change dates to make historical samples pass.
 
-The `portfolio_check` v1 JSON contains `run_date`, `ready`, `blocked_at` (`inputs`, `totals` or `null`), `scheduled_attention` and a `profiles` map keyed by local name. Keep those names private. `scheduled_attention` is `null` when blocked; otherwise it predicts whether the scheduled audit would return 3 for findings, a due notice or withheld pricing, including a shared invoice.
+The `portfolio_check` v1 JSON contains `run_date`, `ready`, `blocked_at` (`inputs`, `totals` or `null` by default), `scheduled_attention` and a `profiles` map keyed by local name. Keep those names private. `scheduled_attention` is `null` when blocked; otherwise it predicts whether the scheduled audit would return 3 for findings, a due notice or withheld pricing, including a shared invoice. A [saved roster](#save-a-reviewed-roster) can also block at `assignments` or `figma_continuity` in any version.
 
 With `--expect-scope` the check returns v2. `scope` contains `missing` and `unexpected` counts, or is `null` when invalid profiles prevent comparison. A mismatch sets `blocked_at` to `scope` and exits 3 without evaluating assignments. An unreadable or invalid reference prevents comparison (exit 1). The scheduled audit repeats the comparison and exits 1 without saving a report on failure.
 
@@ -5369,6 +5386,8 @@ Either Figma pin flag selects v7, retaining any requested mapped fields. `figma_
 
 Either settings pin flag selects v8, retaining the other requested fields. `settings_pin` is populated only for a ready `--show-settings-pin` check. `blocked_at: "settings"` means the reviewed settings no longer match, even if `counts_match` and `mapped_reconciled` are true. A blocked check returns no new pins. The scheduled job checks again and exits 1 without printing a forecast or saving a report on mismatch. No pins are saved in reports.
 
+`--show-roster-pin PROFILE` selects v9, retaining any other requested fields. `roster_profile` is the local key. `roster_pin` is `null` if **any** check blocks the schedule, including a mismatch with a saved roster. An unknown or invalid target fails with exit 1. Without this option, the existing JSON versions don't gain either field.
+
 | Profile status | Meaning |
 |---|---|
 | `checked`, `attention` | Evidence evaluated, with `attention` indicating findings or a due notice. Neither guarantees the whole portfolio is ready. |
@@ -5378,6 +5397,7 @@ Either settings pin flag selects v8, retaining the other requested fields. `sett
 | `count_mismatch` | At least one of the three inventory counts differs from the trusted summary. |
 | `unresolved_ownership` | No independent assignment source or at least one assignment without a single matching grant. |
 | `unidentified_assignments` | The mapped profile lacks a bound account or unambiguous user IDs for pinning. |
+| `roster_mismatch` | The assignments or Figma protections differ from this profile's saved roster. Verify the change independently. |
 | `unbound_grant` | At least one matched route lacks a directory or bound-flat subject for pinning. |
 | `incomplete_figma` | Supply a numeric tenant, saved directory, complete membership and assignment dates and any protection data required by policy. |
 | `input_only` | The file was fresh and readable, but invalid settings, changed scope or a prior reconciliation failure prevented checking its contents. |

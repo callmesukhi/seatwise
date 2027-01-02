@@ -475,6 +475,7 @@ pub(super) struct Snapshot {
 pub(super) struct Coverage {
     agreements: Option<super::Agreements>,
     pub(super) checks: ScheduleChecks,
+    pub(super) check_dependencies: bool,
     pub(super) grants: super::grants::Exports,
     pub(super) subscriptions: agreement::SubscriptionIndex,
     snapshots: BTreeMap<String, Snapshot>,
@@ -482,6 +483,13 @@ pub(super) struct Coverage {
 }
 
 impl Coverage {
+    pub(super) fn check_saved_roster(&self, p: &Profile, rows: &[Finding]) -> Result<()> {
+        if self.check_dependencies && p.scheduled_roster_sha256.is_some() {
+            delivery::Population::NONE.check_mapped(p, rows, None)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn agreement(&mut self, p: &Profile) -> Result<Option<agreement::Agreement>> {
         let book = match &self.agreements {
             Some(book) => book,
@@ -515,9 +523,11 @@ impl Coverage {
             return Err("expected a regular same-day edition inventory".into());
         }
         let file = fs::File::open(path).map_err(|_| "cannot open same-day edition inventory")?;
-        self.subscriptions
+        let evaluated = self
+            .subscriptions
             .evaluate(other.scope(), file, policy, day, None)
             .map_err(|_| "check the other edition's same-day inventory before saving")?;
+        self.check_saved_roster(other, &evaluated.rows)?;
         Ok(())
     }
 
@@ -896,6 +906,7 @@ fn collect_portfolio(
         ).into());
     }
     let mut coverage = Coverage {
+        check_dependencies: schedule.is_some(),
         checks: ScheduleChecks::new(
             schedule.as_ref().is_some_and(|s| s.require_ownership),
             schedule.as_ref().map(|s| s.pins).unwrap_or_default(),
@@ -912,6 +923,9 @@ fn collect_portfolio(
         });
         let inventory =
             Inventory::read(p, date, window).map_err(|(_, e)| format!("profile {key}: {e}"))?;
+        if schedule.is_some() {
+            coverage.checks.track_roster(p, false);
+        }
         let (entry, _) = collect(
             (key, p),
             &mut coverage,
