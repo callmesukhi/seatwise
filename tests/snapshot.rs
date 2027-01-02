@@ -517,7 +517,14 @@ fn entra_group_export_matches_two_pages_by_object_id_instead_of_roster_order() {
             .unwrap()
             .reconciled()
     );
-    saved.scheduled(run_date).unwrap();
+    // Independent directory and provider vector for the dated report above.
+    saved
+        .run_schedule_with_ownership_pin(
+            run_date,
+            Default::default(),
+            "b4c2b2adb4afac7e129b3c3f68f61e992dc7a75147c2d089016f92999fc3ed8a",
+        )
+        .unwrap();
     let changed = report.replace(
         "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
         "ffffffff-ffff-ffff-ffff-ffffffffffff",

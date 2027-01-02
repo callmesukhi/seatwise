@@ -60,6 +60,15 @@ class InstallationRehearsal(unittest.TestCase):
                 (directory / "examples" / name).write_bytes(data.replace(b"\n", b"\r\n"))
             self.assertEqual(check_install.workshop_inputs(directory),
                              check_install.workshop_inputs(examples.parent))
+            (directory / "docs").mkdir()
+            guide = directory / "docs/applications.md"
+            data = (examples.parent / "docs/applications.md").read_bytes().replace(b"\r\n", b"\n")
+            guide.write_bytes(data.replace(b"\n", b"\r\n"))
+            self.assertEqual(check_install.provider_inputs(directory),
+                             check_install.provider_inputs(examples.parent))
+            guide.write_bytes(data.replace(b"link-A", b"link-C"))
+            with self.assertRaisesRegex(ValueError, "provider example contents"):
+                check_install.rehearse(directory, "1.0.0", revision, pin, previous, old_pin, sample)
             fixture = directory / "examples/connector.grants.csv"
             fixture.write_bytes(fixture.read_bytes().replace(b"assignment-9", b"other-9"))
             with self.assertRaisesRegex(ValueError, "workshop contents"):
@@ -235,8 +244,12 @@ class PackageDrafts(unittest.TestCase):
                 "os": host, "machine": machine, "revision": self.revision, "candidate": self.version,
                 "binary_sha256": hashlib.sha256(self.headers[target] + bytes(8192)).hexdigest(),
                 "baseline": "0.2.0", "baseline_sha256": baseline, "kind": "installation_rehearsal",
-                "version": 3, "audit": {"audited": 12, "changes": 3, "keeps": 5, "reviews": 4, "quarantined": 0},
+                "version": 4, "audit": {"audited": 12, "changes": 3, "keeps": 5, "reviews": 4, "quarantined": 0},
                 "removal": {"fresh": True, "preserved_upgrade": True, "reinstalled": True},
+                "provider_schedule": {
+                    "ownership_pin": "108d576d9284960e63d2150d381028a4af82e8713ba752df657336947d518716",
+                    "blocked": 2, "audited": 4, "reinstalled": True,
+                },
                 "connectors": {
                     "catalog_version": 74, "assignments": 4, "outputs": check_install.WORKSHOP_OUTPUTS,
                     "activity_reference": "e1492f40ee49393ca6a3288069d2198b4cd9afef584da7eb2852e4b5302bdab1",
@@ -276,6 +289,12 @@ class PackageDrafts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "rehearsal"):
             self.prepare()
         legacy = json.loads(original)
+        legacy.pop("provider_schedule")
+        for version in [4, 3]:
+            legacy["version"] = version
+            receipt.write_text(json.dumps(legacy), encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "rehearsal"):
+                self.prepare()
         legacy.pop("connectors")
         for version in [3, 2]:
             legacy["version"] = version
@@ -290,9 +309,15 @@ class PackageDrafts(unittest.TestCase):
         receipt.write_bytes(original.replace(b'"preserved_upgrade": true', b'"preserved_upgrade": false'))
         with self.assertRaisesRegex(ValueError, "rehearsal"):
             self.prepare()
-        receipt.write_bytes(original.replace(b'"version": 3', b'"version": 3,"version": 1'))
+        receipt.write_bytes(original.replace(b'"version": 4', b'"version": 4,"version": 1'))
         with self.assertRaisesRegex(ValueError, "Duplicate field"):
             self.prepare()
+        for key, value in [("ownership_pin", "a" * 64), ("blocked", 1), ("audited", 3), ("reinstalled", 1)]:
+            result = json.loads(original)
+            result["provider_schedule"][key] = value
+            receipt.write_text(json.dumps(result), encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "rehearsal"):
+                self.prepare()
         for key, value in [("changed_assignments", True), ("changed_authorities", 0),
                            ("substitutions_refused", 1), ("outputs", {}), ("catalog_version", 73),
                            ("activity_reference", "a" * 64), ("grants_reference", "b" * 64)]:

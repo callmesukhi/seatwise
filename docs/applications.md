@@ -1070,7 +1070,7 @@ Missing, stale, incomplete or disagreeing evidence blocks ownership checks, inbo
 seatwise app ownership art --saved-groups --json
 ```
 
-Add `--csv complete.csv --as-of YYYY-MM-DD` to inspect a rejected delivery outside the inbox. Use `--entra-groups art-map.toml replacement.json` instead of `--saved-groups` to check a replacement report with the same pinned map. Neither diagnostic changes the saved inputs. Even formatting changes to the report invalidate previous reviews. Use the [scheduled settings pin](#check-scheduled-settings) to detect removal of the requirement and the ownership pin to detect replacement group IDs in the directory. To remove the check, enter `-` at the map prompt in setting **19**, then confirm removal and profile replacement.
+Add `--csv complete.csv --as-of YYYY-MM-DD` to inspect a rejected delivery outside the inbox. Use `--entra-groups art-map.toml replacement.json` instead of `--saved-groups` to check a replacement report with the same pinned map. Neither diagnostic changes the saved inputs. Even formatting changes to the report invalidate previous reviews. Use the [scheduled settings pin](#check-scheduled-settings) to detect removal of the requirement and the ownership pin to detect replacement groups or new app-role assignment IDs on existing groups. To remove the check, enter `-` at the map prompt in setting **19**, then confirm removal and profile replacement.
 
 ### Compare direct Okta app users
 

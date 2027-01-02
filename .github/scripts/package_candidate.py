@@ -16,7 +16,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from check_install import SAMPLE_COUNTS, check_file, environment, rehearse
+from check_install import (SAMPLE_COUNTS, check_file, check_provider_schedule, environment, example_files,
+                           provider_inputs, rehearse, require_directory_evidence)
 from package_manifests import homebrew_formula
 from verify_archive import FILES, SOURCES, reviewed_files, verify
 from verify_download import archive_name
@@ -257,28 +258,12 @@ def check_receiver_journal(directory, run, routed, attempt, receipt, workflow_pi
 
 
 def write_direct_example(directory, guide, heading, key, assignments, report):
-    example = guide.split(f"### Compare direct {heading}\n", 1)[1].split("\n### ", 1)[0]
-    for language, paths in (
-        ("toml", (f"seatwise.d/{key}.toml", f"{key}-map.toml")),
-        ("csv", (f"{key}.csv", assignments, f"{key}-members.csv")),
-        ("json", (report,)),
-    ):
-        blocks = example.split(f"```{language}\n")[1:]
-        if len(blocks) != len(paths):
-            raise SystemExit(f"Check the documented {heading} example")
-        for path, block in zip(paths, blocks):
-            (directory / path).write_text(block.split("```", 1)[0], encoding="ascii")
-
-
-def require_directory_evidence(directory, run, key, report, setting="direct_check"):
-    mapping = f"{key}-map.toml"
-    pin = hashlib.sha256((directory / mapping).read_bytes()).hexdigest()
-    with (directory / f"seatwise.d/{key}.toml").open("a", encoding="ascii") as profile:
-        profile.write(f'\n[{setting}]\nmap="{mapping}"\nmap_sha256="{pin}"\nreport="{report}"\n')
-    output = run("app", "check", key, "--json")
-    if not json.loads(output).get(setting) or any(v in output for v in (pin, mapping, report)):
-        raise SystemExit("Missing or over-disclosed directory assignment settings")
-    run("audit", "--app", key)
+    files = example_files(guide, f"direct {heading}", {
+        "toml": (f"seatwise.d/{key}.toml", f"{key}-map.toml"),
+        "csv": (f"{key}.csv", assignments, f"{key}-members.csv"), "json": (report,),
+    })
+    for path, data in files.items():
+        (directory / path).write_text(data, encoding="ascii")
 
 
 def check_directory_reader(directory, run, command, other, key, private):
@@ -331,12 +316,12 @@ def check_entra_roles(directory, run, guide):
 
 
 def write_group_example(directory, guide, provider, key, assignments):
-    example = guide.split(f"### Compare {provider} assignment groups\n", 1)[1].split("\n### ", 1)[0]
-    roles, members = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
-    (directory / assignments).write_text(roles, encoding="ascii")
-    (directory / f"{key}-members.csv").write_text(members, encoding="ascii")
     report = directory / f"{key}-groups.json"
-    report.write_text(example.split("```json\n", 1)[1].split("```", 1)[0], encoding="ascii")
+    files = example_files(guide, f"{provider} assignment groups", {
+        "csv": (assignments, f"{key}-members.csv"), "json": (report.name,),
+    })
+    for path, data in files.items():
+        (directory / path).write_text(data, encoding="ascii")
     return report
 
 
@@ -366,35 +351,6 @@ def check_provider_comparison(directory, run, key, reference, field, replacement
     if run(*args, "0" * 64, "--candidate", candidate.name, expected=1):
         raise SystemExit("Invalid provider reference must not return counts")
     candidate.unlink()
-
-
-def check_provider_schedule(directory, run, guide):
-    today = datetime.now(timezone.utc).date().isoformat()
-    guide = guide.replace("2026-12-20", today)
-    write_direct_example(directory, guide, "Entra app roles", "art", "art-roles.csv", "art-graph.json")
-    groups = write_group_example(directory, guide, "Entra", "art", "art-roles.csv")
-    require_directory_evidence(directory, run, "art", groups.name, "group_check")
-    write_direct_example(directory, guide, "Okta app users", "desk", "desk-grants.csv", "desk-users.json")
-    users = directory / "desk-users.json"
-    require_directory_evidence(directory, run, "desk", users.name)
-    check = ("app", "check", "--all", "--json")
-    pins = json.loads(run(*check, "--show-ownership-pin", "--show-settings-pin"))
-    guard = ("--expect-ownership-pin", pins["ownership_pin"], "--expect-settings-pin", pins["settings_pin"])
-    audit = ("audit", "--all", "--scheduled", *guard, "--export", "provider-schedule.json")
-    for path, old, new in ((groups, b"link-A", b"link-C"), (users, b"PROVISIONED", b"ACTIVE")):
-        original = path.read_bytes()
-        path.write_bytes(original.replace(old, new))
-        changed = json.loads(run(*check, *guard, expected=3))
-        if (changed["blocked_at"] != "grant_continuity" or not changed["mapped_reconciled"]
-                or changed["ownership_pin"] is not None or changed["settings_pin"] is not None
-                or run(*audit, expected=1) or (directory / "provider-schedule.json").exists()):
-            raise SystemExit("Changed provider bindings must stop the schedule without a replacement pin or report")
-        path.write_bytes(original)
-    run(*audit, expected=3 if pins["scheduled_attention"] else 0)
-    if not (directory / "provider-schedule.json").is_file():
-        raise SystemExit("Restoring provider evidence must allow the guarded schedule")
-    (directory / "seatwise.d/art.toml").unlink()
-    (directory / "seatwise.d/desk.toml").unlink()
 
 
 def check_entra_groups(directory, run, guide):
@@ -3318,7 +3274,9 @@ def smoke_test(directory, binary, version):
     if "@" in output or "@" in saved or "recommendations" in report:
         raise SystemExit("Individual results in sample summary")
     (directory / "seatwise.d").mkdir()
-    check_provider_schedule(directory, run, (directory / "docs/applications.md").read_text(encoding="utf-8"))
+    check_provider_schedule(directory, run, provider_inputs(directory))
+    (directory / "seatwise.d/art.toml").unlink()
+    (directory / "seatwise.d/desk.toml").unlink()
     check_connector(directory, run)
     inbox = directory / "check-inbox"
     inbox.mkdir()

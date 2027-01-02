@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -31,6 +32,10 @@ WORKSHOP_OUTPUTS = {
     "collector.json": "76d1ff545db6ac5315c5a123bead644b3011c9a3165f32cc224d58c5bb7f2ee7",
     "blank-v2.csv": "888490ba0c8bd5329938673fbdf49e54d12b9d5ad35359e5f02702b9fc6d5383",
 }
+# LF examples from 1ba6229. The ownership vector was calculated separately
+# from the four directory grants, the map digests and normalized assignments.
+PROVIDER_INPUTS = "f64b7334ff405b3f0cbbba31a159144475a4a43c8251b1976a732ac020cefcd9"
+PROVIDER_PIN = "108d576d9284960e63d2150d381028a4af82e8713ba752df657336947d518716"
 
 
 def check_file(path, expected):
@@ -189,7 +194,88 @@ def check_connectors(installed, workspace, env, version, files):
     return evidence
 
 
-def check_upgrade(home, candidate, pin, previous, old_pin, people):
+def example_files(guide, heading, paths):
+    _, marker, section = guide.partition(f"### Compare {heading}\n")
+    section = section.split("\n### ", 1)[0]
+    files = {}
+    for language, names in paths.items():
+        blocks = section.split(f"```{language}\n")[1:]
+        if not marker or len(blocks) != len(names):
+            raise ValueError(f"Check the documented {heading} example")
+        for name, block in zip(names, blocks):
+            files[name] = block.split("```", 1)[0]
+    return files
+
+
+def provider_inputs(directory):
+    path = directory / "docs/applications.md"
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 2 * 1024 * 1024:
+        raise ValueError("Expected the application guide with synthetic provider examples")
+    guide = path.read_text(encoding="utf-8")
+    files = example_files(guide, "direct Entra app roles", {
+        "toml": ("seatwise.d/art.toml", "art-map.toml"),
+        "csv": ("art.csv", "art-roles.csv", "art-members.csv"),
+    })
+    files.update(example_files(guide, "Entra assignment groups", {
+        "csv": ("art-roles.csv", "art-members.csv"), "json": ("art-groups.json",),
+    }))
+    files.update(example_files(guide, "direct Okta app users", {
+        "toml": ("seatwise.d/desk.toml", "desk-map.toml"),
+        "csv": ("desk.csv", "desk-grants.csv", "desk-members.csv"), "json": ("desk-users.json",),
+    }))
+    if hashlib.sha256(json.dumps(files, sort_keys=True).encode("ascii")).hexdigest() != PROVIDER_INPUTS:
+        raise ValueError("Unexpected provider example contents")
+    return files
+
+
+def require_directory_evidence(directory, run, key, report, setting="direct_check"):
+    mapping = f"{key}-map.toml"
+    pin = hashlib.sha256((directory / mapping).read_bytes()).hexdigest()
+    with (directory / f"seatwise.d/{key}.toml").open("a", encoding="ascii") as profile:
+        profile.write(f'\n[{setting}]\nmap="{mapping}"\nmap_sha256="{pin}"\nreport="{report}"\n')
+    output = run("app", "check", key, "--json")
+    if not checked_object(output).get(setting) or any(v in output for v in (pin, mapping, report)):
+        raise ValueError("Missing or over-disclosed directory assignment settings")
+    run("audit", "--app", key)
+
+
+def check_provider_schedule(directory, run, files):
+    today = datetime.now(timezone.utc).date().isoformat()
+    for name, data in files.items():
+        data = data.replace("2026-12-20", today).replace("2026-12-18", today)
+        (directory / name).write_bytes(data.encode("ascii"))
+    require_directory_evidence(directory, run, "art", "art-groups.json", "group_check")
+    require_directory_evidence(directory, run, "desk", "desk-users.json")
+    check = ("app", "check", "--all", "--json")
+    pins = checked_object(run(*check, "--show-ownership-pin", "--show-settings-pin"))
+    if not pins["ready"] or pins["ownership_pin"] != PROVIDER_PIN:
+        raise ValueError("Provider ownership differs from the reviewed assignments")
+    guard = ("--expect-ownership-pin", PROVIDER_PIN, "--expect-settings-pin", pins["settings_pin"])
+    report = directory / "provider-schedule.json"
+    audit = ("audit", "--all", "--scheduled", *guard, "--export", report.name)
+    blocked = 0
+    for name, old, new in (("art-groups.json", b"link-A", b"link-C"),
+                           ("desk-users.json", b"PROVISIONED", b"ACTIVE")):
+        path = directory / name
+        original = path.read_bytes()
+        path.write_bytes(original.replace(old, new))
+        changed = checked_object(run(*check, *guard, expected=3))
+        if (changed["blocked_at"] != "grant_continuity" or changed["mapped_reconciled"] is not True
+                or changed["ownership_pin"] is not None or changed["settings_pin"] is not None
+                or changed["scheduled_attention"] is not None or changed["ready"] is not False
+                or run(*audit, expected=1) or report.exists()):
+            raise ValueError("Changed provider assignments must block the schedule without a pin or report")
+        blocked += 1
+        path.write_bytes(original)
+    run(*audit)
+    data = report.read_bytes()
+    totals = checked_object(data)["totals"]
+    if totals["audited"] != 4 or totals["keeps"] != 4 or b"@" in data or PROVIDER_PIN.encode() in data:
+        raise ValueError("Expected an aggregate report for four restored assignments")
+    return {"ownership_pin": pins["ownership_pin"], "blocked": blocked, "audited": totals["audited"]}
+
+
+def check_upgrade(home, candidate, pin, previous, old_pin, people, provider_files):
     env, installed = environment(home)
     workspace = home / "existing workspace"
     workspace.mkdir()
@@ -232,6 +318,13 @@ def check_upgrade(home, candidate, pin, previous, old_pin, people):
     if "2026-12-20" not in html or "example.com" in html:
         raise ValueError("Unexpected dashboard for the previous summary")
 
+    directory = workspace / "provider schedule"
+    (directory / "seatwise.d").mkdir(parents=True)
+
+    def provider(*args, **kwargs):
+        return run(installed, directory, env, *args, **kwargs)
+
+    evidence = check_provider_schedule(directory, provider, provider_files)
     saved = {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()}
     run(candidate, workspace, env, "install", "--remove", pin)
     if (installed.exists() or installed.is_symlink()
@@ -244,6 +337,10 @@ def check_upgrade(home, candidate, pin, previous, old_pin, people):
     check_file(backup, old_pin)
     if audit("reinstalled", "--app", "figma") != before:
         raise ValueError("Reinstall changed the existing subscription's results")
+    restored = checked_object(provider("app", "check", "--all", "--expect-ownership-pin", PROVIDER_PIN, "--json"))
+    if restored["ready"] is not True or restored["ownership_pin"] is not None:
+        raise ValueError("Reinstall did not preserve the reviewed provider schedule")
+    evidence["reinstalled"] = True
     run(candidate, workspace, env, "install", "--rollback-to", old_pin)
     run(candidate, workspace, env, "install", "--remove", pin,
         refusal="installed executable no longer matches this archive")
@@ -251,7 +348,7 @@ def check_upgrade(home, candidate, pin, previous, old_pin, people):
     if backup.exists() or audit("rollback", *sample) != before or any(
             p.read_bytes() != data for p, data in originals.items()):
         raise ValueError("Rollback did not restore the previous installation and data")
-    return counts
+    return counts, evidence
 
 
 def rehearse(directory, version, revision, pin, previous, old_pin, sample):
@@ -267,6 +364,7 @@ def rehearse(directory, version, revision, pin, previous, old_pin, sample):
     if hashlib.sha256(people.replace(b"\r\n", b"\n")).hexdigest() != SAMPLE_SHA256:
         raise ValueError("Expected the v0.2.0 synthetic People sample")
     files = workshop_inputs(directory)
+    provider_files = provider_inputs(directory)
 
     with TemporaryDirectory(prefix="seatwise clean ") as temp:
         home = Path(temp).resolve()
@@ -289,13 +387,14 @@ def rehearse(directory, version, revision, pin, previous, old_pin, sample):
         if any(installed.parent.iterdir()):
             raise ValueError("Fresh removal left installation files behind")
     with TemporaryDirectory(prefix="seatwise upgrade ") as temp:
-        counts = check_upgrade(Path(temp).resolve(), candidate, pin, previous, old_pin, people)
+        counts, providers = check_upgrade(Path(temp).resolve(), candidate, pin, previous, old_pin, people,
+                                          provider_files)
     return {
-        "kind": "installation_rehearsal", "version": 3, "os": sys.platform,
+        "kind": "installation_rehearsal", "version": 4, "os": sys.platform,
         "machine": platform.machine(), "revision": revision, "candidate": version,
         "binary_sha256": pin.lower(), "baseline": "0.2.0", "baseline_sha256": old_pin.lower(),
         "audit": counts, "removal": {"fresh": True, "preserved_upgrade": True, "reinstalled": True},
-        "connectors": connectors,
+        "connectors": connectors, "provider_schedule": providers,
     }
 
 
