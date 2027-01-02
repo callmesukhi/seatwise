@@ -55,6 +55,91 @@ fn reviewed_quantities_find_the_spare_seat_without_choosing_a_person() {
 }
 
 #[test]
+fn quantity_mix_competes_for_one_destination_and_limits_the_full_grid() {
+    use seatwise::apps::{contracts::AllocationLimit, portfolio::Workspace};
+    let day = "2026-12-20".parse().unwrap();
+    let compare = |counts: &[usize], tiers: &[&str], maximum: usize| {
+        let mut settings = format!(
+            "version=1\napplication='custom'\nworkspace='desk'\n\
+            as_of='2026-12-20'\ncsv='roster.csv'\npolicy.owner='manual'\npolicy.max_changes=500\n\
+            policy.licenses.basic.inactive='keep'\ncontract.currency='USD'\ncontract.model='prepaid'\n\
+            contract.tiers.basic={{monthly_cents=500,purchased=1,maximum={maximum}}}\n"
+        );
+        let mut csv = String::from("email,license,protected,assigned_on,last_active\n");
+        for ((tier, price), count) in [("pro", 2000), ("plus", 3500), ("other", 1000)]
+            .into_iter()
+            .zip(counts)
+        {
+            settings.push_str(&format!(
+                "policy.licenses.{tier}={{inactive='downgrade',target='basic'}}\n\
+                contract.tiers.{tier}={{monthly_cents={price},purchased={count}}}\n"
+            ));
+            for n in 0..*count {
+                csv.push_str(&format!(
+                    "{tier}{n}@example.com,{tier},false,2020-01-01,2020-02-02\n"
+                ));
+            }
+        }
+        let workspace = Workspace::from_files([
+            ("seatwise.d/desk.toml", settings.as_bytes()),
+            ("roster.csv", csv.as_bytes()),
+        ])
+        .unwrap();
+        let mut review = workspace.decision_template(day).unwrap();
+        for record in 2..2 + counts.iter().sum::<usize>() {
+            review
+                .sheet
+                .record("desk", record, Decision::Accepted, Some("case-3"))
+                .unwrap();
+        }
+        let original = review.sheet.to_json().unwrap();
+        let result =
+            workspace.compare_quantity_mix(day, &review.audit_json, &review.sheet, "desk", tiers);
+        assert_eq!(original, review.sheet.to_json().unwrap());
+        result
+    };
+    let tiers = ["pro", "plus"];
+    let mix = compare(&[1, 1], &tiers, 1).unwrap();
+    assert!(mix.require_all().is_err());
+    assert_eq!(mix.best_renewal_quantities, [0, 1]);
+    assert_eq!(mix.best_without_increase.unwrap(), [0, 1]);
+    assert_eq!(mix.current_monthly_cents, 6000);
+    assert_eq!(mix.estimates.len(), 3);
+    for (estimate, (q, annual)) in
+        mix.estimates
+            .iter()
+            .zip([([0, 0], 6000), ([0, 1], 42000), ([1, 0], 24000)])
+    {
+        assert_eq!(estimate.quantities, q);
+        assert_eq!(estimate.total.renewal_annual_savings_cents, annual);
+        assert_eq!(
+            estimate.total.incremental_annual_savings_cents,
+            annual - 6000
+        );
+        assert_eq!(estimate.total.next_month_savings_cents, 0);
+        assert_eq!(estimate.total.destination_purchases, 0);
+    }
+    assert_eq!(mix.above_cap.len(), 1);
+    assert_eq!(mix.above_cap[0].quantities, [1, 1]);
+    assert_eq!(mix.above_cap[0].limit, AllocationLimit::Tier);
+    let uncapped = compare(&[1, 1], &tiers, 2).unwrap();
+    uncapped.require_all().unwrap();
+    assert_eq!(uncapped.best_renewal_quantities, [1, 1]);
+    assert_eq!(uncapped.best_without_increase.unwrap(), [0, 1]);
+    assert_eq!(uncapped.estimates[3].total.destination_purchases, 1);
+    assert_eq!(uncapped.estimates[3].total.next_month_savings_cents, -500);
+    let three = compare(&[1, 2, 1], &["plus", "other", "pro"], 4).unwrap();
+    assert_eq!(three.estimates.len(), 12);
+    assert_eq!(three.estimates[11].quantities, [2, 1, 1]);
+    assert_eq!(three.estimates[11].total.destination_purchases, 3);
+    assert_eq!(three.best_without_increase.unwrap(), [1, 0, 0]);
+    assert!(compare(&[1, 1, 2], &tiers, 1).is_err()); // The fixed changes alone exceed the cap.
+    assert!(compare(&[1, 1], &[], 1).is_err());
+    assert_eq!(compare(&[63, 63], &tiers, 1).unwrap().above_cap.len(), 4093);
+    assert!(compare(&[63, 64], &tiers, 1).unwrap_err().contains("4096"));
+}
+
+#[test]
 fn feasible_quantities_require_a_priced_baseline_and_distinguish_contract_limits() {
     use seatwise::apps::{contracts::AllocationLimit, portfolio::Workspace};
 

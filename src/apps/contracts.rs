@@ -599,27 +599,26 @@ impl Contract {
         Ok(PricingInputs { inventory, usage })
     }
 
-    // Vary one reviewed movement without re-reading a roster for every quantity.
-    // Assigned stock and metered charges always come from the same checked audit.
-    pub(super) fn with_held_changes(
+    // Restore all held movements before testing caps or pricing shared stock.
+    pub(super) fn with_held_changes<'a>(
         &self,
         accepted: &PricingInputs,
-        source: &str,
-        target: Option<&str>,
-        held: usize,
+        changes: impl Iterator<Item = (&'a str, Option<&'a str>, usize)>,
     ) -> Result<Projection, PricingError> {
         let mut inventory = accepted.inventory.clone();
-        let stock = inventory.get_mut(source).ok_or("unknown source license")?;
-        stock.projected = stock
-            .projected
-            .checked_add(held)
-            .ok_or("invalid source quantity")?;
-        if let Some(target) = target {
-            let stock = inventory.get_mut(target).ok_or("unknown destination")?;
+        for (source, target, held) in changes {
+            let stock = inventory.get_mut(source).ok_or("unknown source license")?;
             stock.projected = stock
                 .projected
-                .checked_sub(held)
-                .ok_or("invalid destination quantity")?;
+                .checked_add(held)
+                .ok_or("invalid source quantity")?;
+            if let Some(target) = target {
+                let stock = inventory.get_mut(target).ok_or("unknown destination")?;
+                stock.projected = stock
+                    .projected
+                    .checked_sub(held)
+                    .ok_or("invalid destination quantity")?;
+            }
         }
         self.price_inventory(inventory, accepted.usage.clone())
     }

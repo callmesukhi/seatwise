@@ -687,9 +687,9 @@ impl<'a> Workspace<'a> {
         key: &str,
         license: &str,
     ) -> Result<super::QuantityComparison, String> {
-        Ok(self
-            .compare_feasible_quantities(today, audit_json, sheet, key, license)?
-            .strict()?)
+        let mix = self.compare_quantity_mix(today, audit_json, sheet, key, &[license])?;
+        mix.require_all()?;
+        Ok(mix.single()?.comparison)
     }
 
     /// Recheck the same inputs as [`Self::compare_quantities`], but report
@@ -704,6 +704,23 @@ impl<'a> Workspace<'a> {
         key: &str,
         license: &str,
     ) -> Result<super::FeasibleQuantities, String> {
+        Ok(self
+            .compare_quantity_mix(today, audit_json, sheet, key, &[license])?
+            .single()?)
+    }
+
+    /// Vary accepted counts on distinct source tiers of one mapped profile together.
+    /// Rechecks the same evidence as [`Self::compare_feasible_quantities`]. Each
+    /// tier needs an acceptance. At most 4096 combinations, including all zeros,
+    /// are allowed. Counts follow `licenses` order. No changes are authorized.
+    pub fn compare_quantity_mix(
+        &self,
+        today: Date,
+        audit_json: &[u8],
+        sheet: &super::decisions::DecisionSheet,
+        key: &str,
+        licenses: &[&str],
+    ) -> Result<super::QuantityMix, String> {
         let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
         let mut inputs = None;
         let portfolio = self.decision_scenario(
@@ -718,9 +735,9 @@ impl<'a> Workspace<'a> {
             .iter()
             .find(|s| s.application == profile.application && s.workspace == profile.workspace)
             .ok_or("missing subscription")?;
-        Ok(super::FeasibleQuantities::checked(
+        Ok(super::QuantityMix::checked(
             key,
-            license,
+            licenses,
             sheet,
             profile
                 .contract

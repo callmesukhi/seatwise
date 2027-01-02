@@ -14760,6 +14760,162 @@ fn feasible_quantities_exclude_only_blocked_counts_on_the_full_shared_invoice() 
 }
 
 #[test]
+fn quantity_mix_reprices_a_pooled_invoice_without_moving_pending_seats() {
+    use seatwise::apps::portfolio::{Workspace as Saved, decisions::Decision};
+    use serde_json::{Value, json};
+    let dir = shared_agreement("quantity-mix");
+    let append = |path: &str, extra: &str| {
+        let path = dir.0.join(path);
+        let before = fs::read_to_string(&path).unwrap();
+        fs::write(path, format!("{before}{extra}")).unwrap();
+    };
+    append(
+        "seatwise.d/east.toml",
+        "\ntiers.plus = { monthly_cents = 3500, purchased = 1 }\n\
+        [policy.licenses.plus]\ninactive='downgrade'\ntarget='basic'\n",
+    );
+    append(
+        "east.csv",
+        "sol@example.com,plus,false,2020-01-01,2020-02-02\n",
+    );
+    append(
+        "seatwise.d/agreements/suite.toml",
+        "\n[commitment]\nmaximum=6\n\
+        tiers=['custom/east/pro','custom/east/plus','custom/east/basic','gong/west/standard']\n",
+    );
+    let files = review_inputs(
+        &dir,
+        [
+            "seatwise.d/west.toml",
+            "seatwise.d/east.toml",
+            "seatwise.d/agreements/suite.toml",
+            "west.csv",
+            "east.csv",
+        ],
+    );
+    let saved =
+        Saved::from_files(files.iter().map(|(name, bytes)| (*name, bytes.as_slice()))).unwrap();
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
+    let mut request = saved.decision_template(day).unwrap();
+    fs::write(dir.0.join("audit.json"), &request.audit_json).unwrap();
+    for record in [2, 4] {
+        request
+            .sheet
+            .record("east", record, Decision::Accepted, Some("case-7"))
+            .unwrap();
+    }
+    let (reply, pin) = request.sheet.export().unwrap();
+    fs::write(dir.0.join("reply.json"), &reply).unwrap();
+    let run = |tiers: &str, flags: &[&str]| {
+        run_in(
+            &dir.0,
+            &[
+                &[
+                    "review",
+                    "--all",
+                    "--from",
+                    "audit.json",
+                    "--decisions",
+                    "reply.json",
+                    "--sheet-sha256",
+                    &pin,
+                    "--preview",
+                    "--quantities",
+                    tiers,
+                ][..],
+                flags,
+            ]
+            .concat(),
+        )
+    };
+    let tiers = "east:pro,plus";
+    let strict = run(tiers, &["--json"]);
+    assert!(!strict.status.success() && strict.stdout.is_empty());
+    let result = run(tiers, &["--feasible", "--json"]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let preview: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let mix = saved
+        .compare_quantity_mix(
+            day,
+            &request.audit_json,
+            &request.sheet,
+            "east",
+            &["pro", "plus"],
+        )
+        .unwrap();
+    assert_eq!(preview["kind"], "decision_quantity_mix");
+    assert_eq!(preview["version"], 1);
+    assert_eq!(preview["decisions"]["pending"], 1);
+    assert_eq!(preview["decisions"]["sheet_sha256"], pin);
+    assert_eq!(preview["comparison"], json!(mix));
+    assert_eq!(mix.current_monthly_cents, 13000);
+    assert_eq!(mix.subscriptions, 2);
+    assert_eq!(mix.best_renewal_quantities, [0, 1]);
+    assert_eq!(mix.best_without_increase.unwrap(), [0, 0]);
+    assert_eq!(mix.estimates.len(), 3);
+    assert_eq!(mix.estimates[1].total.renewal_annual_savings_cents, 60000);
+    assert_eq!(
+        mix.estimates[1].total.incremental_annual_savings_cents,
+        36000
+    );
+    assert_eq!(mix.estimates[1].total.next_month_savings_cents, -500);
+    assert_eq!(mix.estimates[1].total.destination_purchases, 1);
+    assert_eq!(
+        json!(mix.above_cap),
+        json!([{"quantities":[1,1],"limit":"agreement"}])
+    );
+    let screen = run(tiers, &["--feasible"]);
+    assert!(
+        text(&screen.stdout)
+            .contains("Best renewal mix: 0,1 | without increasing next month's bill: 0,0")
+    );
+    for private in ["case-7", "suite", "east", "west", "@", "last_active"] {
+        assert!(!text(&result.stdout).contains(private));
+        assert!(!text(&screen.stdout).contains(private));
+    }
+    for invalid in [
+        "east:pro,pro",
+        "east:pro,",
+        "east:pro,basic",
+        "east:pro,west:standard",
+    ] {
+        let out = run(invalid, &["--feasible", "--json"]);
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+    assert_eq!(run(tiers, &["--export", "mix.json"]).status.code(), Some(2));
+    assert!(!dir.0.join("mix.json").exists());
+    assert_eq!(fs::read(dir.0.join("reply.json")).unwrap(), reply);
+    // Accepting the other subscription's unassignment frees one pooled unit.
+    request
+        .sheet
+        .record("west", 2, Decision::Accepted, Some("case-8"))
+        .unwrap();
+    let all = saved
+        .compare_quantity_mix(
+            day,
+            &request.audit_json,
+            &request.sheet,
+            "east",
+            &["pro", "plus"],
+        )
+        .unwrap();
+    assert_eq!(all.estimates.len(), 4);
+    assert!(all.above_cap.is_empty());
+    assert_eq!(all.estimates[3].total.destination_purchases, 2);
+    assert_eq!(all.estimates[3].total.renewal_annual_savings_cents, 68400);
+    assert_eq!(all.best_renewal_quantities, [0, 1]);
+    fs::write(dir.0.join("reply.json"), request.sheet.to_json().unwrap()).unwrap();
+    let stale = run(tiers, &["--feasible", "--json"]);
+    assert!(!stale.status.success() && stale.stdout.is_empty());
+    fs::write(dir.0.join("reply.json"), reply).unwrap();
+    fs::write(dir.0.join("west.csv"), b"").unwrap();
+    let stale = run(tiers, &["--feasible", "--json"]);
+    assert!(!stale.status.success() && stale.stdout.is_empty());
+}
+
+#[test]
 fn quantity_preview_reprices_the_whole_invoice_and_never_exports_a_worklist() {
     use seatwise::apps::portfolio::decisions::Decision;
     use serde_json::Value;

@@ -21,12 +21,12 @@ use super::{
     evaluate_bytes, export_json, figma_tenant, load, parse_date, profiles, source, summarize,
 };
 use crate::apps::{
-    contracts::agreement,
+    contracts::{AllocationLimit, agreement},
     evidence::{Action, Finding, Outcome},
     portfolio::{
         ApplicationHistory, ApplicationOverview, BlockedQuantity, CostChange, Costs, History,
-        InputStatus, PortfolioOwnership, Prepaid, Proposal, QuantityComparison, RenewalOutlook,
-        ScheduleChecks, ScheduleGuard, Totals, Trend,
+        InputStatus, PortfolioOwnership, Prepaid, Proposal, QuantityComparison, QuantityMix,
+        RenewalOutlook, ScheduleChecks, ScheduleGuard, Totals, Trend,
         document::{Document, SUMMARY_LIMIT_MIB},
         figma, report_versions, totals,
     },
@@ -1066,6 +1066,123 @@ pub(super) fn notice_window(ui: &mut Terminal<'_>, anchor: &str) -> Result<u16> 
         .map_err(|_| "enter a whole number of days from 0 to 65535")?)
 }
 
+const ALLOCATION_LIMITS: [(AllocationLimit, &str); 3] = [
+    (AllocationLimit::Tier, "tier"),
+    (AllocationLimit::Subscription, "subscription"),
+    (AllocationLimit::Agreement, "agreement"),
+];
+
+pub(super) fn display_quantity_mix(
+    ui: &mut Terminal<'_>,
+    decisions: &super::handoff::decisions::Summary,
+    report: &QuantityMix,
+    json: bool,
+) -> Result<()> {
+    if json {
+        #[derive(Serialize)]
+        struct Preview<'a> {
+            kind: &'static str,
+            version: u8,
+            decisions: &'a super::handoff::decisions::Summary,
+            comparison: &'a QuantityMix,
+        }
+        let preview = Preview {
+            kind: "decision_quantity_mix",
+            version: 1,
+            decisions,
+            comparison: report,
+        };
+        writeln!(ui.out, "{}", serde_json::to_string(&preview)?)?;
+        return Ok(());
+    }
+    decisions.display(ui)?;
+    writeln!(
+        ui.out,
+        "{} | {} UTC | subscriptions on invoice: {} | current monthly cost: {} {}",
+        report.application,
+        report.as_of,
+        report.subscriptions,
+        report.currency,
+        decimal(report.current_monthly_cents)
+    )?;
+    writeln!(
+        ui.out,
+        "Counts in this order (other accepted changes stay fixed):"
+    )?;
+    for source in &report.sources {
+        writeln!(
+            ui.out,
+            "  {} {}{} | {} accepted",
+            source.action.key(),
+            source.license,
+            source
+                .target
+                .as_ref()
+                .map_or_else(String::new, |t| format!(" -> {t}")),
+            source.accepted
+        )?;
+    }
+    writeln!(
+        ui.out,
+        "{} combinations priced, {} above allocation caps. Estimated reductions in {} (negative means a cost).",
+        report.estimates.len(),
+        report.above_cap.len(),
+        report.currency
+    )?;
+    let counts = |q: &[usize]| q.iter().map(usize::to_string).collect::<Vec<_>>().join(",");
+    for (limit, label) in ALLOCATION_LIMITS {
+        let blocked = report.above_cap.iter().filter(|b| b.limit == limit).count();
+        if blocked != 0 {
+            writeln!(
+                ui.out,
+                "Combinations above {label} cap (not priced): {blocked}"
+            )?;
+        }
+    }
+    for row in &report.estimates {
+        if report.estimates.len() <= 10
+            || row.total.quantity == 0
+            || row.quantities == report.best_renewal_quantities
+            || Some(&row.quantities) == report.best_without_increase.as_ref()
+            || row
+                .quantities
+                .iter()
+                .zip(&report.sources)
+                .all(|(q, s)| *q == s.accepted)
+        {
+            writeln!(
+                ui.out,
+                "{} | next month: {} | annual renewal: {} | added vs zero: {} | prepaid top-ups: {}",
+                counts(&row.quantities),
+                decimal(row.total.next_month_savings_cents),
+                decimal(row.total.renewal_annual_savings_cents),
+                decimal(row.total.incremental_annual_savings_cents),
+                row.total.destination_purchases
+            )?;
+        }
+    }
+    if report.estimates.len() > 10 || !report.above_cap.is_empty() {
+        writeln!(
+            ui.out,
+            "Use --json for every combination and its estimate or allocation limit."
+        )?;
+    }
+    writeln!(
+        ui.out,
+        "Best renewal mix: {} | without increasing next month's bill: {}",
+        counts(&report.best_renewal_quantities),
+        report
+            .best_without_increase
+            .as_deref()
+            .map_or_else(|| "none".to_owned(), counts)
+    )?;
+    writeln!(
+        ui.out,
+        "Preview only. No people selected or decisions changed."
+    )?;
+    Ok(())
+}
+
 pub(super) fn display_quantities(
     ui: &mut Terminal<'_>,
     decisions: &super::handoff::decisions::Summary,
@@ -1110,17 +1227,12 @@ pub(super) fn display_quantities(
         decimal(report.current_monthly_cents)
     )?;
     if let Some(blocked) = above_cap {
-        use crate::apps::contracts::AllocationLimit;
         writeln!(
             ui.out,
             "Accepted on this tier: {}. Ranking only quantities within allocation caps.",
             report.estimates.len() + blocked.len() - 1
         )?;
-        for (limit, label) in [
-            (AllocationLimit::Tier, "tier"),
-            (AllocationLimit::Subscription, "subscription"),
-            (AllocationLimit::Agreement, "agreement"),
-        ] {
+        for (limit, label) in ALLOCATION_LIMITS {
             let counts: Vec<_> = blocked
                 .iter()
                 .filter(|b| b.limit == limit)

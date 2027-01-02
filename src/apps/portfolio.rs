@@ -28,7 +28,10 @@ pub use history::{
 pub use notices::{DecisionForecast, Notice, NoticeBand, Notices, RenewalOutlook};
 pub use ownership::{AssignmentComparison, PortfolioOwnership};
 pub use proposals::{Proposal, Review};
-pub use quantities::{BlockedQuantity, FeasibleQuantities, QuantityComparison, QuantityEstimate};
+pub use quantities::{
+    BlockedMix, BlockedQuantity, FeasibleQuantities, MixEstimate, QuantityComparison,
+    QuantityEstimate, QuantityMix, QuantitySource,
+};
 use readiness::EvaluationError;
 pub(crate) use readiness::ScheduleChecks;
 pub use readiness::{CheckBlocker, InputStatus, MappedPin, Schedule, SchedulePins, ScheduledCheck};

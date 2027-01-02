@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Compare competing tiers](docs/applications.md#compare-competing-tiers) with `--preview --quantities desk:pro,plus`, guided **24** or `Workspace::compare_quantity_mix`. Price up to 4,096 combinations of accepted counts together against shared stock, commitments and caps. Single-tier JSON stays unchanged.
 - [Compare assignment exports without a roster](docs/applications.md#compare-assignment-exports-without-a-roster) using `app check-grants --reference`, **21** then `:compare`, or `Grants::compare_export`. Catch substitutions and changes in other subscriptions even when totals agree.
 - [Keep daily assignment evidence](docs/applications.md#keep-assignments-by-inventory-date) with `grant_inbox`. Mapped audits and inventory delivery use grant and impact CSVs from the inventory's UTC date without replacing earlier files.
 - [Check assignment exports](docs/applications.md#check-an-assignment-export-before-sharing-it) with `app check-grants`, **21** then `:check`, or `Grants::preflight`. Connector authors can check counts and routing problems without the administrator's profile or inventory.

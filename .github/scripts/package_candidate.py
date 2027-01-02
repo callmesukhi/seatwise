@@ -2673,6 +2673,37 @@ def check_agreement(directory, run):
     terms.write_bytes(original)
 
 
+def check_quantity_mix(directory, run, stamp):
+    """Two accepted downgrades compete for a single spare Basic seat."""
+    (directory / "seatwise.d/desk.toml").write_text(
+        f'version=1\napplication="custom"\nworkspace="desk"\nas_of="{stamp}"\ncsv="desk.csv"\n'
+        '[policy]\nowner="manual"\nlicenses.basic.inactive="keep"\n'
+        'licenses.pro={inactive="downgrade",target="basic"}\n'
+        'licenses.plus={inactive="downgrade",target="basic"}\n'
+        '[contract]\ncurrency="USD"\nmodel="prepaid"\n'
+        'tiers.pro={monthly_cents=2000,purchased=1}\ntiers.plus={monthly_cents=3500,purchased=1}\n'
+        'tiers.basic={monthly_cents=500,purchased=1,maximum=1}\n', encoding="ascii")
+    (directory / "desk.csv").write_text(
+        "email,license,protected,assigned_on,last_active\nkit@example.com,pro,false,2020-01-01,2021-01-01\n"
+        "sol@example.com,plus,false,2020-01-01,2021-01-01\n", encoding="ascii")
+    run("audit", "--all", "--only", "desk", "--report-details", "proposals", "--export", "mix.json")
+    review = ("review", "--all", "--from", "mix.json")
+    run(*review, "--decision-template", "--export", "mix-sheet.json")
+    response = json.loads((directory / "mix-sheet.json").read_bytes())
+    for item in response["items"]:
+        item.update(decision="accepted", reference="case-7")
+    reply = directory / "mix-reply.json"
+    reply.write_text(json.dumps(response), encoding="ascii")
+    flags = (*review, "--decisions", reply.name, "--sheet-sha256", hashlib.sha256(reply.read_bytes()).hexdigest(),
+             "--preview", "--quantities", "desk:pro,plus", "--json")
+    run(*flags, expected=1)
+    mix = json.loads(run(*flags, "--feasible"))["comparison"]
+    if (mix["best_renewal_quantities"] != [0, 1] or mix["best_without_increase"] != [0, 1]
+            or mix["above_cap"] != [{"quantities": [1, 1], "limit": "tier"}]
+            or [row["incremental_annual_savings_cents"] for row in mix["estimates"]] != [0, 36000, 18000]):
+        raise SystemExit("Competing downgrades must share one spare seat and one renewal baseline")
+
+
 def check_peaks(directory, run):
     with (directory / "seatwise.d/demo.toml").open("a", encoding="utf-8") as profile:
         profile.write(
@@ -3336,6 +3367,7 @@ def smoke_test(directory, binary, version):
     check_agreement(directory, run)
     check_evidence(directory, binary, run)
     check_peaks(directory, run)
+    check_quantity_mix(directory, run, stamp)
     print(doctor, end="")
     print(output)
 

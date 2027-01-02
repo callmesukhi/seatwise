@@ -357,6 +357,30 @@ With `--feasible --json`, `decision_quantity_preview` v2 puts each count in eith
 
 At least one accepted movement on the requested mapped tier is required. Sheets with any accepted access loss are ineligible. For mixed reviews, add `--hold-figma`; Figma remains unchanged and its separate bill is outside this comparison. This preview never chooses people, edits the sheet or exports a worklist. If you want a different selection, review the specific cases separately and obtain a new response and digest before export.
 
+### Compare competing tiers
+
+If two downgrades compete for one spare seat, a single-tier preview assumes the other downgrade goes ahead. Compare the tiers together instead. For one mapped profile, list the **source** keys in order after the colon. Use the same syntax in **24** after `:quantities` or `:feasible`.
+
+```sh
+seatwise review --all --from proposals.json --decisions reviewed.decisions.json \
+  --sheet-sha256 RESPONSE_SHA256 --preview --quantities desk:pro,plus --feasible --json
+```
+
+Suppose a prepaid subscription has one assigned Pro seat (USD 20/month), one assigned Plus seat (USD 35/month) and one spare Basic seat (USD 5/month). Basic has a hard cap of one. Both downgrades were accepted. The current monthly invoice is USD 60.
+
+| Pro moves | Plus moves | Annual reduction at renewal | Added vs zero |
+|---:|---:|---:|---:|
+| 0 | 0 | USD 60 | USD 0 |
+| 0 | 1 | USD 420 | USD 360 |
+| 1 | 0 | USD 240 | USD 180 |
+| 1 | 1 | Above Basic cap | Not priced |
+
+The USD 60 baseline comes from not renewing the unused Basic seat. Moving only Plus uses that seat, so the annual gain over baseline is USD 360, not USD 420. No feasible option cuts next month's prepaid bill.
+
+Each listed tier must be distinct and have at least one accepted change. All other decisions stay fixed on the complete invoice. Seatwise prices every combination up to **4,096**, counting zero on each tier: two tiers with 63 acceptances each give 64 x 64 combinations. Larger requests fail without sampling. Choose fewer tiers to narrow the question. All zeros must fit, and without `--feasible` any cap violation stops the preview.
+
+With multiple tiers, `--json` returns `decision_quantity_mix` v1. `comparison.sources` gives the order for every `quantities` array, including those in `comparison.above_cap`. Each row in `comparison.estimates` includes the total `quantity`, counts purchases once per distinct destination and measures incremental savings against all zeros. `best_renewal_quantities` and `best_without_increase` use the single-tier ranking with the fewest total moves, then the smaller count at the first differing position. The screen summarizes large comparisons. Neither format identifies people or changes their approvals.
+
 ### Check a reply without the workspace
 
 Keep the exact sheet you sent, even if it already had some decisions. Compare a returned copy before forwarding it or resuming a review. Choose **25**, enter `:check`, or run:

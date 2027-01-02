@@ -98,6 +98,8 @@ For [quantity comparisons](docs/applications.md#compare-accepted-quantities), `w
 
 `workspace.compare_feasible_quantities` takes the same arguments. Its `comparison.estimates` and `above_cap` must cover each count exactly once. Only typed allocation limits can exclude a quantity from ranking. Zero must be priced with all other accepted movements held fixed. Never infer a cap from an error string or turn missing pricing into a zero-cost option.
 
+For [competing tiers](docs/applications.md#compare-competing-tiers), use `workspace.compare_quantity_mix(today, &request.audit_json, &reply, "desk", &["pro", "plus"])?`. Call `mix.require_all()?` for strict comparisons. The counts are in request order. Apply every hold before checking caps, count each destination once and reprice the complete invoice. Never sum single-tier estimates.
+
 For [per-team review](docs/applications.md#review-separate-subscriptions-privately), call `into_profile("east")` on a fresh pending template. On the operator side, start from the full template and call `merge_profile("east", response)` once per independently verified team. A mismatch leaves that profile untouched. Discard the batch on any error; never infer a team's authority from its reply.
 
 For a [private comparison baseline](docs/applications.md#save-original-assignments), call `seatwise::apps::verification::Baseline::capture(&rows, scope)` after marking unselected proposals as kept. Include every original assignment. `template` and `compare` use the same identity, scope and coverage checks as the original-roster workflow. The host must independently bind the worklist, protect the exact serialized bytes and check dates and provenance before use. The baseline alone isn't a CLI snapshot or authorization.

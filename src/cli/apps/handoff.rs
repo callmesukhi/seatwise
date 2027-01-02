@@ -108,8 +108,8 @@ pub struct Handoff {
     #[arg(long, value_name = "DAYS", requires_all = ["all", "decisions", "preview"],
           conflicts_with_all = ["app", "select", "export", "by_application", "decision_template", "collect_decisions", "middleware_records"])]
     notice_within: Option<u16>,
-    /// Compare renewal and next-month costs for zero through all accepted changes on one source tier.
-    #[arg(long, value_name = "PROFILE:LICENSE", requires_all = ["all", "decisions", "preview"],
+    /// Price accepted counts together for one profile, e.g. desk:pro,plus (up to 4096 combinations).
+    #[arg(long, value_name = "PROFILE:LICENSE[,LICENSE...]", requires_all = ["all", "decisions", "preview"],
           conflicts_with_all = ["app", "select", "export", "by_application", "notice_within", "decision_template", "collect_decisions", "middleware_records", "include_access_loss"])]
     quantities: Option<String>,
     /// Rank quantities within contract caps and list excluded counts. Zero must fit.

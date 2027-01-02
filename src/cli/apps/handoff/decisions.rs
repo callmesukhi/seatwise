@@ -19,7 +19,7 @@ use super::{
 use crate::apps::contracts::{Contract, PricingInputs};
 use crate::apps::evidence::retain_proposals;
 use crate::apps::portfolio::{
-    FeasibleQuantities, PORTFOLIO_LIMIT, Proposal,
+    PORTFOLIO_LIMIT, Proposal, QuantityMix,
     decisions::{Decision, DecisionSheet, Item, Movement},
 };
 use crate::cli::managed::{hex_digest, read_artifact};
@@ -239,22 +239,24 @@ enum Output<'a> {
         json: bool,
         feasible: bool,
         profile: String,
-        license: String,
+        licenses: String,
     },
     Export(&'a Path),
     Guided,
 }
 
 fn quantities(value: &str, json: bool, feasible: bool) -> Result<Output<'static>> {
-    let (profile, license) = value
+    let (profile, licenses) = value
         .split_once(':')
-        .filter(|(key, tier)| crate::apps::valid_key(key) && crate::apps::valid_key(tier))
-        .ok_or("expected profile:license for a mapped source tier")?;
+        .filter(|(key, tiers)| {
+            crate::apps::valid_key(key) && tiers.split(',').all(crate::apps::valid_key)
+        })
+        .ok_or("expected profile:license or profile:license,license for mapped source tiers")?;
     Ok(Output::Quantities {
         json,
         feasible,
         profile: profile.into(),
-        license: license.into(),
+        licenses: licenses.into(),
     })
 }
 
@@ -437,16 +439,16 @@ fn process(
             json,
             feasible,
             profile,
-            license,
+            licenses,
         } => {
             let selected = scenarios
                 .get(profile.as_str())
                 .ok_or("profile not in this audit")?;
             let (contract, inputs) =
                 quantity_inputs.ok_or("expected a mapped profile with a contract")?;
-            let report = FeasibleQuantities::checked(
+            let report = QuantityMix::checked(
                 &profile,
-                &license,
+                &licenses.split(',').collect::<Vec<_>>(),
                 sheet.as_ref().ok_or(MISMATCH)?,
                 &contract,
                 &inputs,
@@ -458,17 +460,20 @@ fn process(
                     "UTC day changed during review; recheck the audit and inventories".into(),
                 );
             }
-            return if feasible {
-                portfolio::display_quantities(
-                    ui,
-                    &summary,
-                    &report.comparison,
-                    Some(&report.above_cap),
-                    json,
-                )
-            } else {
-                portfolio::display_quantities(ui, &summary, &report.strict()?, None, json)
-            };
+            if !feasible {
+                report.require_all()?;
+            }
+            if report.sources.len() > 1 {
+                return portfolio::display_quantity_mix(ui, &summary, &report, json);
+            }
+            let report = report.single()?;
+            return portfolio::display_quantities(
+                ui,
+                &summary,
+                &report.comparison,
+                feasible.then_some(&report.above_cap),
+                json,
+            );
         }
         Output::Outlook { json, within } => {
             if super::today() != review_day {
@@ -802,8 +807,9 @@ pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, by_profile: bool) -> R
                 return Ok(());
             }
             let output = if matches!(response.as_str(), ":quantities" | ":feasible") {
-                let tier =
-                    ui.prompt("Profile and source license (profile:license, Enter to cancel):")?;
+                let tier = ui.prompt(
+                    "Profile and source tiers (profile:pro or profile:pro,plus, Enter to cancel):",
+                )?;
                 if tier.is_empty() {
                     return Ok(());
                 }
