@@ -1,26 +1,89 @@
 //! Render only the grouped projections. Subscription and invoice names stay out of the page.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
-use super::{ApplicationHistory, ApplicationOverview, Result, TREND_NOTE, decimal, executive};
+use super::{
+    ApplicationHistory, ApplicationOverview, Result, TREND_NOTE, decimal,
+    executive::{Dashboard, write_dashboard},
+    today,
+};
+use crate::cli::apps::handoff::decisions::ReviewCounts;
 
-const LABEL: &str = "Private report by application";
 const SHARED: &str = "Cross-application invoices";
 const END_TABLE: &str = "</tbody></table></div>";
 
 pub(super) fn current(path: &Path, date: &str, view: &ApplicationOverview<'_>) -> Result<()> {
-    executive::write_dashboard(path, LABEL, |out| run(out, date, view))
+    write_dashboard(path, Dashboard::Applications, |out| run(out, date, view))
 }
 
 pub(super) fn history(path: &Path, history: &ApplicationHistory<'_>) -> Result<()> {
-    executive::write_dashboard(path, LABEL, |out| {
+    write_dashboard(path, Dashboard::Applications, |out| {
         for (date, view) in history.runs.iter().rev() {
             run(out, date, view)?;
         }
         if !history.trends.is_empty() {
             differences(out, history)?;
         }
+        Ok(())
+    })
+}
+
+pub(super) fn selection(
+    path: &Path,
+    view: &ApplicationOverview<'_>,
+    decisions: Option<&ReviewCounts>,
+    access_loss: &BTreeMap<&str, usize>,
+    figma_non_scim: usize,
+) -> Result<()> {
+    write_dashboard(path, Dashboard::Selection, |out| {
+        write!(
+            out,
+            "<section><h2>Selection preview on {} UTC</h2>",
+            today()
+        )?;
+        if let Some(d) = decisions {
+            write!(
+                out,
+                "<p>All reviewed subscriptions included. Decisions: {} accepted, {} declined, {} pending. Only accepted changes affect the forecast.</p>",
+                d.accepted, d.declined, d.pending
+            )?;
+            if let Some(held) = &d.figma_held {
+                write!(
+                    out,
+                    "<p>Figma held unchanged. Subscriptions: {}. Proposals outside the decision sheet: {}. Separate approval required.</p>",
+                    held.subscriptions, held.proposals
+                )?;
+            }
+        } else {
+            write!(
+                out,
+                "<p>Only selected subscriptions and explicitly unchanged agreement members are included.</p>"
+            )?;
+        }
+        write!(
+            out,
+            "<p>Preview only. No worklist saved or changes authorized.</p>"
+        )?;
+        for (app, n) in access_loss {
+            write!(
+                out,
+                "<p class=\"warning\">{app}: {n} with potential access loss. Separate review required.</p>"
+            )?;
+        }
+        if view
+            .applications
+            .get("figma")
+            .is_some_and(|a| a.changes > 0)
+        {
+            write!(
+                out,
+                "<p class=\"warning\">Figma: {figma_non_scim} without confirmed SCIM provisioning. Separate approval and verification required.</p>"
+            )?;
+        }
+        tables(out, view, true)?;
+        write!(out, "</section>")?;
         Ok(())
     })
 }
@@ -39,16 +102,28 @@ fn start_table(out: &mut impl Write, caption: &str, columns: &[&str]) -> Result<
 }
 
 fn run(out: &mut impl Write, date: &str, view: &ApplicationOverview<'_>) -> Result<()> {
+    write!(out, "<section><h2>Audit on {date} UTC</h2>")?;
+    tables(out, view, false)?;
+    write!(out, "</section>")?;
+    Ok(())
+}
+
+fn tables(out: &mut impl Write, view: &ApplicationOverview<'_>, selection: bool) -> Result<()> {
+    let (changes, total, contribution) = if selection {
+        ("Selected", "Selection total", "From selection")
+    } else {
+        ("Proposals", "Portfolio total", "From proposals")
+    };
     let apps = &view.applications;
     let assigned = apps
         .values()
         .try_fold(0usize, |n, a| n.checked_add(a.assigned))
         .ok_or("assignment count overflow")?;
-    write!(out, "<section><h2>Audit on {date} UTC</h2><dl>")?;
+    write!(out, "<dl>")?;
     for (label, count) in [
         ("Applications", apps.len()),
         ("Assigned", assigned),
-        ("Proposals", apps.values().map(|a| a.changes).sum()),
+        (changes, apps.values().map(|a| a.changes).sum()),
         ("Manual reviews", apps.values().map(|a| a.reviews).sum()),
     ] {
         write!(out, "<div><dt>{label}</dt><dd>{count}</dd></div>")?;
@@ -71,14 +146,13 @@ fn run(out: &mut impl Write, date: &str, view: &ApplicationOverview<'_>) -> Resu
                 "Next-month savings",
                 "Annual renewal opportunity",
                 "Without changes",
-                "From proposals",
+                contribution,
             ],
         )?;
         let costs = apps.iter().map(|(&app, a)| (app, &a.currencies));
-        for (scope, currencies) in costs.chain([
-            (SHARED, &view.cross_application),
-            ("Portfolio total", view.currencies),
-        ]) {
+        for (scope, currencies) in
+            costs.chain([(SHARED, &view.cross_application), (total, view.currencies)])
+        {
             for (code, c) in currencies {
                 write!(
                     out,
@@ -103,12 +177,12 @@ fn run(out: &mut impl Write, date: &str, view: &ApplicationOverview<'_>) -> Resu
         }
         write!(
             out,
-            "{END_TABLE}<p>The last two columns split the annual renewal opportunity between existing capacity and proposed changes.</p>"
+            "{END_TABLE}<p>The last two columns split the annual renewal opportunity between existing capacity and the changes shown here.</p>"
         )?;
         if !view.cross_application.is_empty() {
             write!(
                 out,
-                "<p>Cross-application invoices are included once in portfolio totals, not divided between products.</p>"
+                "<p>Cross-application invoices are included once in the totals, not divided between products.</p>"
             )?;
         }
         for (code, c) in view.currencies {
@@ -129,7 +203,7 @@ fn run(out: &mut impl Write, date: &str, view: &ApplicationOverview<'_>) -> Resu
             "Application",
             "Inventory (UTC)",
             "Assigned",
-            "Proposals",
+            changes,
             "Reviews",
             "Kept",
             "Excluded",
@@ -155,6 +229,12 @@ fn run(out: &mut impl Write, date: &str, view: &ApplicationOverview<'_>) -> Resu
         out,
         "{END_TABLE}<p>Assigned includes excluded guests, not quarantined rows.</p>"
     )?;
+    if selection {
+        write!(
+            out,
+            "<p>Kept includes proposals left unchanged, including any pending, declined or held assignments.</p>"
+        )?;
+    }
     start_table(
         out,
         "Subscription coverage",
@@ -209,7 +289,6 @@ fn run(out: &mut impl Write, date: &str, view: &ApplicationOverview<'_>) -> Resu
             "{END_TABLE}<p>Seats are not interchangeable across tiers or subscriptions. Reclaiming a seat does not confirm savings.</p>"
         )?;
     }
-    write!(out, "</section>")?;
     Ok(())
 }
 

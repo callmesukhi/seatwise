@@ -98,12 +98,8 @@ pub struct Handoff {
     /// Reprice the selection without saving a worklist. Figma requires a detailed portfolio and is preview-only.
     #[arg(long, requires = "from", conflicts_with_all = ["decision_template", "collect_decisions"])]
     preview: bool,
-    /// Print aggregate selection estimates in JSON, without individual records.
-    #[arg(long, requires = "preview", conflicts_with = "export")]
-    json: bool,
-    /// Group forecast costs and selected changes without subscription or agreement names.
-    #[arg(long, requires_all = ["all", "preview"], conflicts_with_all = ["app", "export", "middleware_records"])]
-    by_application: bool,
+    #[command(flatten)]
+    view: PreviewOptions,
     /// Group accepted-only forecasts by notice deadline, from today through DAYS inclusive.
     #[arg(long, value_name = "DAYS", requires_all = ["all", "decisions", "preview"],
           conflicts_with_all = ["app", "select", "export", "by_application", "decision_template", "collect_decisions", "middleware_records"])]
@@ -134,6 +130,30 @@ pub struct Handoff {
     /// UTC export date of the override.
     #[arg(long, requires = "csv", value_parser = parse_date)]
     as_of: Option<Date>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Args)]
+pub(super) struct PreviewOptions {
+    /// Print aggregate selection estimates in JSON, without individual records.
+    #[arg(long, requires = "preview", conflicts_with = "export")]
+    pub(super) json: bool,
+    /// Group forecast costs and selected changes without subscription or agreement names.
+    #[arg(long, requires_all = ["all", "preview"], conflicts_with_all = ["app", "export", "middleware_records"])]
+    pub(super) by_application: bool,
+    /// Save the grouped selection forecast as a new private .html file, never a worklist.
+    #[arg(long, requires_all = ["all", "preview", "by_application"], conflicts_with_all = ["app", "export", "notice_within", "quantities"])]
+    pub(super) dashboard: Option<PathBuf>,
+}
+
+impl PreviewOptions {
+    fn guided_dashboard(ui: &mut Terminal<'_>) -> Result<Option<Self>> {
+        let dest = ui.prompt("New private selection forecast (.html, Enter to cancel):")?;
+        Ok((!dest.is_empty()).then(|| Self {
+            by_application: true,
+            dashboard: Some(dest.into()),
+            ..Self::default()
+        }))
+    }
 }
 
 /// Offline comparison of a manual selection, not approval or execution.
@@ -284,7 +304,7 @@ pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()
         for key in &options.unchanged {
             include_unchanged(ui, key, &saved, &mut scenarios, &mut coverage)?;
         }
-        return portfolio::preview(ui, &scenarios, options.json, options.by_application, None);
+        return portfolio::preview(ui, &scenarios, &options.view, None);
     }
     if worklists.len() != scenarios.len() {
         return Err("Figma is preview-only here; use its separate approval workflow".into());
@@ -361,7 +381,7 @@ fn current_entry(
         options.and_then(|o| o.as_of),
         None,
     )?;
-    if options.is_none_or(|o| o.json) && csv.is_none() && inbox.is_none() {
+    if options.is_none_or(|o| o.view.json) && csv.is_none() && inbox.is_none() {
         return Err("save a dated inventory or inbox, or supply --csv and --as-of".into());
     }
     let (path, date) = export_source(ui, csv, date, inbox)?;
@@ -757,18 +777,26 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
             include_unchanged(ui, key, &saved, &mut scenarios, &mut coverage)?;
         }
     }
-    portfolio::preview(ui, &scenarios, false, false, None)?;
-    if scenarios.values().any(portfolio::Scenario::is_figma) {
+    portfolio::preview(ui, &scenarios, &PreviewOptions::default(), None)?;
+    let destination = if scenarios.values().any(portfolio::Scenario::is_figma) {
         writeln!(
             ui.out,
             "Figma uses separate approvals. To export a manual bundle, select only mapped proposals."
         )?;
+        ":html".to_owned()
+    } else {
+        ui.prompt("New private worklist bundle without emails (.json), :html for a forecast instead, or Enter to cancel:")?
+    };
+    let dashboard = if destination == ":html" {
+        let Some(view) = PreviewOptions::guided_dashboard(ui)? else {
+            return Ok(());
+        };
+        Some(view)
+    } else if destination.is_empty() {
         return Ok(());
-    }
-    let dest = ui.prompt("New private worklist bundle without emails (.json, Enter to cancel):")?;
-    if dest.is_empty() {
-        return Ok(());
-    }
+    } else {
+        None
+    };
     if read_review(report)? != saved {
         return Err("portfolio changed during selection; audit again".into());
     }
@@ -776,7 +804,13 @@ pub(super) fn guided_portfolio(ui: &mut Terminal<'_>) -> Result<()> {
     for &key in scenarios.keys() {
         current_entry(ui, None, key, &saved["reports"][key], &mut coverage)?;
     }
-    export_json(Path::new(&dest), &bundle(worklists, Disclosure::Proposals))?;
+    if let Some(view) = dashboard {
+        return portfolio::preview(ui, &scenarios, &view, None);
+    }
+    export_json(
+        Path::new(&destination),
+        &bundle(worklists, Disclosure::Proposals),
+    )?;
     writeln!(
         ui.out,
         "Worklist bundle saved. No changes authorized or applied."

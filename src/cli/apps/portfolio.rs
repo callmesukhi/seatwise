@@ -165,16 +165,15 @@ impl Scenario {
 pub(super) fn preview(
     ui: &mut Terminal<'_>,
     scenarios: &BTreeMap<&str, Scenario>,
-    json: bool,
-    by_application: bool,
+    view: &super::handoff::PreviewOptions,
     decisions: Option<&super::handoff::decisions::Summary>,
 ) -> Result<()> {
     let (version, preview_version) = report_versions(scenarios.values().map(|s| &s.summary));
     let totals = totals(scenarios.values().map(|s| &s.summary), version)?;
-    if by_application {
-        return preview_applications(ui, scenarios, &totals, json, decisions);
+    if view.by_application {
+        return preview_applications(ui, scenarios, &totals, view, decisions);
     }
-    if json {
+    if view.json {
         #[derive(Serialize)]
         struct Preview<'a> {
             kind: &'static str,
@@ -291,7 +290,7 @@ fn preview_applications(
     ui: &mut Terminal<'_>,
     scenarios: &BTreeMap<&str, Scenario>,
     totals: &Totals,
-    json: bool,
+    view: &super::handoff::PreviewOptions,
     decisions: Option<&super::handoff::decisions::Summary>,
 ) -> Result<()> {
     #[derive(Serialize)]
@@ -324,7 +323,16 @@ fn preview_applications(
             } => figma_non_scim_changes += non_scim_changes,
         }
     }
-    if json {
+    if let Some(path) = &view.dashboard {
+        grouped::selection(
+            path,
+            &overview,
+            decisions.map(|summary| &summary.counts),
+            &access_loss,
+            figma_non_scim_changes,
+        )?;
+    }
+    if view.json {
         let report = Preview {
             kind: "application_selection_preview",
             version: 1,
@@ -373,6 +381,9 @@ fn preview_applications(
         ui.out,
         "Preview only. No worklist saved or changes authorized."
     )?;
+    if view.dashboard.is_some() {
+        writeln!(ui.out, "Private selection forecast saved.")?;
+    }
     display_application_totals(ui, totals, &overview)
 }
 

@@ -69,6 +69,8 @@ The same E3/E5 pair must appear as one Microsoft 365 entry in `report --all --by
 The Sales Navigator Advanced Plus example must reject a revoked license, reconcile five active assignments and distinguish one inactive holder from onboarding and coverage reviews without disclosing seat identifiers.
 `contracts outlook` on the shared invoice summary must place both subscriptions and one invoice in the same notice window, preserving the entire USD forecast without the local agreement ID.
 Check `--by-application` HTML from the same report and its single-run history byte for byte. The pooled comparison should show the USD 120 decline in annual renewal opportunity, not actual expenditure. Neither grouped dashboard should contain local profile or agreement names.
+
+Compare the reviewed dashboard with the complete shared invoice. Accepting one change and leaving the other pending should show a USD 5 next-month cost increase instead of USD 10. Check that the page omits the ticket reference and both review digests.
 `review --preview --notice-within 90` must match the East-only change with West held unchanged on that invoice. In the mixed example, Figma stays undated and unpriced, not a zero-cost subscription.
 `--preview --quantities east:pro` on the same reply must show one downgrade for the best renewal result but zero to avoid an additional USD 5 next month. Check that the shared floor limits the incremental annual benefit to USD 120.
 With a new nine-seat pooled cap including East Basic and both Pro tiers, rebuild the audit and reply. The strict comparison should stop. Adding `--feasible` should price zero alone and list one downgrade as exceeding the agreement cap.

@@ -13380,13 +13380,17 @@ fn handoffs_are_selected_private_and_bound_to_the_reviewed_inventory() {
         Some(2)
     );
     let grouped = [&reviewed[..], &["--preview", "--by-application"]].concat();
-    let refused = review_all(&grouped);
+    let dashboard = ["--dashboard", "risk.html"];
+    let refused = review_all(&[&grouped[..], &dashboard].concat());
     assert!(!refused.status.success() && refused.stdout.is_empty());
+    assert!(!dir.0.join("risk.html").exists());
     let allowed = [&grouped[..], &["--include-access-loss"]].concat();
     assert!(text(&review_all(&allowed).stdout).contains("1 with potential access loss"));
-    let result = review_all(&[&allowed[..], &["--json"]].concat());
+    let result = review_all(&[&allowed[..], &["--json"], &dashboard].concat());
     let risk: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(risk["access_loss"], serde_json::json!({"custom":1}));
+    let html = fs::read_to_string(dir.0.join("risk.html")).unwrap();
+    assert!(html.contains("custom: 1 with potential access loss. Separate review required."));
     let notices = [&reviewed[..], &["--preview", "--notice-within", "30"]].concat();
     let refused = review_all(&notices);
     assert!(!refused.status.success() && refused.stdout.is_empty());
@@ -16357,6 +16361,39 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
     let baseline: Value = serde_json::from_slice(&pending.stdout).unwrap();
     assert_eq!(baseline["decisions"]["pending"], 2);
     assert_eq!(baseline["totals"]["changes"], 0);
+    let pending_page = check(
+        &sheet,
+        &[
+            "--preview",
+            "--by-application",
+            "--dashboard",
+            "pending.html",
+        ],
+    );
+    assert!(
+        pending_page.status.success(),
+        "{}",
+        text(&pending_page.stderr)
+    );
+    let page = fs::read_to_string(dir.0.join("pending.html")).unwrap();
+    assert!(page.contains("0 accepted, 0 declined, 2 pending"));
+    assert!(page.contains("Kept includes proposals left unchanged"));
+    assert!(page.contains("95.00</td><td>0.00</td><td>240.00</td><td>240.00</td><td>0.00</td>"));
+    assert!(page.contains("From selection") && !page.contains("From proposals"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            dir.0
+                .join("pending.html")
+                .metadata()
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o077,
+            0
+        );
+    }
     let notices = ["--preview", "--notice-within", "90", "--json"];
     let pending: Value = serde_json::from_slice(&check(&sheet, &notices).stdout).unwrap();
     assert_eq!(pending["decisions"], baseline["decisions"]);
@@ -16456,6 +16493,65 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
     assert!(screen.status.success(), "{}", text(&screen.stderr));
     assert!(text(&screen.stdout).contains("Cross-application invoices"));
     let report = check(&sheet, &[&grouped[..], &["--json"]].concat());
+    let dashboard = [&grouped[..], &["--json", "--dashboard", "selection.html"]].concat();
+    let saved_preview = check(&sheet, &dashboard);
+    assert!(
+        saved_preview.status.success(),
+        "{}",
+        text(&saved_preview.stderr)
+    );
+    assert_eq!(saved_preview.stdout, report.stdout);
+    let page = fs::read_to_string(dir.0.join("selection.html")).unwrap();
+    assert!(page.contains("1 accepted, 1 declined, 0 pending"));
+    assert!(
+        page.contains("Selection total</th><td>USD</td><td>2</td><td>95.00</td><td>-5.00</td>")
+    );
+    assert!(page.contains("No worklist saved or changes authorized"));
+    for private in [
+        pin,
+        &sha256(&audit),
+        "review-12",
+        "review-21",
+        "2020-02-02",
+        "example.com",
+        "suite",
+        "east",
+        "west",
+        "all proposed changes",
+    ] {
+        assert!(!page.contains(private), "{private}");
+    }
+    assert!(!check(&sheet, &dashboard).status.success());
+    assert_eq!(
+        fs::read_to_string(dir.0.join("selection.html")).unwrap(),
+        page
+    );
+    for invalid in [
+        &["--dashboard", "invalid.html", "--preview"][..],
+        &["--dashboard", "invalid.html", "--by-application"],
+        &["--dashboard", "invalid.html", "--export", "no.json"],
+        &[
+            "--dashboard",
+            "invalid.html",
+            "--preview",
+            "--by-application",
+            "--notice-within",
+            "30",
+        ],
+        &[
+            "--dashboard",
+            "invalid.json",
+            "--preview",
+            "--by-application",
+        ],
+    ] {
+        let result = check(&sheet, invalid);
+        assert!(
+            !result.status.success() && result.stdout.is_empty(),
+            "{invalid:?}"
+        );
+    }
+    assert!(!dir.0.join("invalid.html").exists() && !dir.0.join("invalid.json").exists());
     let grouped_json: Value = serde_json::from_slice(&report.stdout).unwrap();
     assert_eq!(grouped_json["kind"], "application_selection_preview");
     assert_eq!(grouped_json["scope"], "reviewed_portfolio");
@@ -16492,6 +16588,8 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
         "east:2",
         "--preview",
         "--by-application",
+        "--dashboard",
+        "selected.html",
         "--json",
     ]);
     let scope: Value = serde_json::from_slice(&partial.stdout).unwrap();
@@ -16499,6 +16597,10 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
     assert_eq!(scope["without_estimate"], 1);
     assert_eq!(scope["currencies"], json!({}));
     assert!(scope.get("decisions").is_none());
+    let page = fs::read_to_string(dir.0.join("selected.html")).unwrap();
+    assert!(page.contains("Only selected subscriptions"));
+    assert!(page.contains("Subscriptions without estimates: 1"));
+    assert!(!page.contains("95.00") && !page.contains("Decisions:"));
     let complete = review(&[
         "--select",
         "east:2",
@@ -16528,6 +16630,12 @@ fn decision_sheets_recheck_even_declined_profiles_and_reprice_the_complete_invoi
     let pinned = ["--sheet-sha256", pin, "--export", "bundle.json"];
     let mut replaced = sheet.clone();
     replaced["items"][1]["decision"] = json!("accepted");
+    let refused = check(
+        &replaced,
+        &[&grouped[..], &["--dashboard", "stale.html"]].concat(),
+    );
+    assert!(!refused.status.success() && refused.stdout.is_empty());
+    assert!(!dir.0.join("stale.html").exists());
     let refused = check(&replaced, &pinned_notices);
     assert!(!refused.status.success() && refused.stdout.is_empty());
     let refused = check(&replaced, &pinned);
@@ -19532,6 +19640,8 @@ fn mixed_decision_sheets_hold_figma_but_recheck_its_costs_and_original_evidence(
         "combined.json",
         "--preview",
         "--by-application",
+        "--dashboard",
+        "held.html",
         "--json",
     ]);
     let apps: Value = serde_json::from_slice(&grouped.stdout).unwrap();
@@ -19541,6 +19651,14 @@ fn mixed_decision_sheets_hold_figma_but_recheck_its_costs_and_original_evidence(
     assert_eq!(apps["currencies"], output["totals"]["currencies"]);
     assert_eq!(apps["figma_non_scim_changes"], 0);
     assert!(!text(&grouped.stdout).contains("training"));
+    let page = text(&read("held.html"));
+    assert!(page.contains("1 accepted, 0 declined, 1 pending"));
+    assert!(page.contains("Figma held unchanged. Subscriptions: 1."));
+    assert!(page.contains(&format!(
+        "Proposals outside the decision sheet: {}",
+        native.len()
+    )));
+    assert!(!page.contains("training") && !page.contains("case-2"));
     let notices = [
         "--decisions",
         "combined.json",
@@ -19610,6 +19728,16 @@ fn mixed_decision_sheets_hold_figma_but_recheck_its_costs_and_original_evidence(
         let original = read(file);
         fs::write(dir.0.join(file), &replacement).unwrap();
         denied(&["--decisions", "combined.json"]);
+        let changed = review(&[
+            "--decisions",
+            "combined.json",
+            "--preview",
+            "--by-application",
+            "--dashboard",
+            "drift.html",
+        ]);
+        assert!(!changed.status.success() && changed.stdout.is_empty());
+        assert!(!dir.0.join("drift.html").exists());
         let blocked = review(&notices);
         assert!(!blocked.status.success() && blocked.stdout.is_empty());
         let drift =
@@ -19757,12 +19885,17 @@ fn mixed_selection_binds_figma_inputs_and_never_exports_a_partial_bundle() {
                 selection,
                 "--preview",
                 "--by-application",
+                "--dashboard",
+                "figma-selected.html",
                 "--json",
             ]);
             let apps: serde_json::Value = serde_json::from_slice(&by_app.stdout).unwrap();
             assert_eq!(apps["figma_non_scim_changes"], 1);
             assert_eq!(apps["applications"]["figma"]["changes"], 2);
             assert_eq!(apps["currencies"], result["totals"]["currencies"]);
+            let page = fs::read_to_string(dir.0.join("figma-selected.html")).unwrap();
+            assert!(page.contains("Figma: 1 without confirmed SCIM provisioning. Separate approval and verification required."));
+            assert!(!page.contains("example.com") && !page.contains("Figma held unchanged"));
         }
         assert!(design.get("by_license").is_none());
         assert_eq!(

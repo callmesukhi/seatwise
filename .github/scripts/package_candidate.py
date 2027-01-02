@@ -2762,7 +2762,8 @@ def check_agreement(directory, run):
     review = ("review", "--all", "--from", "joint.json", "--select", "east:2", "--preview", "--json")
     partial = json.loads(run(*review))["totals"]
     held = json.loads(run(*review, "--unchanged", "west"))["totals"]
-    selected = json.loads(run(*review, "--unchanged", "west", "--by-application"))
+    selected = json.loads(run(*review, "--unchanged", "west", "--by-application",
+                              "--dashboard", "joint-direct.html"))
     if (selected["applications"]["custom"]["changes"] != 1
             or selected["applications"]["custom"]["currencies"] != held["currencies"]):
         raise SystemExit("Grouped selection must include held stock and price the shared bill once")
@@ -2813,6 +2814,21 @@ def check_agreement(directory, run):
     if (reviewed["decisions"]["pending"] != 1 or accepted["contracts"] != 1 or accepted["subscriptions"] != 2
             or accepted["currencies"] != held["currencies"] or "suite" in json.dumps(reviewed)):
         raise SystemExit("Reviewed outlook must reprice only East but keep both members on one invoice")
+    forecast = json.loads(run(*decisions, "--decisions", reply.name, "--preview", "--by-application",
+                              "--sheet-sha256", reviewed["decisions"]["sheet_sha256"], "--json",
+                              "--dashboard", "joint-selection.html"))
+    if forecast["applications"] != selected["applications"] or forecast["decisions"] != reviewed["decisions"]:
+        raise SystemExit("Reviewed forecast differs from the direct selection")
+    for filename, scope in [("joint-direct.html", "Only selected subscriptions"),
+                            ("joint-selection.html", "1 accepted, 0 declined, 1 pending")]:
+        page = (directory / filename).read_text(encoding="utf-8")
+        if (scope not in page
+                or ("Selection total</th><td>USD</td><td>2</td><td>190.00</td><td>-5.00</td>"
+                    "<td>360.00</td><td>240.00</td><td>120.00</td>") not in page
+                or any(key in page for key in ("east", "west", "suite", "ticket-1", "all proposed changes",
+                                               "example.com", "<script", response["audit_sha256"],
+                                               reviewed["decisions"]["sheet_sha256"]))):
+            raise SystemExit("Selection forecast lost the unchanged subscription or exposed review details")
     quantities = json.loads(run(*decisions, "--decisions", reply.name, "--preview", "--quantities", "east:pro",
                                  "--sheet-sha256", hashlib.sha256(reply.read_bytes()).hexdigest(), "--json"))
     options = quantities["comparison"]

@@ -386,7 +386,13 @@ To [group a selection by application](#compare-applications), add `--by-applicat
 ```sh
 seatwise review --all --from proposals.json --decisions reviewed.decisions.json \
   --sheet-sha256 RESPONSE_SHA256 --preview --by-application --json
+seatwise review --all --from proposals.json --decisions reviewed.decisions.json \
+  --sheet-sha256 RESPONSE_SHA256 --preview --by-application --dashboard accepted.html
+seatwise review --all --from proposals.json --select east:2 --unchanged west \
+  --preview --by-application --dashboard selected.html
 ```
+
+Use `--dashboard` with a new `.html` path or enter `:html` instead of `:apps` in **24** for a returned sheet. The page distinguishes all reviewed subscriptions from just the ones you selected. It includes decision counts, held Figma proposals and any access-loss warnings, but no file digests, references, local names or individual records. Prices and small counts can still be sensitive. **Kept** includes proposals left unchanged. **From selection** is the part of the annual renewal opportunity attributable to selected changes, not confirmed savings. Adding `--json` still prints the usual JSON, including review digests for a sheet.
 
 `application_selection_preview` v1 uses the same currency and prepaid fields as the application overview. `scope` is `reviewed_portfolio` for decisions (including both file digests and counts) or `selected_subscriptions` for `--select` (only the selections and any explicit `--unchanged` members). A shared invoice still needs every member. `access_loss` counts affected assignments by application, and `figma_non_scim_changes` counts selected Figma moves without confirmed provisioning. Keep the normal preview for tier details. Neither a forecast nor a digest authorizes access changes.
 
@@ -396,7 +402,9 @@ If a single workflow manages all accepted changes, you can [prepare its private 
 
 The exported [manual bundle](#review-proposals-without-activity-dates) contains only accepted proposals, without review references. Keep the sheet and preview separately. Before acting, [check the bundle against the pinned decisions](#bind-a-snapshot-to-external-decisions). After independently approved manual work, [verify the actual result](#compare-the-outcome-of-manual-work) against the original rosters and independent observations.
 
-In the terminal, use **14** to save a mapped proposal audit and skip selection with Enter. Choose **24** (`?` shows all tasks), enter that audit and leave the decision sheet path blank to create a pending sheet. Run **24** again with the completed copy to preview and optionally save a bundle. Seatwise rechecks the files and evidence after the preview. Enter at the bundle prompt cancels the export.
+In **14**, select proposals and enter `:html` at the worklist prompt for a forecast instead of a bundle. If you selected any Figma proposals, the prompt offers only the forecast. Enter cancels the export without removing the original audit.
+
+For external review, use **14** to save a mapped proposal audit and skip selection with Enter. Choose **24** (`?` shows all tasks), enter that audit and leave the decision sheet path blank to create a pending sheet. Run **24** again with the completed copy to preview and optionally save a bundle. Seatwise rechecks the files and evidence after the preview. Enter at the bundle prompt cancels the export.
 
 ### Compare accepted quantities
 

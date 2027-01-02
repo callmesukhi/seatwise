@@ -13,8 +13,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Coverage, Current, Disclosure, Handoff, Result, Selection, Terminal, bundle, current_entry,
-    export_json, portfolio, snapshot, summarize, worklist,
+    Coverage, Current, Disclosure, Handoff, PreviewOptions, Result, Selection, Terminal, bundle,
+    current_entry, export_json, portfolio, snapshot, summarize, worklist,
 };
 use crate::apps::contracts::{Contract, PricingInputs};
 use crate::apps::evidence::retain_proposals;
@@ -28,25 +28,31 @@ const MISMATCH: &str =
     "decision sheet mismatch; preserve the original audit and every proposal in order";
 
 #[derive(Default, Serialize)]
-struct Held {
-    subscriptions: usize,
-    proposals: usize,
+pub(in crate::cli::apps) struct Held {
+    pub subscriptions: usize,
+    pub proposals: usize,
 }
 
 #[derive(Default, Serialize)]
 pub(in crate::cli::apps) struct Summary {
     audit_sha256: String,
     sheet_sha256: String,
-    accepted: usize,
-    declined: usize,
-    pending: usize,
+    #[serde(flatten)]
+    pub counts: ReviewCounts,
+}
+
+#[derive(Default, Serialize)]
+pub(in crate::cli::apps) struct ReviewCounts {
+    pub accepted: usize,
+    pub declined: usize,
+    pub pending: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
-    figma_held: Option<Held>,
+    pub figma_held: Option<Held>,
 }
 
 impl Summary {
     fn display_held(&self, ui: &mut Terminal<'_>) -> Result<()> {
-        if let Some(held) = &self.figma_held {
+        if let Some(held) = &self.counts.figma_held {
             writeln!(
                 ui.out,
                 "Figma held unchanged | subscriptions: {} | proposals outside this sheet: {}. Use separate Figma approvals.",
@@ -63,7 +69,7 @@ impl Summary {
         writeln!(
             ui.out,
             "External decisions: {} accepted | {} declined | {} pending. Not proof of approval.",
-            self.accepted, self.declined, self.pending
+            self.counts.accepted, self.counts.declined, self.counts.pending
         )?;
         self.display_held(ui)
     }
@@ -132,7 +138,7 @@ pub(super) fn capture_worklist(
         audit,
         Some(sheet),
         include_access_loss,
-        &mut summary,
+        &mut summary.counts,
         Mode::Snapshot {
             middleware,
             capture,
@@ -150,7 +156,12 @@ pub(super) fn capture_worklist(
         return Err("bundle does not match the accepted decisions; repeat the review".into());
     }
     if matches!(capture, Capture::Submission(_)) {
-        portfolio::preview(ui, &checked.scenarios, false, false, Some(&summary))?;
+        portfolio::preview(
+            ui,
+            &checked.scenarios,
+            &PreviewOptions::default(),
+            Some(&summary),
+        )?;
     }
     Ok(checked.profiles)
 }
@@ -174,7 +185,7 @@ fn export_request(
         audit,
         Some(sheet),
         false,
-        &mut summary,
+        &mut summary.counts,
         Mode::Request { records: &bytes },
     )?;
     let mut requests = checked.worklists.into_values();
@@ -227,10 +238,7 @@ enum Output<'a> {
         profile: Option<&'a str>,
         replies: Replies,
     },
-    Preview {
-        json: bool,
-        by_application: bool,
-    },
+    Preview(PreviewOptions),
     Outlook {
         json: bool,
         within: u16,
@@ -295,18 +303,15 @@ pub(super) fn run(ui: &mut Terminal<'_>, from: &Path, options: &Handoff) -> Resu
         (false, Some(path)) => Output::Export(path),
         (false, None) if options.preview && !options.quantities.is_empty() => quantities(
             options.quantities.iter().map(String::as_str),
-            options.json,
+            options.view.json,
             options.feasible,
         )?,
         (false, None) if options.preview => match options.notice_within {
             Some(within) => Output::Outlook {
-                json: options.json,
+                json: options.view.json,
                 within,
             },
-            None => Output::Preview {
-                json: options.json,
-                by_application: options.by_application,
-            },
+            None => Output::Preview(options.view.clone()),
         },
         _ => return Err("choose a decision template, preview or worklist".into()),
     };
@@ -398,7 +403,7 @@ fn process(
         &audit,
         sheet.as_ref(),
         include_access_loss,
-        &mut summary,
+        &mut summary.counts,
         Mode::Review {
             quantities: match &output {
                 Output::Quantities { groups, .. } => groups,
@@ -439,11 +444,8 @@ fn process(
             }
             return Ok(());
         }
-        Output::Preview {
-            json,
-            by_application,
-        } => {
-            return portfolio::preview(ui, &scenarios, json, by_application, Some(&summary));
+        Output::Preview(view) => {
+            return portfolio::preview(ui, &scenarios, &view, Some(&summary));
         }
         Output::Quantities {
             json,
@@ -514,7 +516,7 @@ fn process(
         }
         Output::Export(path) => path,
         Output::Guided => {
-            portfolio::preview(ui, &scenarios, false, false, Some(&summary))?;
+            portfolio::preview(ui, &scenarios, &PreviewOptions::default(), Some(&summary))?;
             if worklists.is_empty() {
                 return Ok(());
             }
@@ -612,7 +614,7 @@ fn recheck<'a>(
     audit: &'a portfolio::Portfolio,
     sheet: Option<&DecisionSheet>,
     include_access_loss: bool,
-    summary: &mut Summary,
+    counts: &mut ReviewCounts,
     mode: Mode<'_>,
 ) -> Result<Checked<'a>> {
     let mut coverage = Coverage::default();
@@ -637,7 +639,7 @@ fn recheck<'a>(
         let mut evaluation = match current {
             Current::Mapped(evaluation) => evaluation,
             Current::Figma(native) => {
-                let held = summary.figma_held.get_or_insert_default();
+                let held = counts.figma_held.get_or_insert_default();
                 held.subscriptions += 1;
                 held.proposals += native.report.summary.changes;
                 if sheet.is_some() {
@@ -658,11 +660,11 @@ fn recheck<'a>(
                     .filter(|i| i.proposal == proposal)
                     .ok_or(MISMATCH)?;
                 match item.decision {
-                    Decision::Pending => summary.pending += 1,
-                    Decision::Declined => summary.declined += 1,
+                    Decision::Pending => counts.pending += 1,
+                    Decision::Declined => counts.declined += 1,
                     Decision::Accepted | Decision::AcceptedAccessLoss => {
-                        summary.accepted += 1;
-                        if summary.accepted > PORTFOLIO_LIMIT {
+                        counts.accepted += 1;
+                        if counts.accepted > PORTFOLIO_LIMIT {
                             return Err("decision sheet exceeds the portfolio handoff limit".into());
                         }
                         selected.push(proposal.record);
@@ -761,7 +763,7 @@ fn recheck<'a>(
             portfolio::Scenario::new(projection, &evaluation.rows),
         );
     }
-    audit.check_totals(index + summary.figma_held.as_ref().map_or(0, |h| h.proposals))?;
+    audit.check_totals(index + counts.figma_held.as_ref().map_or(0, |h| h.proposals))?;
     if sheet.is_some_and(|sheet| sheet.items().len() != index) {
         return Err(MISMATCH.into());
     }
@@ -812,11 +814,11 @@ pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, by_profile: bool) -> R
         }
     } else {
         let response = ui.prompt(
-            "External decision sheet JSON, :apps by application, :outlook by notice deadline, :quantities by tier, :feasible within caps, or Enter for a pending sheet:",
+            "External decision sheet JSON, :apps by application, :html for a private forecast, :outlook by notice deadline, :quantities by tier, :feasible within caps, or Enter for a pending sheet:",
         )?;
         let (response, output) = if matches!(
             response.as_str(),
-            ":apps" | ":outlook" | ":quantities" | ":feasible"
+            ":apps" | ":html" | ":outlook" | ":quantities" | ":feasible"
         ) {
             let path = ui.prompt("Complete returned decision sheet JSON (Enter to cancel):")?;
             if path.is_empty() {
@@ -839,11 +841,16 @@ pub(in crate::cli::apps) fn guided(ui: &mut Terminal<'_>, by_profile: bool) -> R
                     json: false,
                     within: portfolio::notice_window(ui, "today UTC")?,
                 }
+            } else if response == ":html" {
+                let Some(view) = PreviewOptions::guided_dashboard(ui)? else {
+                    return Ok(());
+                };
+                Output::Preview(view)
             } else {
-                Output::Preview {
-                    json: false,
+                Output::Preview(PreviewOptions {
                     by_application: true,
-                }
+                    ..PreviewOptions::default()
+                })
             };
             (path, output)
         } else {

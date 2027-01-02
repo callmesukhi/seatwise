@@ -115,12 +115,12 @@ const REVIEW: &[Task] = &[
     (
         "14",
         "Review proposals across profiles",
-        "Portfolio decisions and manual worklists",
+        "Portfolio decisions, manual worklists and :html selection forecasts",
     ),
     (
         "24",
         "Prepare or check external review decisions",
-        "Preview renewal savings with :outlook, :quantities or :feasible",
+        "Preview renewal savings with :apps, :html, :outlook, :quantities or :feasible",
     ),
     (
         "26",

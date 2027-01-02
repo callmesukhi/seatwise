@@ -64,20 +64,31 @@ fn application_table<Level>(out: &mut impl Write, p: &Document<Level>) -> Result
     Ok(())
 }
 
+pub(super) enum Dashboard {
+    Portfolio,
+    Applications,
+    Selection,
+}
+
 pub(super) fn write_dashboard(
     path: &Path,
-    label: &str,
+    kind: Dashboard,
     render: impl FnOnce(&mut std::fs::File) -> Result<()>,
 ) -> Result<()> {
     if !path.extension().is_some_and(|s| s == "html") {
         return Err("choose a new .html dashboard path".into());
     }
+    let (label, assumption) = match kind {
+        Dashboard::Portfolio => ("Private portfolio report", "all proposed changes"),
+        Dashboard::Applications => ("Private report by application", "all proposed changes"),
+        Dashboard::Selection => ("Private selection preview", "only the selected changes"),
+    };
     write_private_file(path, "dashboard", |mut out| {
         write!(out, "{}", include_str!("../../history/dashboard.html"))?;
         write!(
             out,
             "<div class=\"identity\"><b>Seatwise</b><span>{label}</span></div>\
-            <h1>License overview</h1><p>Estimates assume all proposed changes. Negative savings are cost increases. \
+            <h1>License overview</h1><p>Estimates assume {assumption}. Negative savings are cost increases. \
             Renewal opportunities include existing unused capacity. Do not add these estimates or treat them as realized savings.</p>"
         )?;
         render(&mut out)?;
@@ -95,7 +106,7 @@ pub(super) fn dashboard<'a, Level: 'a>(
     series: impl IntoIterator<Item = &'a Document<Level>>,
     trends: &[Trend],
 ) -> Result<()> {
-    write_dashboard(path, "Private portfolio report", |out| {
+    write_dashboard(path, Dashboard::Portfolio, |out| {
         if !trends.is_empty() {
             write!(
                 out,
