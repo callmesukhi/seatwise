@@ -10,7 +10,7 @@ When connecting, accept the suggested profile key or enter a new one for a separ
 
 For mapped apps you can type an unlisted edition key. Verify its capabilities independently. Choose the system that controls the license by number or owner key, or leave `manual` if unsure. This routes review, not permission to change access. When connecting Figma without an existing policy, [the plan determines which setup options appear](first-audit.md#guided-setup).
 
-After setup the home screen shows common audit and reporting tasks. Type `?` for the full menu, including verification and shared agreements. Existing task numbers and saved profile keys work without expanding it.
+After setup the home screen shows common audit and reporting tasks. Type `?` for the full menu or `?` followed by words to search task names and hints, even before setup. For example, `?verify csv` shows **13** and its `:verify` option. `?okta drift` shows **21** and `:drift`. Search ignores case and matches all words in any order. It never runs a task or searches your data. Enter the task number or workspace shortcut separately, or press Enter to quit. Existing task numbers and saved profile keys work without expanding the menu.
 
 At the inventory prompt, enter a complete CSV path and its actual UTC export date, type `:inbox` to [receive recurring deliveries](#deliver-an-inventory), or press Enter to choose later. For mapped apps, enter `?` to inspect the columns and date requirements of each eligible source without selecting one. To switch sources after setup, use **10** then setting **1**. Skipping the prompt while editing preserves the previous source.
 

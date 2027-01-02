@@ -9,63 +9,236 @@ use crate::apps::{
     find, grants::schema, graph,
 };
 
-const START: &[(&str, &str)] = &[
-    ("1", "Connect an application"),
-    ("0", "Browse applications and compare plans"),
+// Keep the short menu labels separate from the hints shown in search results.
+type Task = (&'static str, &'static str, &'static str);
+const START: &[Task] = &[
+    (
+        "1",
+        "Connect an application",
+        "Add a profile or map a custom CSV with :csv",
+    ),
+    (
+        "0",
+        "Browse applications and compare plans",
+        "Search the catalog and preview capabilities",
+    ),
 ];
-const DEMO: &[(&str, &str)] = &[("32", "Try a sample audit and compare renewal costs")];
-const COMMON: &[(&str, &str)] = &[
-    ("13", "Prepare, import or fetch activity evidence"),
-    ("2", "Audit one profile"),
-    ("3", "Audit all applications"),
-    ("33", "Compare licenses and costs by application"),
-    ("4", "Review recommendations"),
-    ("23", "Investigate manual reviews without emails"),
-    ("5", "View contract terms"),
-    ("6", "Review renewal deadlines"),
-    ("7", "Export executive report"),
-    ("10", "Edit subscription settings"),
+const DEMO: &[Task] = &[(
+    "32",
+    "Try a sample audit and compare renewal costs",
+    "Offline demo with fictional data",
+)];
+const COMMON: &[Task] = &[
+    (
+        "13",
+        "Prepare, import or fetch activity evidence",
+        "Roster templates, API reads, :formats, :collector or :verify a saved CSV",
+    ),
+    (
+        "2",
+        "Audit one profile",
+        "Figma People CSV or mapped inventory",
+    ),
+    ("3", "Audit all applications", "Portfolio summary"),
+    (
+        "33",
+        "Compare licenses and costs by application",
+        "Portfolio savings forecast",
+    ),
+    (
+        "4",
+        "Review recommendations",
+        "Save audit records or prepare a manual worklist",
+    ),
+    (
+        "23",
+        "Investigate manual reviews without emails",
+        "Follow up on missing evidence",
+    ),
+    ("5", "View contract terms", "Check pricing and commitments"),
+    (
+        "6",
+        "Review renewal deadlines",
+        "Calendar, notice periods or :outlook from a saved audit",
+    ),
+    (
+        "7",
+        "Export executive report",
+        "Portfolio summary in HTML, CSV or JSON",
+    ),
+    (
+        "10",
+        "Edit subscription settings",
+        "Change inventory, policy, owner or pricing",
+    ),
 ];
-const EVIDENCE: &[(&str, &str)] = &[
-    ("9", "Check profile settings"),
-    ("29", "Deliver a completed inventory to a saved inbox"),
-    ("28", "Check all scheduled audit inputs"),
-    ("20", "Compare inventory and assignment owners"),
+const EVIDENCE: &[Task] = &[
+    (
+        "9",
+        "Check profile settings",
+        "See eligible sources and CSV columns",
+    ),
+    (
+        "29",
+        "Deliver a completed inventory to a saved inbox",
+        "Dated CSV delivery",
+    ),
+    (
+        "28",
+        "Check all scheduled audit inputs",
+        "Diagnose portfolio readiness",
+    ),
+    (
+        "20",
+        "Compare inventory and assignment owners",
+        "Check grants or collect direct Okta and Entra assignments",
+    ),
     (
         "21",
         "Prepare assignment evidence templates or check an export",
+        "Grant CSVs or Okta/Entra JSON (:provider same day, :drift across days)",
     ),
-    ("31", "Compare connector outputs"),
-    ("30", "Analyze JetBrains License Vault usage"),
+    (
+        "31",
+        "Compare connector outputs",
+        "Collector, native report or saved API results (:pin or :check)",
+    ),
+    (
+        "30",
+        "Analyze JetBrains License Vault usage",
+        "Concurrent licenses",
+    ),
 ];
-const REVIEW: &[(&str, &str)] = &[
-    ("14", "Review proposals across profiles"),
-    ("24", "Prepare or check external review decisions"),
-    ("26", "Prepare one team's sheet or combine team responses"),
-    ("25", "Record pending decisions or check a reply offline"),
-    ("27", "Save or verify a pre-change assignment snapshot"),
+const REVIEW: &[Task] = &[
+    (
+        "14",
+        "Review proposals across profiles",
+        "Portfolio decisions and manual worklists",
+    ),
+    (
+        "24",
+        "Prepare or check external review decisions",
+        "Preview renewal savings with :outlook, :quantities or :feasible",
+    ),
+    (
+        "26",
+        "Prepare one team's sheet or combine team responses",
+        "Split external decisions by subscription",
+    ),
+    (
+        "25",
+        "Record pending decisions or check a reply offline",
+        "Edit a review sheet",
+    ),
+    (
+        "27",
+        "Save or verify a pre-change assignment snapshot",
+        "Provider routing, group overlap, direct grants and receipt replay",
+    ),
     (
         "34",
         "Check a Figma batch or record independent observations",
+        "Replay an execution receipt or compare seats and roles",
     ),
-    ("22", "Compare a middleware dry run"),
-    ("35", "Preview a local middleware submission"),
-    ("15", "Prepare blank verification templates"),
-    ("11", "Verify a manual worklist"),
+    (
+        "22",
+        "Compare a middleware dry run",
+        "Check simulated results",
+    ),
+    (
+        "35",
+        "Preview a local middleware submission",
+        "Review an approved queue request before sending",
+    ),
+    (
+        "15",
+        "Prepare blank verification templates",
+        "Collect independent observations",
+    ),
+    (
+        "11",
+        "Verify a manual worklist",
+        "Compare effective licenses",
+    ),
 ];
-const FINANCE: &[(&str, &str)] = &[
-    ("36", "Compare device, workforce and credit contracts"),
-    ("8", "Compare audit history"),
-    ("12", "Estimate peak-seat overages"),
-    ("16", "Reconcile paid invoices"),
-    ("17", "Create or edit a shared agreement"),
-    ("18", "Change agreement members or split an invoice"),
-    ("19", "Save a billing scope for past invoices"),
+const FINANCE: &[Task] = &[
+    (
+        "36",
+        "Compare device, workforce and credit contracts",
+        "Capacity statements or :history across dates",
+    ),
+    (
+        "8",
+        "Compare audit history",
+        "Portfolio summaries or :apps by application",
+    ),
+    (
+        "12",
+        "Estimate peak-seat overages",
+        "Prepaid true-up statements",
+    ),
+    ("16", "Reconcile paid invoices", "Check realized savings"),
+    (
+        "17",
+        "Create or edit a shared agreement",
+        "Pooled contract terms",
+    ),
+    (
+        "18",
+        "Change agreement members or split an invoice",
+        "Shared subscriptions",
+    ),
+    (
+        "19",
+        "Save a billing scope for past invoices",
+        "Historical reconciliation",
+    ),
 ];
+const SHORTCUTS: &[Task] = &[
+    (":list", "List saved profiles", "Find subscription keys"),
+    (
+        ":setup",
+        "Plan evidence collection",
+        "See per-profile CSV and API options",
+    ),
+    (
+        ":days",
+        "Plan scheduled collection",
+        "Check compatible UTC dates",
+    ),
+    (
+        ":refresh",
+        "Refresh the overview",
+        "Reload profiles and local evidence",
+    ),
+];
+const TASKS: &[&[Task]] = &[START, DEMO, COMMON, EVIDENCE, REVIEW, FINANCE, SHORTCUTS];
 
-fn tasks(ui: &mut Terminal<'_>, items: &[(&str, &str)]) -> Result<()> {
-    for (key, label) in items {
+fn tasks(ui: &mut Terminal<'_>, items: &[Task]) -> Result<()> {
+    for (key, label, _) in items {
         writeln!(ui.out, " {key:>2}  {label}")?;
+    }
+    Ok(())
+}
+
+fn find_tasks(ui: &mut Terminal<'_>, query: &str) -> Result<()> {
+    let query = query.to_ascii_lowercase();
+    let mut found = false;
+    for &(key, label, hint) in TASKS.iter().copied().flatten() {
+        let text = format!("{label} {hint}").to_ascii_lowercase();
+        if query
+            .split_whitespace()
+            .all(|word| key == word || text.contains(word))
+        {
+            writeln!(ui.out, " {key:>2}  {label}\n     {hint}")?;
+            found = true;
+        }
+    }
+    if !found {
+        writeln!(
+            ui.out,
+            "No matching tasks. Try fewer words or use 0 to find an application."
+        )?;
     }
     Ok(())
 }
@@ -73,41 +246,40 @@ fn tasks(ui: &mut Terminal<'_>, items: &[(&str, &str)]) -> Result<()> {
 pub(super) fn home_choice(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) -> Result<String> {
     ui.step("\nWhat would you like to do?")?;
     tasks(ui, START)?;
-    let mut expanded = false;
     if entries.is_empty() {
         tasks(ui, DEMO)?;
     } else {
         tasks(ui, COMMON)?;
+        writeln!(ui.out, " Workspace: :list, :setup, :days, :refresh")?;
     }
     loop {
-        let choice = ui.prompt(if expanded {
-            "Number or profile key, Enter to quit:"
-        } else if entries.is_empty() {
-            "Number, ? for all tasks, + to add, Enter to quit:"
+        let choice = ui.prompt(if entries.is_empty() {
+            "Number, ? for all tasks, ?words to search, + to add, Enter to quit:"
         } else {
-            "Number or profile key, :list, :setup, :days, :refresh, ? for all tasks, Enter to quit:"
+            "Number or profile key, ? for all tasks, ?words to search, Enter to quit:"
         })?;
         match choice.as_str() {
-            "?" if !expanded => {
-                if entries.is_empty() {
-                    tasks(ui, COMMON)?;
-                } else {
-                    tasks(ui, DEMO)?;
-                }
+            "?" => {
+                ui.step("\nApplications and audits")?;
+                tasks(ui, START)?;
+                tasks(ui, DEMO)?;
+                tasks(ui, COMMON)?;
                 ui.step("\nEvidence and settings")?;
                 tasks(ui, EVIDENCE)?;
                 ui.step("Review and verification")?;
                 tasks(ui, REVIEW)?;
                 ui.step("Contracts and history")?;
                 tasks(ui, FINANCE)?;
-                expanded = true;
+                ui.step("Workspace shortcuts")?;
+                tasks(ui, SHORTCUTS)?;
             }
-            "?" => writeln!(ui.out, "All tasks are listed above.")?,
-            "" | "+" | ":list" | ":setup" | ":days" | ":refresh" => return Ok(choice),
-            _ if [START, DEMO, COMMON, EVIDENCE, REVIEW, FINANCE]
-                .into_iter()
+            _ if choice.starts_with('?') => find_tasks(ui, &choice[1..])?,
+            "" | "+" => return Ok(choice),
+            _ if TASKS
+                .iter()
+                .copied()
                 .flatten()
-                .any(|(key, _)| *key == choice)
+                .any(|(key, _, _)| *key == choice)
                 || entries.iter().any(|(key, _)| *key == choice) =>
             {
                 return Ok(choice);
@@ -721,7 +893,7 @@ mod tests {
             (key.to_owned(), Profile::parse(key, &text).unwrap())
         });
         let mut out = Vec::new();
-        let mut input = &b":setup\n:days\n"[..];
+        let mut input = &b":setup\n:days\n?private\nsales\n"[..];
         let mut ui = Terminal {
             input: Some(&mut input),
             out: &mut out,
@@ -730,9 +902,32 @@ mod tests {
         super::super::overview(&mut ui, &entries).unwrap();
         assert_eq!(home_choice(&mut ui, &entries).unwrap(), ":setup");
         assert_eq!(home_choice(&mut ui, &entries).unwrap(), ":days");
+        assert_eq!(home_choice(&mut ui, &entries).unwrap(), "sales");
         let screen = String::from_utf8(out).unwrap();
         assert!(screen.contains("(6 of 7): sales, support, west, work, xray, ..."));
+        assert!(screen.contains("No matching tasks"));
         assert!(!screen.contains("private") && !screen.contains("yard"));
+    }
+
+    #[test]
+    fn task_search_shows_nested_choices_without_opening_a_task() {
+        let mut input = &b"?Drift  OKTA\n?verify csv\n?renewal savings\n?scheduled dates\n?private@example.com\n21\n?demo\n\n"[..];
+        let mut out = Vec::new();
+        let mut ui = Terminal {
+            input: Some(&mut input),
+            out: &mut out,
+            color: false,
+        };
+        assert_eq!(home_choice(&mut ui, &[]).unwrap(), "21");
+        assert_eq!(home_choice(&mut ui, &[]).unwrap(), "");
+        let screen = String::from_utf8(out).unwrap();
+        assert!(screen.contains("21  Prepare assignment") && screen.contains(":drift across days"));
+        assert!(screen.contains("13  Prepare") && screen.contains(":verify a saved CSV"));
+        assert!(screen.contains("24  Prepare") && screen.contains(":quantities"));
+        assert!(screen.contains(":days  Plan scheduled collection"));
+        assert!(!screen.contains("Check all scheduled audit inputs"));
+        assert_eq!(screen.matches("No matching tasks").count(), 1);
+        assert!(!screen.contains("private@example.com"));
     }
 
     #[test]

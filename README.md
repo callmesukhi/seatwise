@@ -11,7 +11,7 @@ Seatwise audits application licenses locally from the command line. It explains 
 
 Run `seatwise` in a private working directory. Choose **0** to compare plans offline or **1** to connect an application. Search by name, key or category and pick a number. At the subscription prompt, type `?2` to preview the second plan without selecting it. For scripts, [inspect an exact edition](docs/applications.md#compare-plans-before-setup) with `seatwise app plans zoom --plan pro-workplace --json`.
 
-Press **?** at home to show all tasks. Type `:list` for saved profiles or `:setup` to [plan collection across subscriptions](docs/applications.md#plan-collection-before-an-audit) before the first inventory arrives. For scripts, use `seatwise app list --json`. With inventories configured, type `:refresh` to update the overview from local files.
+Press **?** at home for all tasks, or search with `?renewal savings`, `?verify csv` or `?okta drift`. Enter a matching task number to start. Type `:list` for saved profiles or `:setup` to [plan collection across subscriptions](docs/applications.md#plan-collection-before-an-audit) before the first inventory arrives. For scripts, use `seatwise app list --json`. With inventories configured, type `:refresh` to update the overview from local files.
 
 Before a scheduled audit, use `:days` or `seatwise app list --scheduled` to [match readers and file formats to UTC dates](docs/applications.md#plan-scheduled-collection). This reads settings only.
 
