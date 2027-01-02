@@ -1846,6 +1846,13 @@ fn collector_upgrade_compares_all_dates_but_never_relaxes_a_reviewed_mapping() {
         "[policy]",
         "[policy]\ncollector_spec_sha256='76d1ff545db6ac5315c5a123bead644b3011c9a3165f32cc224d58c5bb7f2ee7'",
     );
+    let saved = Workspace::from_files([("seatwise.d/workshop.toml", pinned.as_bytes())]).unwrap();
+    let setup = saved.collection_plan().unwrap();
+    let row = &setup.profiles["workshop"];
+    assert_eq!(row.formats, ["signals-v2"]);
+    assert_eq!(row.required_import, Some("signals-v2"));
+    assert_eq!(row.grant_inputs, ["bound-flat"]);
+    assert_eq!(row.inventory, Some("csv"));
     assert!(compare(&pinned, reference, candidate).is_err());
     assert!(compare(profile, candidate, reference).is_err());
     let remapped = profile.replace(

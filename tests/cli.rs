@@ -2108,6 +2108,140 @@ fn grant_preflight_keeps_directory_and_flat_dependencies_in_the_same_check() {
 }
 
 #[test]
+fn collection_plan_distinguishes_eligible_readers_from_catalog_and_saved_sources() {
+    let dir = Workspace::new("collection-plan");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    let setup = || {
+        let result = run(&["app", "list", "--json"]);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    assert_eq!(setup()["profiles"], serde_json::json!({}));
+    assert!(!dir.0.join("seatwise.d").exists());
+    let tenant = "10000000-0000-0000-0000-000000000001";
+    for (app, key, options) in [
+        ("outreach", "sales", &[][..]),
+        (
+            "outreach",
+            "east",
+            &["--account", "team-1", "--inbox", "private-inbox"],
+        ),
+        (
+            "microsoft-365",
+            "office",
+            &["--account", tenant, "--plan", "spe-e3"],
+        ),
+    ] {
+        let mut args = vec![
+            "app",
+            "add",
+            app,
+            "--name",
+            key,
+            "--recommended",
+            "--coverage-days",
+            "120",
+        ];
+        args.extend_from_slice(options);
+        let added = run(&args);
+        assert!(added.status.success(), "{}", text(&added.stderr));
+    }
+    assert!(
+        text(&run(&["app", "list"]).stdout)
+            .contains("sales | outreach | sales | unknown | owner: Manual")
+    );
+    fs::write(
+        dir.0.join("seatwise.d/training.toml"),
+        include_str!("../examples/custom.toml"),
+    )
+    .unwrap();
+    let plan = setup();
+    assert_eq!(plan["kind"], "collection_plan");
+    assert_eq!(plan["version"], 1);
+    let rows = &plan["profiles"];
+    assert_eq!(rows["sales"]["inventory"], serde_json::Value::Null);
+    assert!(rows["sales"]["api_signal"].is_null());
+    assert!(
+        !rows["sales"]["formats"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("outreach"))
+    );
+    assert_eq!(rows["east"]["api_signal"], "last_sign_in");
+    assert_eq!(rows["east"]["inventory"], "inbox");
+    assert_eq!(rows["office"]["inventory_reader"], "microsoft-licenses");
+    assert!(rows["office"]["api_signal"].is_null());
+    assert_eq!(rows["training"]["inventory"], "csv");
+    assert_eq!(rows["training"]["billing"], "prepaid");
+    assert_eq!(rows["training"]["renewal"], true);
+    let screen = text(&run(&["app", "list", "--setup"]).stdout);
+    assert!(screen.contains("app fetch east") && !screen.contains("app fetch sales"));
+    assert!(screen.contains("Inventory only: app microsoft-licenses office"));
+    for private in [
+        tenant,
+        "team-1",
+        "private-inbox",
+        "licenses.sample.csv",
+        "2000",
+        "USD",
+        "@",
+    ] {
+        assert!(!screen.contains(private) && !plan.to_string().contains(private));
+    }
+    assert_eq!(
+        run(&["app", "check", "--all", "--json"]).status.code(),
+        Some(3)
+    );
+}
+
+#[test]
+fn collection_plan_requires_the_figma_policy_but_not_the_saved_evidence() {
+    let dir = Workspace::new("setup-figma");
+    let settings = dir.0.join("seatwise.d");
+    fs::create_dir(&settings).unwrap();
+    fs::write(
+        settings.join("design.toml"),
+        "version=1\napplication='figma'\nworkspace='studio'\nconfig='private.toml'\n\
+        figma_directory='private.csv'\nfigma_activity='private.json'",
+    )
+    .unwrap();
+    let policy = dir.0.join("private.toml");
+    let setup = || run_in(&dir.0, &["app", "list", "--json"]);
+    for invalid in [
+        None,
+        Some("unknown='private@example.com'"),
+        Some("figma_plan='organization'"),
+    ] {
+        if let Some(content) = invalid {
+            fs::write(&policy, content).unwrap();
+        }
+        let result = setup();
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty() && !text(&result.stderr).contains("private"));
+    }
+    fs::write(
+        &policy,
+        format!("figma_plan='enterprise'\nactivity_org_id='4321'\n{PREPAID}"),
+    )
+    .unwrap();
+    let result = setup();
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let plan: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let row = &plan["profiles"]["design"];
+    assert_eq!(row["figma_mode"], "audit_only");
+    assert_eq!(row["plan"], "enterprise");
+    assert_eq!(row["billing"], "prepaid");
+    assert_eq!(row["formats"], serde_json::json!(["people"]));
+    assert_eq!(
+        row["supplements"],
+        serde_json::json!(["figma_directory", "figma_activity"])
+    );
+    for private in ["private", "4321", "2450", "studio"] {
+        assert!(!text(&result.stdout).contains(private));
+    }
+}
+
+#[test]
 fn first_inventory_guidance_keeps_the_selected_subscription_and_only_eligible_sources() {
     let dir = report_workspace("first-inventory");
     let run = |args: &[&str]| run_in(&dir.0, args);

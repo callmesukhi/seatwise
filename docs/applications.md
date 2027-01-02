@@ -16,6 +16,32 @@ At the inventory prompt, enter a complete CSV path and its actual UTC export dat
 
 If you skipped inventory during setup, use the **profile key** printed by `app add`, not the vendor name. For example, `seatwise app check sales` lists the requirements for `sales`. Choose **13**, enter `sales`, then **5** for a blank roster. A starter CSV contains only headers. Fill every assignment, including protected users. For a complete mapped inventory, run `seatwise audit --app sales inventory.csv --as-of YYYY-MM-DD` with the real filename and UTC date. For a roster that needs a separate report, use **13** to combine them first.
 
+### Plan collection before an audit
+
+Use `:setup` at home or `seatwise app list --setup` to see what to collect for a **combined** audit. Plain `app list` still shows the short profile list. The home screen names up to five profiles without a saved source. Use **10**, setting **1**, to save a CSV and export date or an inbox.
+
+```sh
+seatwise app list --json
+seatwise app check sales
+seatwise app check --all
+```
+
+The first command reads settings only. `collection_plan` JSON v1 contains `catalog_version` and `profiles` keyed by local profile name. An empty workspace returns an empty `profiles` object. A missing inventory is fine; invalid settings, a missing Figma policy, broken add-on links or incomplete agreement bindings stop the plan rather than returning partial results.
+
+| Field | How to use it |
+|---|---|
+| `inventory` | `null` means no default source. `csv` and `inbox` denote configuration, not a delivery or a freshness check. |
+| `formats` | `people` means Figma's People CSV. `mapped` means a completed roster. Other keys are `app import --format` choices. |
+| `required_import` | A non-null key is mandatory. A pinned collector requires `signals-v2`. Multiple editions for one Google customer or Microsoft tenant require separate native imports with disjoint holders on the same UTC day. |
+| `api_signal` | The date `app fetch` can supply for this setup, or `null`. For example, Outreach needs a compatible account and policy even when the catalog lists conditional API support. |
+| `inventory_reader` | Optional assignment collection command, not evidence of use. For example, `microsoft-licenses` collects E3/E5 assignments, not workload activity. |
+| `grant_inputs`, `supplements` | Required assignment layouts and other settings that need evidence, such as a separate provider check or linked add-on. |
+| `billing`, `shared_invoice`, `renewal` | Pricing model if configured, whether the invoice is shared and whether renewal terms are saved. Shared renewal terms belong to the agreement. |
+
+Use `app check sales` for that **individual** profile's headers and periods. A single-profile option may not qualify for the combined audit. If a pinned collector conflicts with a required native import, the plan stops. Audit those subscriptions separately rather than bypassing the pin.
+
+Prepare mapped evidence with **13**. Of the three commands above, only `app check --all` opens inventories and evaluates scheduled readiness. None contacts vendors or reads credentials. Keep the plan private: it names profiles, declared plans and owners, but omits account IDs, file paths, people and prices.
+
 ### Map an existing CSV
 
 When connecting `custom`, type `:csv` at **Last-use date columns**. Choose a complete local [assignment inventory](#evidence-contract), not an activity log. The picker displays the first record as headers, so check that the file has a header and contains no personal information in it. Use a regular UTF-8 CSV up to 64 MiB with at most 256 distinct, nonempty headers of up to 128 bytes each. Avoid `@` and control characters.

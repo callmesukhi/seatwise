@@ -52,6 +52,14 @@ struct Editions {
 }
 
 impl Editions {
+    fn format(application: &str) -> Result<NativeReport, &'static str> {
+        match application {
+            "microsoft-365" => Ok(NativeReport::MicrosoftLicenses),
+            "google-workspace" => Ok(NativeReport::GoogleWorkspace),
+            _ => Err("unexpected application for edition reconciliation"),
+        }
+    }
+
     fn need_imports(application: &str) -> &'static str {
         if application == "microsoft-365" {
             "multiple Microsoft 365 editions require microsoft-licenses imports"
@@ -67,11 +75,7 @@ impl Editions {
         inventory: &evidence::Evaluated,
     ) -> Result<(), &'static str> {
         // The CLI can read one inventory before registering the next profile.
-        let format = match application {
-            "microsoft-365" => NativeReport::MicrosoftLicenses,
-            "google-workspace" => NativeReport::GoogleWorkspace,
-            _ => return Err("unexpected application for edition reconciliation"),
-        };
+        let format = Self::format(application)?;
         if inventory.native != Some(format) {
             if self.skus.len() > 1 {
                 return Err(Self::need_imports(application));
@@ -105,6 +109,20 @@ pub(crate) struct SubscriptionIndex {
 }
 
 impl SubscriptionIndex {
+    pub(crate) fn required_import(
+        &self,
+        scope: Scope<'_>,
+    ) -> Result<Option<NativeReport>, &'static str> {
+        let Some(account) = scope.account else {
+            return Ok(None);
+        };
+        self.editions
+            .get(&(scope.application.to_owned(), account.to_owned()))
+            .filter(|editions| editions.skus.len() > 1)
+            .map(|_| Editions::format(scope.application))
+            .transpose()
+    }
+
     pub(crate) fn include_profile(
         &mut self,
         scope: Scope<'_>,

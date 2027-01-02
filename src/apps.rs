@@ -1511,6 +1511,22 @@ pub(crate) struct Profile {
 }
 
 impl Profile {
+    pub(crate) fn inventory_source(&self) -> Option<&'static str> {
+        self.inbox
+            .as_ref()
+            .map(|_| "inbox")
+            .or(self.csv.as_ref().map(|_| "csv"))
+    }
+
+    pub(crate) fn check_figma_activity(&self, config: &crate::Config) -> Result<(), &'static str> {
+        if self.figma_activity.is_some() && config.activity_org_id.is_none() {
+            return Err(
+                "saved Figma activity requires activity_org_id and figma_plan = \"enterprise\"",
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) fn scheduled_window(
         &self,
         expected: Option<jiff::civil::Date>,
@@ -1535,9 +1551,17 @@ impl Profile {
         link: &Dependent,
         addon: &'a Profile,
     ) -> Result<&'a evidence::Policy, &'static str> {
-        if addon.csv.is_none() && addon.inbox.is_none() {
+        if addon.inventory_source().is_none() {
             return Err("expected a saved add-on inventory");
         }
+        self.dependent_settings(link, addon)
+    }
+
+    fn dependent_settings<'a>(
+        &self,
+        link: &Dependent,
+        addon: &'a Profile,
+    ) -> Result<&'a evidence::Policy, &'static str> {
         let policy = addon.policy.as_ref().ok_or("expected a mapped add-on")?;
         link.validate_addon(
             self.scope(),

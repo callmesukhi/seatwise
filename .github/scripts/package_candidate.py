@@ -3228,6 +3228,17 @@ def smoke_test(directory, binary, version):
     inbox.mkdir()
     run("app", "add", "figma", "--name", "trial", "--config", "examples/seatwise.toml",
         "--inbox", inbox.name, "--scheduled-day", "today")
+    run("app", "add", "outreach", "--name", "sales", "--account", "team-1", "--recommended",
+        "--coverage-days", "120")
+    setup = run("app", "list", "--json")
+    plan = json.loads(setup)
+    rows = plan["profiles"]
+    if (plan["kind"] != "collection_plan" or plan["version"] != 1
+            or rows["trial"]["inventory"] != "inbox" or rows["trial"]["formats"] != ["people"]
+            or rows["sales"]["inventory"] is not None or rows["sales"]["api_signal"] != "last_sign_in"
+            or any(value in setup for value in [inbox.name, "team-1", "seatwise.toml", "@"])):
+        raise SystemExit("Unexpected collection choices or disclosure before the first delivery")
+    (directory / "seatwise.d/sales.toml").unlink()
     check = ("app", "check", "--all", "--json")
     blocked = json.loads(run(*check, expected=3))
     if (blocked["ready"] or blocked["profiles"] != {"trial": "inbox_unavailable"}

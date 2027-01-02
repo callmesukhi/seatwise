@@ -1906,6 +1906,12 @@ fn saved_workspace_requires_the_named_addon_even_if_its_scope_exists() {
     );
     let addon = "version=1\napplication='microsoft-365-copilot'\nworkspace='ai'\naccount='tenant-1'\n\
         csv='extra.csv'\nas_of='2026-12-20'\npolicy.licenses.copilot.inactive='remove_addon'";
+    let unsaved = addon.replace("csv='extra.csv'\nas_of='2026-12-20'\n", "");
+    let incomplete = workspace(&[base, ("seatwise.d/assistant.toml", &unsaved)]).unwrap();
+    let setup = incomplete.collection_plan().unwrap();
+    assert_eq!(setup.profiles["base"].supplements, ["required_by"]);
+    assert_eq!(setup.profiles["assistant"].inventory, None);
+    assert!(workspace(&[base]).unwrap().collection_plan().is_err());
     let inventory = "account,user_id,email,license,protected,assigned_on,last_active\n\
         tenant-1,u1,lee@example.com,pro,false,2020-01-01,2021-01-01\n";
     let extra = inventory.replace(",pro,", ",copilot,");
@@ -4754,6 +4760,12 @@ fn microsoft_suite_consolidates_only_distinct_same_day_native_editions() {
     let east_key = "seatwise.d/east.toml";
     let west_key = "seatwise.d/west.toml";
     let settings = workspace(&[(east_key, profile), (west_key, &west)]).unwrap();
+    for row in settings.collection_plan().unwrap().profiles.values() {
+        assert_eq!(row.required_import, Some("microsoft-licenses"));
+        assert_eq!(row.formats, ["microsoft-licenses"]);
+        assert_eq!(row.inventory_reader, Some("microsoft-licenses"));
+        assert!(row.api_signal.is_none());
+    }
     let import = |key, roster: &str, report: &str| {
         let bytes = settings
             .import_report(
@@ -8241,6 +8253,25 @@ fn workspace_editions_share_one_invoice_and_notice_without_loading_licenses() {
         ("seatwise.d/agreements/suite.toml", terms),
     ];
     let saved = workspace(&profiles).unwrap();
+    assert!(
+        saved
+            .sources("office")
+            .unwrap()
+            .iter()
+            .any(|s| s.kind == seatwise::apps::SourceKind::Api)
+    );
+    for row in saved.collection_plan().unwrap().profiles.values() {
+        assert_eq!(row.required_import, Some("google-workspace"));
+        assert_eq!(row.formats, ["google-workspace"]);
+        assert!(row.api_signal.is_none() && row.shared_invoice && row.renewal);
+    }
+    let (_, pin) = saved.collector_spec("office").unwrap();
+    let pinned = office.replace(
+        "[policy]",
+        &format!("[policy]\ncollector_spec_sha256='{pin}'"),
+    );
+    let incompatible = workspace(&[(profiles[0].0, &pinned), profiles[1], profiles[2]]).unwrap();
+    assert!(incompatible.collection_plan().is_err());
     let dates = saved.renewals(day, Some(0)).unwrap();
     assert_eq!((dates.profiles, dates.notices.len()), (2, 1));
     assert!(saved.audit(day).is_err());

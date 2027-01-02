@@ -85,7 +85,7 @@ pub(super) fn home_choice(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) 
         } else if entries.is_empty() {
             "Number, ? for all tasks, + to add, Enter to quit:"
         } else {
-            "Number or profile key, :list, :refresh, ? for all tasks, Enter to quit:"
+            "Number or profile key, :list, :setup, :refresh, ? for all tasks, Enter to quit:"
         })?;
         match choice.as_str() {
             "?" if !expanded => {
@@ -103,7 +103,7 @@ pub(super) fn home_choice(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) 
                 expanded = true;
             }
             "?" => writeln!(ui.out, "All tasks are listed above.")?,
-            "" | "+" | ":list" | ":refresh" => return Ok(choice),
+            "" | "+" | ":list" | ":setup" | ":refresh" => return Ok(choice),
             _ if [START, DEMO, COMMON, EVIDENCE, REVIEW, FINANCE]
                 .into_iter()
                 .flatten()
@@ -701,6 +701,32 @@ mod tests {
                 && screen.contains("candidate app fetch CSV")
         );
         assert!(!screen.contains("Optional service_events") && !screen.contains("C123"));
+    }
+
+    #[test]
+    fn incomplete_home_names_only_missing_sources_and_accepts_setup() {
+        let entries = ["daily", "sales", "support", "west", "work", "xray", "yard"].map(|key| {
+            let inbox = if key == "daily" {
+                "inbox='private'"
+            } else {
+                ""
+            };
+            let text =
+                format!("version=1\napplication='custom'\nworkspace='{key}'\n{inbox}\n[policy]");
+            (key.to_owned(), Profile::parse(key, &text).unwrap())
+        });
+        let mut out = Vec::new();
+        let mut input = &b":setup\n"[..];
+        let mut ui = Terminal {
+            input: Some(&mut input),
+            out: &mut out,
+            color: false,
+        };
+        super::super::overview(&mut ui, &entries).unwrap();
+        assert_eq!(home_choice(&mut ui, &entries).unwrap(), ":setup");
+        let screen = String::from_utf8(out).unwrap();
+        assert!(screen.contains("(6 of 7): sales, support, west, work, xray, ..."));
+        assert!(!screen.contains("private") && !screen.contains("yard"));
     }
 
     #[test]

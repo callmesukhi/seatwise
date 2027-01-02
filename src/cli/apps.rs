@@ -16,7 +16,8 @@ use crate::apps::contracts::Agreement;
 use crate::apps::evidence::{self, Finding, Outcome, Policy};
 use crate::apps::grants::{FlatSource, Source as GrantSource};
 use crate::apps::portfolio::{
-    Agreements, Bindings, FollowUp, MappedPin, Notices, Proposal, ROOT, SchedulePins, Summary,
+    Agreements, Bindings, CollectionPlan, FollowUp, MappedPin, Notices, Proposal, ROOT,
+    SchedulePins, Summary,
     document::NOTICE_WINDOW,
     figma_tenant,
     handoff::{audit_record, records_report},
@@ -367,8 +368,15 @@ pub enum AppCommand {
     },
     /// Create a local profile. Use --config to reference an existing Figma policy.
     Add(Box<AddProfile>),
-    /// List configured profiles in seatwise.d.
-    List,
+    /// List configured profiles in seatwise.d without opening inventories.
+    List {
+        /// Show saved sources and eligible collection methods for a combined audit.
+        #[arg(long)]
+        setup: bool,
+        /// Print the private setup summary as JSON. Implies --setup.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Input contract for a local vendor or collector report.
@@ -1027,11 +1035,7 @@ pub(super) fn with_figma_evidence(
 
 fn profile_config(profile: &Profile, path: &Path) -> Result<crate::Config> {
     let config = figma_config(path, profile.account.as_deref())?;
-    if profile.figma_activity.is_some() && config.activity_org_id.is_none() {
-        return Err(
-            "saved Figma activity requires activity_org_id and figma_plan = \"enterprise\"".into(),
-        );
-    }
+    profile.check_figma_activity(&config)?;
     Ok(config)
 }
 
@@ -1041,7 +1045,7 @@ fn save(ui: &mut Terminal<'_>, key: &str, profile: &Profile) -> Result<()> {
     if let Some(config) = &profile.config {
         profile_config(profile, config)?;
     }
-    let needs_inventory = profile.csv.is_none() && profile.inbox.is_none();
+    let needs_inventory = profile.inventory_source().is_none();
     let sources = (needs_inventory && profile.policy.is_some())
         .then(|| profile.sources())
         .transpose()?;
@@ -2040,7 +2044,7 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         let windows = policy.map(Policy::windows);
         let mut report = json!({
             "kind":"application_check", "version":1, "catalog_version":apps::CATALOG_VERSION,
-            "inventory":profile.inbox.as_ref().map(|_| "inbox").or(profile.csv.as_ref().map(|_| "csv")),
+            "inventory":profile.inventory_source(),
             "application":app.id, "collection":app.collection, "declared_plan":plan,
             "capabilities":app.capabilities(plan), "provisioning":vendor,
             "sources":sources, "window_days":windows, "coverage_days":policy.and_then(|p| p.coverage_days),
@@ -2385,6 +2389,84 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
     Ok(())
 }
 
+fn show_setup(ui: &mut Terminal<'_>, json: bool) -> Result<()> {
+    let settings = billing_profiles()?;
+    let plan = CollectionPlan::from_profiles(&settings, |path| {
+        crate::Config::load(path).map_err(|_| "cannot read or validate a saved Figma policy")
+    })?;
+    if json {
+        writeln!(ui.out, "{}", serde_json::to_string(&plan)?)?;
+        return Ok(());
+    }
+    if plan.profiles.is_empty() {
+        return list(ui, &[]);
+    }
+    writeln!(
+        ui.out,
+        "Collection for a combined audit. Settings only; evidence and permissions not checked."
+    )?;
+    for (key, row) in plan.profiles {
+        write!(ui.out, "{key} | {} | {} | ", row.application, row.plan)?;
+        if let Some(mode) = row.figma_mode {
+            write!(ui.out, "{mode}")?;
+        } else if let Some(owner) = row.owner {
+            write!(ui.out, "owner: {owner:?}")?;
+        }
+        writeln!(
+            ui.out,
+            " | inventory: {}",
+            row.inventory.unwrap_or("not set")
+        )?;
+        if let Some(required) = row.required_import {
+            let reason = if required == SourceKind::BoundCollector.key() {
+                "pinned collector"
+            } else {
+                "multiple editions; use the same UTC day and disjoint holders"
+            };
+            writeln!(ui.out, "  Required import: {required} ({reason})")?;
+        } else if row.figma_mode.is_some() {
+            writeln!(ui.out, "  Figma People CSV")?;
+        } else {
+            writeln!(ui.out, "  File options: {}", row.formats.join(", "))?;
+        }
+        if let Some(reader) = row.inventory_reader {
+            writeln!(
+                ui.out,
+                "  Inventory only: app {reader} {key} (activity required separately)"
+            )?;
+        }
+        if let Some(signal) = row.api_signal {
+            writeln!(ui.out, "  Activity: app fetch {key} supplies {signal}")?;
+        }
+        if !row.grant_inputs.is_empty() {
+            writeln!(
+                ui.out,
+                "  Assignment evidence: {}",
+                row.grant_inputs.join(", ")
+            )?;
+        }
+        if !row.supplements.is_empty() {
+            writeln!(ui.out, "  Also required: {}", row.supplements.join(", "))?;
+        }
+        writeln!(
+            ui.out,
+            "  Pricing: {}{} | renewal: {}",
+            pricing_label(row.billing.as_slice(), "both"),
+            if row.shared_invoice {
+                " (shared invoice)"
+            } else {
+                ""
+            },
+            if row.renewal { "configured" } else { "not set" },
+        )?;
+    }
+    writeln!(
+        ui.out,
+        "Use `seatwise app check PROFILE` for individual requirements and `seatwise app check --all` to check saved inputs."
+    )?;
+    Ok(())
+}
+
 fn list(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) -> Result<()> {
     if entries.is_empty() {
         writeln!(
@@ -2701,7 +2783,13 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 compare_plans(ui, app)
             }
         }
-        Some(AppCommand::List) => list(ui, &profiles()?),
+        Some(AppCommand::List { setup, json }) => {
+            if *setup || *json {
+                show_setup(ui, *json)
+            } else {
+                list(ui, &profiles()?)
+            }
+        }
         Some(AppCommand::Add(options)) => {
             let AddProfile {
                 application,
@@ -3067,18 +3155,26 @@ fn import(
 }
 
 fn overview(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) -> Result<()> {
+    let missing = entries
+        .iter()
+        .filter(|(_, p)| p.inventory_source().is_none());
+    let count = missing.clone().count();
     if entries.is_empty() {
         writeln!(
             ui.out,
             "No profiles yet. Use a private working directory for your organization.\nBrowse offline or save a local profile in seatwise.d."
         )?;
-    } else if entries
-        .iter()
-        .any(|(_, p)| p.csv.is_none() && p.inbox.is_none())
-    {
+    } else if count > 0 {
+        let keys = missing
+            .take(5)
+            .map(|(key, _)| key.as_str())
+            .collect::<Vec<_>>();
         writeln!(
             ui.out,
-            "Save a dated source for each profile to unlock the overview. Choose 28 to check inputs."
+            "Inventory source not set ({count} of {}): {}{}\nUse :setup for collection options, 10 to save a CSV or inbox, or 28 to check inputs.",
+            entries.len(),
+            keys.join(", "),
+            if count > keys.len() { ", ..." } else { "" }
         )?;
     } else {
         match portfolio::home_summary(entries) {
@@ -3103,6 +3199,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
         let choice = discovery::home_choice(ui, &entries)?;
         match choice.as_str() {
             "" => return Ok(()),
+            ":setup" => show_setup(ui, false)?,
             ":list" | ":refresh" => {
                 entries = profiles()?;
                 if choice == ":list" {

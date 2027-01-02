@@ -231,6 +231,12 @@ impl<'a> Workspace<'a> {
             .map(|(key, (p, _))| (key.as_str(), p.scope()))
     }
 
+    /// Plan evidence collection across all profiles, including Figma policies
+    /// and shared edition restrictions. Does not open any inventories.
+    pub fn collection_plan(&self) -> Result<super::CollectionPlan<'_>, &'static str> {
+        super::CollectionPlan::from_profiles(&self.profiles, |path| self.figma_config(path))
+    }
+
     /// Mapped source choices with the saved ownership and linked-ID requirements.
     /// Figma requires the separate People workflow.
     pub fn sources(&self, key: &str) -> Result<Vec<Source<'_>>, &'static str> {
