@@ -6,6 +6,59 @@ use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
 use seatwise::apps::verification::{Coverage, Snapshot};
 
 #[test]
+fn okta_group_checks_one_tier_across_independently_paged_members_and_accounts() {
+    use seatwise::apps::portfolio::Workspace;
+
+    let profile = b"version=1\napplication='custom'\nworkspace='studio'\naccount='studio1'\n\
+        csv='people.csv'\nas_of='2026-12-20'\ngrants={assignments='groups.csv',memberships='members.csv'}\n\
+        [policy]\nowner='okta'\nlicenses.pro.inactive='review'";
+    let people = b"account,user_id,email,license,assigned_on,protected,authority_id,directory_user_id,last_active\n\
+        studio1,u1,rae@example.org,pro,2025-01-01,true,example-studio.okta.com,00uFirst,\n\
+        studio1,u2,jo@example.org,pro,2025-01-01,false,example-studio.okta.com,00uSecond,2026-12-01\n";
+    let groups = b"as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
+        2026-12-20,example-studio.okta.com,00gDesign,okta,group,custom,studio,pro\n";
+    let members = b"as_of,authority_id,grant_id,user_id,email,inherited\n\
+        2026-12-20,example-studio.okta.com,00gDesign,00uFirst,rae@example.org,false\n\
+        2026-12-20,example-studio.okta.com,00gDesign,00uSecond,jo@example.org,false\n";
+    let host = Workspace::from_files([
+        ("seatwise.d/studio.toml", profile.as_slice()),
+        ("people.csv", people.as_slice()),
+        ("groups.csv", groups.as_slice()),
+        ("members.csv", members.as_slice()),
+    ])
+    .unwrap();
+    let map = b"version=1\napplication='custom'\nworkspace='studio'\naccount='studio1'\n\
+        domain='example-studio.okta.com'\napp_id='0oaStudio'\nattribute='edition'\ntiers.pro='Paid'";
+    let report = r#"{
+        "kind":"okta_groups","version":1,"as_of":"2026-12-20","domain":"example-studio.okta.com","app_id":"0oaStudio",
+        "complete":true,"total":1,"pages":[{"has_more":false,"value":[{"id":"00gDesign","priority":1,"profile":{"edition":"Paid"}}]}],
+        "groups":[{"id":"00gDesign","type":"OKTA_GROUP","apps":["0oaStudio"],"roles":[],"rules":[],"push_mappings":[],
+            "dedicated":true,"complete":true,"total":2,"pages":[
+                {"has_more":true,"value":[{"id":"00uSecond","status":"ACTIVE","rules":[]}]},
+                {"has_more":false,"value":[{"id":"00uFirst","status":"ACTIVE","rules":[]}]}]}],
+        "users":{"kind":"okta_app_users","version":1,"as_of":"2026-12-20","domain":"example-studio.okta.com",
+            "app":{"id":"0oaStudio","status":"ACTIVE"},"complete":true,"total":2,"pages":[
+                {"has_more":true,"value":[{"id":"00uFirst","externalId":"u1","scope":"GROUP","status":"ACTIVE","syncState":"SYNCHRONIZED","profile":{"edition":"Paid"}}]},
+                {"has_more":false,"value":[{"id":"00uSecond","externalId":"u2","scope":"GROUP","status":"PROVISIONED","syncState":"SYNCHRONIZED","profile":{"edition":"Paid"}}]}]}
+    }"#;
+    let check = |data: &str| {
+        host.compare_okta_groups(
+            "studio",
+            "2026-12-20".parse().unwrap(),
+            map,
+            data.as_bytes(),
+        )
+    };
+    let counts = check(report).unwrap();
+    assert!(counts.reconciled());
+    assert_eq!(counts.matched, 2);
+    let counts = check(&report.replace("\"u1\"", "\"other\"")).unwrap();
+    assert_eq!((counts.matched, counts.different_account), (1, 1));
+    assert!(!counts.reconciled());
+    assert!(check(&report.replace("00uSecond", "00uFIRST")).is_err());
+}
+
+#[test]
 fn entra_group_export_matches_two_pages_by_object_id_instead_of_roster_order() {
     use seatwise::apps::portfolio::Workspace;
 

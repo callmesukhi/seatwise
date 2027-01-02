@@ -238,21 +238,25 @@ pub enum AppCommand {
         show_records: bool,
         /// Cross-check reconciled direct user grants against a reviewed role map and saved Graph export.
         #[arg(long, num_args = 2, value_names = ["MAP_TOML", "REPORT_JSON"], action = clap::ArgAction::Set,
-            requires = "profile", conflicts_with_all = ["all", "show_records"])]
+            requires = "profile", group = "comparison", conflicts_with_all = ["all", "show_records"])]
         entra_roles: Vec<PathBuf>,
         /// Cross-check static Entra assignment groups, their app roles and all direct members.
         #[arg(long, num_args = 2, value_names = ["MAP_TOML", "REPORT_JSON"], action = clap::ArgAction::Set,
-            requires = "profile", conflicts_with_all = ["all", "show_records", "entra_roles", "okta_users", "saved_direct"])]
+            requires = "profile", group = "comparison", conflicts_with_all = ["all", "show_records"])]
         entra_groups: Vec<PathBuf>,
         /// Cross-check direct Okta users, linked app accounts and one mapped profile attribute.
         #[arg(long, num_args = 2, value_names = ["MAP_TOML", "REPORT_JSON"], action = clap::ArgAction::Set,
-            requires = "profile", conflicts_with_all = ["all", "show_records", "entra_roles"])]
+            requires = "profile", group = "comparison", conflicts_with_all = ["all", "show_records"])]
         okta_users: Vec<PathBuf>,
+        /// Cross-check dedicated Okta assignment groups, members and linked app accounts.
+        #[arg(long, num_args = 2, value_names = ["MAP_TOML", "REPORT_JSON"], action = clap::ArgAction::Set,
+            requires = "profile", group = "comparison", conflicts_with_all = ["all", "show_records"])]
+        okta_groups: Vec<PathBuf>,
         /// Diagnose the pinned map and report configured in this profile's direct_check.
-        #[arg(long, requires = "profile", conflicts_with_all = ["all", "show_records", "entra_roles", "okta_users"])]
+        #[arg(long, requires = "profile", group = "comparison", conflicts_with_all = ["all", "show_records"])]
         saved_direct: bool,
-        /// Diagnose the pinned role map and Entra report configured in this profile's group_check.
-        #[arg(long, requires = "profile", conflicts_with_all = ["all", "show_records", "entra_roles", "entra_groups", "okta_users", "saved_direct"])]
+        /// Diagnose the pinned map and Entra or Okta report in this profile's group_check.
+        #[arg(long, requires = "profile", group = "comparison", conflicts_with_all = ["all", "show_records"])]
         saved_groups: bool,
     },
     /// Update a saved subscription in a terminal, retaining a private backup.
@@ -2125,7 +2129,8 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         if profile.group_check.is_some() {
             writeln!(
                 ui.out,
-                "  Entra group check required: reviewed role map and same-day group report. Run `app ownership {key} --saved-groups` for counts."
+                "  {:?} group check required: reviewed map and same-day group report. Run `app ownership {key} --saved-groups` for counts.",
+                p.owner
             )?;
         }
         if profile.grants.as_ref().is_some_and(GrantSource::bound) {
@@ -2494,6 +2499,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             entra_roles,
             entra_groups,
             okta_users,
+            okta_groups,
             saved_direct,
             saved_groups,
             all,
@@ -2503,17 +2509,21 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     entra_roles.as_slice(),
                     entra_groups.as_slice(),
                     okta_users.as_slice(),
+                    okta_groups.as_slice(),
                     saved_direct,
                     saved_groups,
                 ) {
-                    ([], [], [], true, false) => grants::Check::SavedDirect,
-                    ([], [], [], false, true) => grants::Check::SavedGroups,
-                    ([], [], [], false, false) => grants::Check::Owners(*show_records),
-                    ([map, report], [], [], false, false) => grants::Check::Entra(map, report),
-                    ([], [map, report], [], false, false) => {
+                    ([], [], [], [], true, false) => grants::Check::SavedDirect,
+                    ([], [], [], [], false, true) => grants::Check::SavedGroups,
+                    ([], [], [], [], false, false) => grants::Check::Owners(*show_records),
+                    ([map, report], [], [], [], false, false) => grants::Check::Entra(map, report),
+                    ([], [map, report], [], [], false, false) => {
                         grants::Check::EntraGroups(map, report)
                     }
-                    ([], [], [map, report], false, false) => grants::Check::Okta(map, report),
+                    ([], [], [map, report], [], false, false) => grants::Check::Okta(map, report),
+                    ([], [], [], [map, report], false, false) => {
+                        grants::Check::OktaGroups(map, report)
+                    }
                     _ => return Err("provide one map and one report for a single directory".into()),
                 };
                 return ownership(ui, key, csv.as_deref(), *as_of, *json, check);
@@ -2524,6 +2534,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 || !entra_roles.is_empty()
                 || !entra_groups.is_empty()
                 || !okta_users.is_empty()
+                || !okta_groups.is_empty()
             {
                 return Err("choose one profile for directory comparisons".into());
             }
@@ -3190,7 +3201,11 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             }
             "16" | "19" => invoices::guided(ui, choice == "19")?,
             "20" => {
-                let key = ui.prompt("Profile with independent grants, * for all, :saved for direct checks, :saved-groups for group checks, :entra, :entra-groups or :okta for separate files (Enter to cancel):")?;
+                writeln!(
+                    ui.out,
+                    "  Saved checks: :saved (direct) or :saved-groups (groups)\n  Separate files: :entra, :entra-groups, :okta or :okta-groups"
+                )?;
+                let key = ui.prompt("Profile with independent grants, * for all, or a check above (Enter to cancel):")?;
                 if matches!(key.as_str(), ":saved" | ":saved-groups") {
                     let check = if key == ":saved" {
                         grants::Check::SavedDirect
@@ -3202,8 +3217,18 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                     if !profile.is_empty() {
                         let _ = ownership(ui, &profile, None, None, false, check)?;
                     }
-                } else if matches!(key.as_str(), ":entra" | ":entra-groups" | ":okta") {
-                    let prompts = if key == ":entra-groups" {
+                } else if matches!(
+                    key.as_str(),
+                    ":entra" | ":entra-groups" | ":okta" | ":okta-groups"
+                ) {
+                    let prompts = if key == ":okta-groups" {
+                        ui.step("Dedicated static Okta groups only. Include all assignments, members and linked app users. Enter cancels.")?;
+                        [
+                            "Profile key:",
+                            "Reviewed Okta profile map TOML:",
+                            "Complete Okta groups JSON:",
+                        ]
+                    } else if key == ":entra-groups" {
                         ui.step("Dedicated static Entra groups only. Include all app assignments and direct members. Enter cancels.")?;
                         [
                             "Profile key:",
@@ -3230,6 +3255,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                         let check = match key.as_str() {
                             ":entra" => grants::Check::Entra(map, report),
                             ":entra-groups" => grants::Check::EntraGroups(map, report),
+                            ":okta-groups" => grants::Check::OktaGroups(map, report),
                             _ => grants::Check::Okta(map, report),
                         };
                         let _ = ownership(ui, &profile, None, None, false, check)?;
@@ -4122,7 +4148,20 @@ fn ownership(
             let counts = profile.compare_saved_groups(&grants, inventory, |path, limit| {
                 exports.dependency(path, Some(limit), None)
             })?;
-            return grants::Comparison::EntraGroups(counts).show(ui, &profile, date, json);
+            return grants::Comparison::from(counts).show(ui, &profile, date, json);
+        }
+        grants::Check::OktaGroups(mapping, report) => {
+            let mapping = super::managed::read_artifact(mapping, "Okta profile map", 1)?;
+            profile.check_group_map(&mapping)?;
+            let counts = grants.compare_okta_groups(
+                profile.scope(),
+                inventory,
+                policy,
+                date,
+                &mapping,
+                &super::managed::read_artifact(report, "Okta groups", 16)?,
+            )?;
+            return grants::Comparison::OktaGroups(counts).show(ui, &profile, date, json);
         }
         grants::Check::EntraGroups(mapping, report) => {
             let mapping = super::managed::read_artifact(mapping, "Entra role map", 1)?;

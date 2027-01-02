@@ -15,7 +15,7 @@ use super::{Profile, ROOT, Result, Terminal, path, profile_keys};
 use crate::apps::evidence::Owner;
 use crate::apps::grants::{
     Authorities, DirectComparison, EntraGroupComparison, EntraRoles, GrantRecord, Grants,
-    OktaUsers, Ownership, OwnershipRecords, Source, schema,
+    GroupComparison, OktaGroupComparison, OktaUsers, Ownership, OwnershipRecords, Source, schema,
 };
 use crate::apps::portfolio::document::ReviewId;
 
@@ -92,6 +92,7 @@ pub(super) enum Check<'a> {
     Entra(&'a Path, &'a Path),
     EntraGroups(&'a Path, &'a Path),
     Okta(&'a Path, &'a Path),
+    OktaGroups(&'a Path, &'a Path),
 }
 
 #[derive(Serialize)]
@@ -100,6 +101,7 @@ pub(super) enum Comparison {
     Entra(EntraRoles),
     EntraGroups(EntraGroupComparison),
     Okta(OktaUsers),
+    OktaGroups(OktaGroupComparison),
 }
 
 impl From<DirectComparison> for Comparison {
@@ -107,6 +109,15 @@ impl From<DirectComparison> for Comparison {
         match value {
             DirectComparison::Entra(c) => Self::Entra(c),
             DirectComparison::Okta(c) => Self::Okta(c),
+        }
+    }
+}
+
+impl From<GroupComparison> for Comparison {
+    fn from(value: GroupComparison) -> Self {
+        match value {
+            GroupComparison::Entra(c) => Self::EntraGroups(c),
+            GroupComparison::Okta(c) => Self::OktaGroups(c),
         }
     }
 }
@@ -133,6 +144,11 @@ impl Comparison {
             Self::Okta(c) => (
                 "okta_user_comparison",
                 "Direct Okta app users",
+                c.reconciled(),
+            ),
+            Self::OktaGroups(c) => (
+                "okta_group_comparison",
+                "Okta group assignments",
                 c.reconciled(),
             ),
         };
@@ -171,11 +187,24 @@ impl Comparison {
                     "{} matched | {} different account | {} different tier | {} missing from Okta | {} unexpected in Okta",
                     c.matched, c.different_account, c.different_tier, c.missing, c.unexpected
                 )?,
+                Self::OktaGroups(c) => writeln!(
+                    ui.out,
+                    "{} matched | {} different account | {} different group | {} different tier | {} missing users | {} unexpected users | {} missing groups | {} unexpected groups",
+                    c.matched,
+                    c.different_account,
+                    c.different_group,
+                    c.different_tier,
+                    c.missing,
+                    c.unexpected,
+                    c.missing_groups,
+                    c.unexpected_groups
+                )?,
             }
             let (delay, comparison) = match self {
                 Self::Entra(_) => ("replication", "Role comparison"),
                 Self::EntraGroups(_) => ("replication", "Group and role comparison"),
                 Self::Okta(_) => ("synchronization", "Account and tier comparison"),
+                Self::OktaGroups(_) => ("synchronization", "Group, account and tier comparison"),
             };
             if !reconciled {
                 writeln!(

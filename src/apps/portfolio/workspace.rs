@@ -20,7 +20,8 @@ use crate::apps::{
     ConnectorComparison, ConnectorInput, Profile, Source, SourceKind,
     evidence::Policy,
     grants::{
-        Authorities, DirectComparison, EntraGroupComparison, EntraRoles, Grants, OktaUsers, schema,
+        Authorities, DirectComparison, EntraGroupComparison, EntraRoles, Grants, GroupComparison,
+        OktaGroupComparison, OktaUsers, schema,
     },
     valid_key,
 };
@@ -338,6 +339,28 @@ impl<'a> Workspace<'a> {
         )
     }
 
+    /// Check [Okta group assignments](Grants::compare_okta_groups) and linked
+    /// accounts. The same scope and freshness requirements as
+    /// [`Self::compare_okta_users`] apply. A group report cannot replace a direct check.
+    pub fn compare_okta_groups(
+        &self,
+        key: &str,
+        today: Date,
+        mapping_toml: &[u8],
+        report_json: &[u8],
+    ) -> Result<OktaGroupComparison, &'static str> {
+        let inputs = self.directory_inputs(key, today)?;
+        inputs.profile.check_group_map(mapping_toml)?;
+        inputs.grants.compare_okta_groups(
+            inputs.profile.scope(),
+            inputs.inventory,
+            inputs.policy,
+            inputs.grants.date,
+            mapping_toml,
+            report_json,
+        )
+    }
+
     /// Diagnose the exact map and report required by a saved `direct_check`.
     /// Like [`Self::compare_entra_roles`], check all grant sources. Disagreement
     /// returns counts; absent settings, invalid evidence or a bad pin return an error.
@@ -360,6 +383,20 @@ impl<'a> Workspace<'a> {
         key: &str,
         today: Date,
     ) -> Result<EntraGroupComparison, &'static str> {
+        match self.compare_saved_group_assignments(key, today)? {
+            GroupComparison::Entra(counts) => Ok(counts),
+            GroupComparison::Okta(_) => Err("use compare_saved_group_assignments for Okta"),
+        }
+    }
+
+    /// Diagnose the configured `group_check` for either Entra or Okta. Like
+    /// [`Self::compare_saved_direct`], return counts even when disagreement
+    /// blocks an audit. Supply all profiles, inventories and grant exports.
+    pub fn compare_saved_group_assignments(
+        &self,
+        key: &str,
+        today: Date,
+    ) -> Result<GroupComparison, &'static str> {
         let inputs = self.directory_inputs(key, today)?;
         inputs
             .profile

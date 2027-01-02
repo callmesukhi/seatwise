@@ -278,14 +278,19 @@ def check_entra_roles(directory, run, guide):
     (directory / "seatwise.d/art.toml").unlink()
 
 
+def write_group_example(directory, guide, provider, key, assignments):
+    example = guide.split(f"### Compare {provider} assignment groups\n", 1)[1].split("\n### ", 1)[0]
+    roles, members = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
+    (directory / assignments).write_text(roles, encoding="ascii")
+    (directory / f"{key}-members.csv").write_text(members, encoding="ascii")
+    report = directory / f"{key}-groups.json"
+    report.write_text(example.split("```json\n", 1)[1].split("```", 1)[0], encoding="ascii")
+    return report
+
+
 def check_entra_groups(directory, run, guide):
     write_direct_example(directory, guide, "Entra app roles", "art", "art-roles.csv", "art-graph.json")
-    example = guide.split("### Compare Entra assignment groups\n", 1)[1].split("\n### ", 1)[0]
-    roles, members = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
-    (directory / "art-roles.csv").write_text(roles, encoding="ascii")
-    (directory / "art-members.csv").write_text(members, encoding="ascii")
-    report = directory / "art-groups.json"
-    report.write_text(example.split("```json\n", 1)[1].split("```", 1)[0], encoding="ascii")
+    report = write_group_example(directory, guide, "Entra", "art", "art-roles.csv")
     args = ("app", "ownership", "art", "--entra-groups", "art-map.toml", report.name, "--json")
     expected = {"matched": 2, "different_group": 0, "different_role": 0, "missing": 0,
                 "unexpected": 0, "missing_groups": 0, "unexpected_groups": 0}
@@ -347,6 +352,38 @@ def check_okta_users(directory, run, guide):
     first["syncState"] = "OUT_OF_SYNC"
     path.write_bytes(json.dumps(report).encode("ascii"))
     run(*args, expected=1)
+    (directory / "seatwise.d/desk.toml").unlink()
+
+
+def check_okta_groups(directory, run, guide):
+    write_direct_example(directory, guide, "Okta app users", "desk", "desk-grants.csv", "desk-users.json")
+    path = write_group_example(directory, guide, "Okta", "desk", "desk-grants.csv")
+    args = ("app", "ownership", "desk", "--okta-groups", "desk-map.toml", path.name, "--json")
+    expected = {"matched": 2, "different_account": 0, "different_group": 0, "different_tier": 0,
+                "missing": 0, "unexpected": 0, "missing_groups": 0, "unexpected_groups": 0}
+    output = run(*args)
+    result = json.loads(output)
+    if result["kind"] != "okta_group_comparison" or not result["reconciled"] or result["counts"] != expected:
+        raise SystemExit("Expected two independently matched Okta group members")
+    require_directory_evidence(directory, run, "desk", path.name, "group_check")
+    saved = ("app", "ownership", "desk", "--saved-groups", "--json")
+    if run(*saved) != output:
+        raise SystemExit("Saved and explicit Okta group comparisons disagree")
+    report = json.loads(path.read_bytes())
+    first, second = report["users"]["pages"][0]["value"]
+    first["externalId"], second["externalId"] = second["externalId"], first["externalId"]
+    path.write_bytes(json.dumps(report).encode("ascii"))
+    drift = run(*args, expected=3)
+    if run(*saved, expected=3) != drift or json.loads(drift)["counts"] != dict(expected, matched=0, different_account=2):
+        raise SystemExit("Missed swapped accounts for Okta group members")
+    if any(private in output + drift for private in ("@", "desk-1", "00uExample", "00gExample", "desk42", "Professional", "okta.com")):
+        raise SystemExit("Disclosed Okta group evidence")
+    run("audit", "--app", "desk", "--export", "blocked-groups.json", expected=1)
+    if (directory / "blocked-groups.json").exists():
+        raise SystemExit("Unexpected report for unreconciled Okta groups")
+    report["groups"][0]["pages"][0]["value"][0]["rules"] = ["rule"]
+    path.write_bytes(json.dumps(report).encode("ascii"))
+    run(*saved, expected=1)
     (directory / "seatwise.d/desk.toml").unlink()
 
 
@@ -705,6 +742,7 @@ def check_evidence(directory, binary, run):
     check_entra_roles(directory, run, guide)
     check_entra_groups(directory, run, guide)
     check_okta_users(directory, run, guide)
+    check_okta_groups(directory, run, guide)
     schema = json.loads(run("app", "grant-formats", "--json"))
     if schema["format"] != "grants-v1" or "attribute" not in schema["flat_routes"]["okta"]:
         raise SystemExit("Missing offline assignment connector contract")

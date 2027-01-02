@@ -1,4 +1,7 @@
-//! Compare direct Okta app users with independent directory and application inventories.
+//! Compare Okta app users with independent directory and application inventories.
+
+mod groups;
+pub use groups::OktaGroupComparison;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -116,37 +119,45 @@ fn attribute<'de, D: de::Deserializer<'de>>(d: D) -> Result<(String, String), D:
 }
 
 impl Export {
-    fn users(
-        bytes: &[u8],
-        map: &Mapping,
-        date: Date,
-    ) -> Result<BTreeMap<String, AppUser>, &'static str> {
+    fn named(raw: &serde_json::Value) -> bool {
+        raw["app"].is_object() && direct::named_pages(raw)
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
         let raw: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
-        if !raw["app"].is_object() || !direct::named_pages(&raw) {
+        if !Self::named(&raw) {
             return Err(INVALID);
         }
         drop(raw);
-        let export: Self = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
-        if export.kind != "okta_app_users"
-            || export.version != 1
-            || !export.complete
-            || export.as_of != date.to_string()
-            || export.domain != map.domain
-            || export.app.id != map.app_id
-            || export.app.status != "ACTIVE"
-            || export.pages.iter().any(|page| page.value.len() > 500)
+        serde_json::from_slice(bytes).map_err(|_| INVALID)
+    }
+
+    fn users(
+        self,
+        map: &Mapping,
+        date: Date,
+        scope: &str,
+    ) -> Result<BTreeMap<String, AppUser>, &'static str> {
+        if self.kind != "okta_app_users"
+            || self.version != 1
+            || !self.complete
+            || self.as_of != date.to_string()
+            || self.domain != map.domain
+            || self.app.id != map.app_id
+            || self.app.status != "ACTIVE"
+            || self.pages.iter().any(|page| page.value.len() > 500)
         {
             return Err(INVALID);
         }
         let values: BTreeSet<_> = map.tiers.values().collect();
         let mut users = BTreeMap::new();
-        for user in direct::records(export.pages, export.total).ok_or(INVALID)? {
-            if user.scope != "USER"
+        for user in direct::records(self.pages, self.total).ok_or(INVALID)? {
+            if user.scope != scope
                 || !matches!(user.status.as_str(), "ACTIVE" | "PROVISIONED")
                 || user.sync_state != "SYNCHRONIZED"
             {
                 return Err(
-                    "expected synchronized direct Okta app users with ACTIVE or PROVISIONED status",
+                    "check Okta assignment scope, synchronization and ACTIVE or PROVISIONED status",
                 );
             }
             if user.profile.0 != map.attribute || !values.contains(&user.profile.1) {
@@ -214,7 +225,7 @@ impl Grants {
             (Owner::Okta, GrantKind::Direct),
             &map.domain,
         )?;
-        let mut observed = Export::users(report_json, &map, date)?;
+        let mut observed = Export::parse(report_json)?.users(&map, date, "USER")?;
         let mut result = OktaUsers::default();
         for (row, subject) in rows {
             if !valid_okta_id(&subject.user_id, "00u") {

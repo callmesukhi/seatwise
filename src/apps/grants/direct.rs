@@ -8,8 +8,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    EntraGroupComparison, EntraRoles, Finding, GrantKind, Grants, OktaUsers, Owner, Policy, Scope,
-    Source, Subject, distinct_ids, valid_user_id,
+    EntraGroupComparison, EntraRoles, Finding, GrantKind, Grants, OktaGroupComparison, OktaUsers,
+    Owner, Policy, Scope, Source, Subject, distinct_ids, valid_user_id,
 };
 use crate::apps::{Profile, collector::identities};
 
@@ -43,6 +43,27 @@ impl DirectComparison {
     }
 }
 
+/// Aggregate results for the configured provider's dedicated assignment groups.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum GroupComparison {
+    /// Microsoft Entra app roles and direct members.
+    Entra(EntraGroupComparison),
+    /// Okta group profiles, members and downstream account links.
+    Okta(OktaGroupComparison),
+}
+
+impl GroupComparison {
+    /// All supplied users and groups agree. This does not authorize a change.
+    pub fn reconciled(&self) -> bool {
+        match self {
+            Self::Entra(c) => c.reconciled(),
+            Self::Okta(c) => c.reconciled(),
+        }
+    }
+}
+
 pub(super) fn supports(application: &str) -> bool {
     !matches!(
         application,
@@ -59,26 +80,13 @@ impl DirectoryCheck {
             .map_err(serde::de::Error::custom)
     }
 
-    fn eligible(profile: &Profile) -> bool {
+    pub(crate) fn eligible(profile: &Profile) -> bool {
         profile.account.is_some()
             && supports(&profile.application)
             && matches!(profile.grants, Some(Source::Directory { .. }))
             && profile.policy.as_ref().is_some_and(|p| {
                 matches!(p.owner, Owner::Okta | Owner::Entra) && !p.licenses.is_empty()
             })
-    }
-
-    pub(crate) fn direct_eligible(profile: &Profile) -> bool {
-        profile.group_check.is_none() && Self::eligible(profile)
-    }
-
-    pub(crate) fn group_eligible(profile: &Profile) -> bool {
-        profile.direct_check.is_none()
-            && Self::eligible(profile)
-            && profile
-                .policy
-                .as_ref()
-                .is_some_and(|p| p.owner == Owner::Entra)
     }
 
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
@@ -158,7 +166,7 @@ impl Profile {
                 .reconciled()
         {
             return Err(
-                "Entra groups disagree; run `seatwise app ownership PROFILE --saved-groups` to compare the saved evidence",
+                "assignment groups disagree; run `seatwise app ownership PROFILE --saved-groups` to compare the saved evidence",
             );
         }
         Ok(())
@@ -192,20 +200,22 @@ impl Profile {
         grants: &Grants,
         inventory: impl Read,
         read: impl FnMut(&Path, u64) -> Result<B, &'static str>,
-    ) -> Result<EntraGroupComparison, &'static str> {
+    ) -> Result<GroupComparison, &'static str> {
         let check = self.group_check.as_ref().ok_or(
-            "no saved Entra group check; configure it with `seatwise app edit PROFILE` setting 19",
+            "no saved group check; configure it with `seatwise app edit PROFILE` setting 19",
         )?;
         let policy = self.policy.as_ref().ok_or("expected a mapped policy")?;
         let (map, report) = check.inputs(read)?;
-        grants.compare_entra_groups(
-            self.scope(),
-            inventory,
-            policy,
-            grants.date,
-            map.as_ref(),
-            report.as_ref(),
-        )
+        let (map, report) = (map.as_ref(), report.as_ref());
+        match policy.owner {
+            Owner::Entra => grants
+                .compare_entra_groups(self.scope(), inventory, policy, grants.date, map, report)
+                .map(GroupComparison::Entra),
+            Owner::Okta => grants
+                .compare_okta_groups(self.scope(), inventory, policy, grants.date, map, report)
+                .map(GroupComparison::Okta),
+            _ => Err("unsupported group assignment owner"),
+        }
     }
 }
 
@@ -260,6 +270,9 @@ impl Grants {
             }
             (Owner::Okta, GrantKind::Direct) => {
                 "reconcile one direct Okta directory assignment per person, including protected users"
+            }
+            (Owner::Okta, GrantKind::Group) => {
+                "reconcile one dedicated Okta group per person, including protected users"
             }
             _ => return Err("unsupported directory assignment comparison"),
         };

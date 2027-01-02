@@ -932,6 +932,69 @@ Run `seatwise app ownership desk --okta-users desk-map.toml desk-users.json --js
 
 Incomplete pages, pages over 500 users, conflicting IDs, unknown tiers, extra fields, unreconciled grants or an inactive application stop the check (exit 1). Every app user must be `ACTIVE` or `PROVISIONED`, with `scope = USER`, `syncState = SYNCHRONIZED` and a linked `externalId`. Do not filter out exceptions. Neither status proves effective access. Agreement cannot prove the grant was never replaced, rule out omitted dependencies or authorize changes. This comparison does not change the audit or contact Okta.
 
+### Compare Okta assignment groups
+
+Use this offline check when a single group profile sets a person's tier and Okta links each app user to a stable downstream account. A matching CSV grant alone cannot tell you whether Okta provisioned the right account. This is not for mixed direct and group assignments, Figma, Microsoft 365 licensing or SSO without provisioning.
+
+Reuse `seatwise.d/desk.toml`, `desk.csv` and the independently reviewed `desk-map.toml` from the [direct Okta example](#compare-direct-okta-app-users). Replace `desk-grants.csv` and `desk-members.csv` with the group exports below. Use the actual Okta group ID as `grant_id`. Keep one dedicated group per tier, one direct membership per person and every dependency, including those outside this application.
+
+```csv
+as_of,authority_id,grant_id,owner,kind,application,workspace,license
+2026-12-20,seatwise-example.okta.com,00gExamplePro,okta,group,custom,desk,pro
+2026-12-20,seatwise-example.okta.com,00gExampleBasic,okta,group,custom,desk,basic
+```
+
+```csv
+as_of,authority_id,grant_id,user_id,email,inherited
+2026-12-20,seatwise-example.okta.com,00gExamplePro,00uExampleA,rio@example.com,false
+2026-12-20,seatwise-example.okta.com,00gExampleBasic,00uExampleB,ani@example.com,false
+```
+
+Collect independent evidence on the same UTC day. Use approved read permissions with visibility into the complete population. Never include tokens, pagination URLs, full profiles or unrelated identifiers. On **every** list follow the opaque `Link` header's `next` relation until absent. Do not filter. For paged fields set `has_more` from that header and check totals independently.
+
+1. With `okta.apps.read`, collect the [app and its users](#compare-direct-okta-app-users) in `users`. Require `scope = GROUP`, a linked `externalId`, synchronized status and the mapped profile value. Collect [app group assignments](https://developer.okta.com/docs/api/openapi/okta-management/management/tags/applicationgroups/other/listapplicationgroupassignments) separately in `pages` (up to 200 per page). Keep each ID, distinct priority and the single tier attribute. Overlap can change which profile wins. Seatwise rejects it rather than guessing from priority.
+2. With `okta.groups.read`, confirm each group is an `OKTA_GROUP`. Record all [assigned app IDs](https://developer.okta.com/docs/api/openapi/okta-management/management/tags/group/other/listassignedapplicationsforgroup) in `apps` and all [members](https://developer.okta.com/docs/api/openapi/okta-management/management/tags/group/other/listgroupusers) in the group's `pages` (use `limit=200`). Require active users. Check [rules for each membership](https://developer.okta.com/docs/api/openapi/okta-management/management/tags/group/other/listgrouprulesforuseringroup). An empty result alone does not establish manual control.
+3. Check [all org rules](https://developer.okta.com/docs/api/openapi/okta-management/management/tags/grouprule/other/listgrouprules), including inactive rules, for references and targets. Inspect [admin roles](https://developer.okta.com/docs/api/openapi/okta-management/management/tags/roleassignmentbgroup/other/listgroupassignedroles) with `okta.roles.read` and [Group Push mappings](https://developer.okta.com/docs/api/openapi/okta-management/management/tags/grouppushmapping/other/listgrouppushmappings) with `okta.apps.read` and `okta.groups.read`. Record empty `rules`, `roles` and `push_mappings` lists **only** after verifying there are no relevant entries. Confirm no external automation, shared access or other dependencies before declaring `dedicated`. Stop if any check is unavailable or uncertain.
+
+Save the minimized Seatwise `okta_groups` v1 envelope as `desk-groups.json` (16 MiB maximum). Each `complete` covers all data in that section, including dependencies. The nested app users, group assignments and group memberships must agree internally.
+
+```json
+{
+  "kind":"okta_groups","version":1,"as_of":"2026-12-20",
+  "domain":"seatwise-example.okta.com","app_id":"0oaExampleDesk",
+  "users":{
+    "kind":"okta_app_users","version":1,"as_of":"2026-12-20",
+    "domain":"seatwise-example.okta.com","app":{"id":"0oaExampleDesk","status":"ACTIVE"},
+    "complete":true,"total":2,
+    "pages":[{"has_more":false,"value":[
+      {"id":"00uExampleB","externalId":"desk-2","scope":"GROUP","status":"PROVISIONED","syncState":"SYNCHRONIZED","profile":{"licenseTier":"Basic"}},
+      {"id":"00uExampleA","externalId":"desk-1","scope":"GROUP","status":"ACTIVE","syncState":"SYNCHRONIZED","profile":{"licenseTier":"Professional"}}
+    ]}]
+  },
+  "complete":true,"total":2,
+  "pages":[
+    {"has_more":true,"value":[{"id":"00gExampleBasic","priority":1,"profile":{"licenseTier":"Basic"}}]},
+    {"has_more":false,"value":[{"id":"00gExamplePro","priority":0,"profile":{"licenseTier":"Professional"}}]}
+  ],
+  "groups":[
+    {
+      "id":"00gExamplePro","type":"OKTA_GROUP","apps":["0oaExampleDesk"],
+      "roles":[],"rules":[],"push_mappings":[],"dedicated":true,"complete":true,"total":1,
+      "pages":[{"has_more":false,"value":[{"id":"00uExampleA","status":"ACTIVE","rules":[]}]}]
+    },
+    {
+      "id":"00gExampleBasic","type":"OKTA_GROUP","apps":["0oaExampleDesk"],
+      "roles":[],"rules":[],"push_mappings":[],"dedicated":true,"complete":true,"total":1,
+      "pages":[{"has_more":false,"value":[{"id":"00uExampleB","status":"ACTIVE","rules":[]}]}]
+    }
+  ]
+}
+```
+
+Run `seatwise app ownership desk --okta-groups desk-map.toml desk-groups.json --json` or choose **20** then `:okta-groups`. Both people match. Swap only the `externalId` values: `okta_group_comparison` v1 reports two `different_account` results and exits 3. Each person counts once: changed account takes precedence over changed group, then changed tier. Missing and unexpected users and groups are relative to the directory CSVs. An extra empty group also blocks agreement. An inconsistent report, duplicate membership, unfinished page or unsafe dependency fails without counts (exit 1).
+
+To require agreement on every audit, run `seatwise app edit desk`, choose **19**, then supply `desk-map.toml`, its independently reviewed SHA-256 and `desk-groups.json`. The same [group_check settings and review binding](#require-entra-group-evidence-for-audits) apply. Diagnose with `seatwise app ownership desk --saved-groups --json` or **20** then `:saved-groups`. Never combine `direct_check` and `group_check`. Seatwise cannot authenticate these files, prove isolation or effective access, or detect omitted dependencies. It does not contact Okta or modify memberships.
+
 ### Require direct IdP evidence for audits
 
 By default the direct Entra and Okta comparisons are separate diagnostics. To stop an audit when a linked account, assignment or tier disagrees, use `seatwise app edit PROFILE`, setting **18**. This option requires a mapped account, license rules, separate directory assignments and memberships, and `owner = "okta"` or `"entra"`. Use it only when every person has a direct assignment under the same authority. It is not for Figma, Microsoft 365 licensing or groups.

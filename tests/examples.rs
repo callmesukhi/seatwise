@@ -9428,6 +9428,7 @@ const DIRECT_EXAMPLE: &str = "### Verify a direct IdP downgrade";
 const ENTRA_EXAMPLE: &str = "### Compare direct Entra app roles";
 const ENTRA_GROUPS: &str = "### Compare Entra assignment groups";
 const OKTA_EXAMPLE: &str = "### Compare direct Okta app users";
+const OKTA_GROUPS: &str = "### Compare Okta assignment groups";
 
 fn group_csvs() -> [&'static str; 5] {
     directory_csvs(GROUP_EXAMPLE)
@@ -9818,6 +9819,230 @@ fn okta_comparison(
 }
 
 #[test]
+fn okta_groups_correlate_accounts_profiles_and_member_ids_independently() {
+    use serde_json::{Value, json};
+    let day = jiff::civil::date(2026, 12, 20);
+    let [people, _, _] = directory_csvs(OKTA_EXAMPLE);
+    let [grants, members] = directory_csvs(OKTA_GROUPS);
+    let map = documented_block("Save `desk-map.toml`", "```toml");
+    let report = documented_block(OKTA_GROUPS, "```json");
+    let original = documented_block(OKTA_EXAMPLE, "```toml");
+    let host = workspace(&[
+        ("seatwise.d/desk.toml", original),
+        ("desk.csv", people),
+        ("desk-grants.csv", grants),
+        ("desk-members.csv", members),
+    ])
+    .unwrap();
+    let check = |text: &str| {
+        host.compare_okta_groups("desk", day, map.as_bytes(), text.as_bytes())
+            .unwrap()
+    };
+    let counts = check(report);
+    assert!(counts.reconciled());
+    assert_eq!(counts.matched, 2);
+    let counts = check(&report.replace("00uExampleB", "00uExampleC"));
+    assert_eq!(
+        (counts.matched, counts.missing, counts.unexpected),
+        (1, 1, 1)
+    );
+    let replacement = report.replace("00gExampleBasic", "00gOther");
+    let counts = check(&replacement);
+    assert_eq!(
+        (
+            counts.different_group,
+            counts.missing_groups,
+            counts.unexpected_groups
+        ),
+        (1, 1, 1)
+    );
+    let changed = report.replace("\"Basic\"", "\"Professional\"");
+    let counts = check(&changed);
+    assert_eq!((counts.matched, counts.different_tier), (1, 1));
+    let counts = check(&changed.replace("desk-2", "other"));
+    assert_eq!((counts.different_account, counts.different_tier), (1, 0));
+    let mut data: Value = serde_json::from_str(report).unwrap();
+    let mut swapped = data.clone();
+    swapped["groups"][0]["pages"][0]["value"][0]["id"] = json!("00uExampleB");
+    swapped["groups"][1]["pages"][0]["value"][0]["id"] = json!("00uExampleA");
+    let profiles = &mut swapped["users"]["pages"][0]["value"];
+    profiles[0]["profile"]["licenseTier"] = json!("Professional");
+    profiles[1]["profile"]["licenseTier"] = json!("Basic");
+    let counts = check(&swapped.to_string());
+    assert_eq!(
+        (
+            counts.matched,
+            counts.different_group,
+            counts.different_tier
+        ),
+        (0, 2, 0)
+    );
+    let mut extra = data["groups"][0].clone();
+    extra["id"] = json!("00gExtra");
+    extra["total"] = json!(0);
+    extra["pages"][0]["value"] = json!([]);
+    data["groups"].as_array_mut().unwrap().push(extra);
+    data["total"] = json!(3);
+    data["pages"][1]["value"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"00gExtra","priority":2,"profile":{"licenseTier":"Basic"}
+        }));
+    let counts = check(&data.to_string());
+    assert_eq!((counts.matched, counts.unexpected_groups), (2, 1));
+    assert!(!counts.reconciled());
+}
+
+#[test]
+fn okta_groups_reject_shared_incomplete_or_contradictory_exports() {
+    use serde_json::{Value, json};
+    let day = jiff::civil::date(2026, 12, 20);
+    let [people, direct, personal] = directory_csvs(OKTA_EXAMPLE);
+    let [assignments, members] = directory_csvs(OKTA_GROUPS);
+    let map = documented_block("Save `desk-map.toml`", "```toml");
+    let report = documented_block(OKTA_GROUPS, "```json");
+    let original = documented_block(OKTA_EXAMPLE, "```toml");
+    let compare = |text: &str, grants: &str, members: &str| {
+        workspace(&[
+            ("seatwise.d/desk.toml", original),
+            ("desk.csv", people),
+            ("desk-grants.csv", grants),
+            ("desk-members.csv", members),
+        ])
+        .unwrap()
+        .compare_okta_groups("desk", day, map.as_bytes(), text.as_bytes())
+    };
+    assert!(compare(report, direct, personal).is_err());
+    let data: Value = serde_json::from_str(report).unwrap();
+    for (pointer, replacement) in [
+        ("/app_id", json!("0oaOther")),
+        ("/domain", json!("elsewhere.okta.com")),
+        ("/as_of", json!("2026-12-19")),
+        ("/users/as_of", json!("2026-12-19")),
+        ("/users/app/id", json!("0oaOther")),
+        ("/users/pages/0/value/0/scope", json!("USER")),
+        ("/users/pages/0/value/0/syncState", json!("OUT_OF_SYNC")),
+        ("/users/pages/0/value/0/externalId", json!("desk-1")),
+        (
+            "/users/pages/0/value/0/profile/licenseTier",
+            json!("Professional"),
+        ),
+        ("/complete", json!(false)),
+        ("/total", json!(1)),
+        ("/pages/0/has_more", json!(false)),
+        ("/pages/0/value/0/priority", json!(0)),
+        ("/pages/0/value/0/id", json!("00gExamplePro")),
+        (
+            "/pages/0/value/0/profile",
+            json!({"licenseTier":"Basic","admin":false}),
+        ),
+        ("/groups/0/id", json!("00gExampleBasic")),
+        ("/groups/0/type", json!("APP_GROUP")),
+        ("/groups/0/dedicated", json!(false)),
+        ("/groups/0/complete", json!(false)),
+        ("/groups/0/total", json!(2)),
+        ("/groups/0/apps", json!(["0oaExampleDesk", "0oaOther"])),
+        ("/groups/0/roles", json!(["role"])),
+        ("/groups/0/rules", json!(["rule"])),
+        ("/groups/0/push_mappings", json!(["push"])),
+        ("/groups/0/pages/0/has_more", json!(true)),
+        ("/groups/0/pages/0/value/0/status", json!("SUSPENDED")),
+        ("/groups/0/pages/0/value/0/rules", json!(["rule"])),
+        ("/groups/0/pages/0/value/0/id", json!("00uExtra")),
+        (
+            "/groups/0/pages/0/value/0",
+            json!(["00uExampleA", "ACTIVE", []]),
+        ),
+    ] {
+        let mut invalid = data.clone();
+        *invalid.pointer_mut(pointer).unwrap() = replacement;
+        assert!(
+            compare(&invalid.to_string(), assignments, members).is_err(),
+            "{pointer}"
+        );
+    }
+    let duplicate = report.replace("\"priority\":", "\"priority\":2,\"priority\":");
+    assert!(compare(&duplicate, assignments, members).is_err());
+    let overlap = report.replace("\"Basic\"", "\"Professional\"").replace(
+        "\"id\":\"00uExampleB\",\"status\":\"ACTIVE\"",
+        "\"id\":\"00uExampleA\",\"status\":\"ACTIVE\"",
+    );
+    assert!(compare(&overlap, assignments, members).is_err());
+    let mut partial = data;
+    partial["groups"].as_array_mut().unwrap().pop();
+    assert!(compare(&partial.to_string(), assignments, members).is_err());
+}
+
+#[test]
+fn saved_okta_groups_guard_every_inventory_and_preserve_separate_diagnostics() {
+    use seatwise::apps::grants::GroupComparison;
+    let day = jiff::civil::date(2026, 12, 20);
+    let [people, _, _] = directory_csvs(OKTA_EXAMPLE);
+    let [grants, members] = directory_csvs(OKTA_GROUPS);
+    let map = documented_block("Save `desk-map.toml`", "```toml");
+    let report = documented_block(OKTA_GROUPS, "```json");
+    let original = documented_block(OKTA_EXAMPLE, "```toml");
+    let profile = format!(
+        "{original}\n[group_check]\nmap='map.toml'\nmap_sha256='{}'\nreport='groups.json'",
+        digest(map)
+    );
+    let mut files = [
+        ("seatwise.d/desk.toml", profile.as_str()),
+        ("desk.csv", people),
+        ("desk-grants.csv", grants),
+        ("desk-members.csv", members),
+        ("map.toml", map),
+        ("groups.json", report),
+    ];
+    let good = workspace(&files).unwrap();
+    assert!(good.scheduled(day).is_ok());
+    assert!(
+        good.compare_saved_group_assignments("desk", day)
+            .unwrap()
+            .reconciled()
+    );
+    assert!(good.compare_saved_groups("desk", day).is_err());
+    assert!(
+        good.compare_okta_users("desk", day, map.as_bytes(), report.as_bytes())
+            .unwrap_err()
+            .contains("group_check")
+    );
+    assert!(
+        good.compare_okta_groups(
+            "desk",
+            day,
+            format!("{map}\n").as_bytes(),
+            report.as_bytes()
+        )
+        .is_err()
+    );
+    let swapped = report
+        .replace("desk-2", "other")
+        .replace("desk-1", "desk-2")
+        .replace("other", "desk-1");
+    files[5].1 = &swapped;
+    let drift = workspace(&files).unwrap();
+    let GroupComparison::Okta(counts) = drift.compare_saved_group_assignments("desk", day).unwrap()
+    else {
+        panic!("expected Okta group comparison");
+    };
+    assert_eq!((counts.matched, counts.different_account), (0, 2));
+    assert!(drift.ownership(day).is_err());
+    assert!(drift.scheduled(day).is_err());
+    assert!(drift.review(day).is_err());
+    assert!(
+        drift
+            .compare_okta_groups("desk", day, map.as_bytes(), report.as_bytes())
+            .unwrap()
+            .reconciled()
+    );
+    assert!(drift.audit(day).is_err());
+    files[0].1 = original;
+    assert!(workspace(&files[..4]).unwrap().scheduled(day).is_ok());
+}
+
+#[test]
 fn okta_users_match_by_directory_id_and_check_protected_account_before_tier() {
     let [people, grants, _] = directory_csvs(OKTA_EXAMPLE);
     let map = documented_block("Save `desk-map.toml`", "```toml");
@@ -10136,7 +10361,7 @@ fn saved_entra_groups_block_drift_and_bind_the_exact_review_inputs() {
     for invalid in [
         profile.replace(&pin, "bad"),
         profile.replace("map.toml", "groups.json"),
-        profile.replace("owner = \"entra\"", "owner = \"okta\""),
+        profile.replace("owner = \"entra\"", "owner = \"manual\""),
         format!("group_check=['map.toml','{pin}','groups.json']\n{original}"),
         format!(
             "{profile}\n[direct_check]\nmap='map.toml'\nmap_sha256='{pin}'\nreport='roles.json'"

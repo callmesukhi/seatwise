@@ -9607,6 +9607,7 @@ fn saved_directory_diagnostics_require_one_profile_and_no_other_comparison() {
         &["--all"],
         &["desk", "--show-records"],
         &["desk", "--okta-users", "map.toml", "report.json"],
+        &["desk", "--okta-groups", "map.toml", "report.json"],
         &["desk", "--entra-roles", "map.toml", "report.json"],
         &["desk", "--entra-groups", "map.toml", "report.json"],
         &["desk", "--csv", "pending.csv"],
@@ -9630,8 +9631,32 @@ fn saved_directory_diagnostics_require_one_profile_and_no_other_comparison() {
 
 #[test]
 fn linked_direct_evidence_binds_base_reviews_and_blocks_incomplete_schedules() {
+    check_linked_okta_evidence(false);
+}
+
+#[test]
+fn linked_okta_groups_bind_base_reviews_and_block_incomplete_schedules() {
+    check_linked_okta_evidence(true);
+}
+
+fn check_linked_okta_evidence(group: bool) {
     use serde_json::{Value, json};
-    let dir = Workspace::new("linked-direct");
+    let (kind, grant, diagnostic, error) = if group {
+        (
+            "group",
+            "00gExamplePro",
+            "--saved-groups",
+            "assignment groups disagree",
+        )
+    } else {
+        (
+            "direct",
+            "grant-a",
+            "--saved-direct",
+            "direct assignments disagree",
+        )
+    };
+    let dir = Workspace::new(&format!("linked-okta-{kind}"));
     let run = |args: &[&str]| run_in(&dir.0, args);
     let day = jiff::tz::TimeZone::UTC
         .to_datetime(jiff::Timestamp::now())
@@ -9647,7 +9672,7 @@ fn linked_direct_evidence_binds_base_reviews_and_blocks_incomplete_schedules() {
         "version=1\napplication='custom'\nworkspace='desk'\naccount='desk42'\ncsv='desk.csv'\nas_of='{day}'\n\
          grants={{assignments='roles.csv',memberships='members.csv'}}\n\
          [policy]\nowner='okta'\nlicenses.pro.inactive='review'\n\
-         [direct_check]\nmap='map.toml'\nmap_sha256='{}'\nreport='users.json'",
+         [{kind}_check]\nmap='map.toml'\nmap_sha256='{}'\nreport='users.json'",
         sha256(map.as_bytes())
     );
     let seats = "account,user_id,email,license,assigned_on,protected,last_active\n\
@@ -9657,11 +9682,11 @@ fn linked_direct_evidence_binds_base_reviews_and_blocks_incomplete_schedules() {
         desk42,u1,rio@example.com,pro,2020-01-01,true,desk-example.okta.com,00uExampleA,\n";
     let roles = format!(
         "as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
-        {day},desk-example.okta.com,grant-a,okta,direct,custom,desk,pro\n"
+        {day},desk-example.okta.com,{grant},okta,{kind},custom,desk,pro\n"
     );
     let members = format!(
         "as_of,authority_id,grant_id,user_id,email,inherited\n\
-        {day},desk-example.okta.com,grant-a,00uExampleA,rio@example.com,false\n"
+        {day},desk-example.okta.com,{grant},00uExampleA,rio@example.com,false\n"
     );
     let mut report = json!({
         "kind":"okta_app_users","version":1,"as_of":day.to_string(),"domain":"desk-example.okta.com",
@@ -9669,6 +9694,17 @@ fn linked_direct_evidence_binds_base_reviews_and_blocks_incomplete_schedules() {
         "pages":[{"has_more":false,"value":[{"id":"00uExampleA","externalId":"u1","scope":"USER",
             "status":"ACTIVE","syncState":"SYNCHRONIZED","profile":{"tier":"Pro"}}]}]
     });
+    if group {
+        report["pages"][0]["value"][0]["scope"] = json!("GROUP");
+        report = json!({
+            "kind":"okta_groups","version":1,"as_of":day.to_string(),"domain":"desk-example.okta.com",
+            "app_id":"0oaExampleDesk","complete":true,"total":1,"users":report,
+            "pages":[{"has_more":false,"value":[{"id":grant,"priority":1,"profile":{"tier":"Pro"}}]}],
+            "groups":[{"id":grant,"type":"OKTA_GROUP","apps":["0oaExampleDesk"],"roles":[],"rules":[],
+                "push_mappings":[],"dedicated":true,"complete":true,"total":1,
+                "pages":[{"has_more":false,"value":[{"id":"00uExampleA","status":"ACTIVE","rules":[]}]}]}]
+        });
+    }
     let original = report.to_string();
     let files = [
         ("seatwise.d/base.toml", base.as_str()),
@@ -9723,14 +9759,25 @@ fn linked_direct_evidence_binds_base_reviews_and_blocks_incomplete_schedules() {
     assert!(run(&["audit", "--app", "base"]).status.success());
     assert!(!preview().status.success());
 
-    let mut extra = report["pages"][0]["value"][0].clone();
+    let accounts = if group {
+        let members = &mut report["groups"][0];
+        members["total"] = json!(2);
+        members["pages"][0]["value"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"00uExampleB","status":"ACTIVE","rules":[]}));
+        &mut report["users"]
+    } else {
+        &mut report
+    };
+    let mut extra = accounts["pages"][0]["value"][0].clone();
     extra["id"] = json!("00uExampleB");
     extra["externalId"] = json!("u2");
-    report["pages"][0]["value"]
+    accounts["pages"][0]["value"]
         .as_array_mut()
         .unwrap()
         .push(extra);
-    report["total"] = json!(2);
+    accounts["total"] = json!(2);
     fs::write(path, report.to_string()).unwrap();
     for args in [
         &["audit", "--app", "base", "--export", "blocked.json"][..],
@@ -9746,7 +9793,7 @@ fn linked_direct_evidence_binds_base_reviews_and_blocks_incomplete_schedules() {
     ] {
         let blocked = run(args);
         assert_eq!(blocked.status.code(), Some(1));
-        assert!(text(&blocked.stderr).contains("direct assignments disagree"));
+        assert!(text(&blocked.stderr).contains(error));
         assert!(!dir.0.join("blocked.json").exists());
     }
     let check = run(&["app", "check", "--all", "--show-settings-pin", "--json"]);
@@ -9770,12 +9817,12 @@ fn linked_direct_evidence_binds_base_reviews_and_blocks_incomplete_schedules() {
         "app", "deliver", "desk", "--csv", "desk.csv", "--as-of", &day,
     ]);
     assert_eq!(refused.status.code(), Some(1));
-    assert!(text(&refused.stderr).contains("--saved-direct --csv"));
+    assert!(text(&refused.stderr).contains(&format!("{diagnostic} --csv")));
     let diagnostic = run(&[
         "app",
         "ownership",
         "desk",
-        "--saved-direct",
+        diagnostic,
         "--csv",
         "desk.csv",
         "--as-of",

@@ -1588,14 +1588,9 @@ impl Profile {
             (Some(_), Some(_)) => {
                 return Err("choose either direct_check or group_check, not both");
             }
-            (Some(_), None) if !grants::DirectoryCheck::direct_eligible(self) => {
+            (Some(_), None) | (None, Some(_)) if !grants::DirectoryCheck::eligible(self) => {
                 return Err(
-                    "direct_check requires an eligible account, license rules, directory exports and an Okta or Entra owner",
-                );
-            }
-            (None, Some(_)) if !grants::DirectoryCheck::group_eligible(self) => {
-                return Err(
-                    "group_check requires an eligible account, license rules, directory exports and an Entra owner",
+                    "direct_check or group_check requires an eligible account, license rules, directory exports and an Okta or Entra owner",
                 );
             }
             (Some(check), None) | (None, Some(check)) => check.validate()?,

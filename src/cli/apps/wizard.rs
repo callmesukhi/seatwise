@@ -967,8 +967,9 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         ui.out,
         " 17  Set the required UTC inventory day for scheduled audits"
     )?;
-    let direct_eligible = DirectoryCheck::direct_eligible(&profile);
-    let group_eligible = DirectoryCheck::group_eligible(&profile);
+    let eligible = DirectoryCheck::eligible(&profile);
+    let direct_eligible = eligible && profile.group_check.is_none();
+    let group_eligible = eligible && profile.direct_check.is_none();
     if direct_eligible {
         if profile.direct_check.is_some() {
             writeln!(
@@ -983,10 +984,10 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         if profile.group_check.is_some() {
             writeln!(
                 ui.out,
-                " 19  Replace or remove the required Entra group check"
+                " 19  Replace or remove the required IdP group check"
             )?;
         } else {
-            writeln!(ui.out, " 19  Require Entra group evidence for every audit")?;
+            writeln!(ui.out, " 19  Require IdP group evidence for every audit")?;
         }
     }
     let setting = ui.prompt("Choose a setting (Enter to cancel):")?;
@@ -1229,7 +1230,11 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         "18" | "19" if (setting == "18" && direct_eligible) || (setting == "19" && group_eligible) => {
             let owner = profile.policy.as_ref().ok_or("missing mapped policy")?.owner;
             let check = if setting == "19" {
-                writeln!(ui.out, "Check each dedicated Entra group's role and direct members, including protected people. Verify service principal coverage separately. Keep the reviewed map separate from deliveries.")?;
+                if owner == Owner::Okta {
+                    writeln!(ui.out, "Check each dedicated Okta group's profile, members and linked accounts, including protected people. Verify rules, roles and Group Push separately. Keep the reviewed map separate from deliveries.")?;
+                } else {
+                    writeln!(ui.out, "Check each dedicated Entra group's role and direct members, including protected people. Verify service principal coverage separately. Keep the reviewed map separate from deliveries.")?;
+                }
                 &mut profile.group_check
             } else {
                 writeln!(ui.out, "Check every direct {owner:?} assignment, including protected people, against the saved inventory. Keep the reviewed map separate from deliveries.")?;
