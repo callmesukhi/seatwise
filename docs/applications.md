@@ -1956,6 +1956,31 @@ Search by product, key or category, e.g. `seatwise app catalog "Security and IT"
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `inventory_alternative`, when present, names a second format that checks assignments without supplying any dates. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
+### Find plans by capability
+
+Choose **0** or **1** and enter `:filters` at the application search prompt. Try `:reader,downgrade zoom` or `:activity-report communication`. Select a product to see all its plans. Search never selects a subscription for you.
+
+```sh
+seatwise app catalog --with reader,downgrade
+seatwise app catalog communication --with activity-report --with reader --json
+seatwise app catalog microsoft-365 --plan spe-e3 --with inventory-reader
+```
+
+Each result must meet **all** filters on **one** plan. For example, Claude Team offers Premium to Standard review but only `enterprise-usage` has the activity reader. Neither matches `reader,downgrade`.
+
+| Filter | What this build offers |
+|---|---|
+| `reader` | Optional `app fetch` activity date or period. Not Figma's supplemental logs. |
+| `inventory-reader` | A separate assignment reader, such as `app microsoft-licenses`. Not evidence of use. |
+| `report` | A native report parser or Figma People CSV, even if the report only checks assignments. |
+| `activity-report` | A base report that supplies activity dates, including People CSV. Excludes inventory checks that need a supplement for dates. |
+| `downgrade` | Figma seat review or a named destination, such as Zoom Workplace `licensed` to `basic`. Excludes generic rules. A destination is not necessarily free. |
+| `capacity` | A device, employee or credit contract, not individual seats. |
+
+With `--with`, `--plan` restricts results to an exact key. The `unknown` fallback appears only when a product has no listed editions, as with Outreach. No match returns an error without a report. `--json` returns `catalog_matches` v1 with `catalog_version`, the requested `with` filters and one entry per plan in `matches`. Each entry includes plan-specific `application` metadata, `plan`, `capabilities` and `provisioning`. Without `--with`, catalog output is unchanged.
+
+Search runs offline. Use `seatwise app plans APPLICATION --plan PLAN` to check prerequisites. Report and reader availability does not mean the two sources can be compared, that they cover every activity, or that the account allows collection or changes. Check the configured profile with `seatwise app check PROFILE`.
+
 ### Compare plans before setup
 
 Choose **0** at home, select an application and enter a plan key to inspect it. Press Enter to return. Alternatively, run `seatwise app plans slack` with an exact catalog key. Unlike `app catalog` search, `app plans zoom` never includes ZoomInfo. Comparing plans does not select an edition, read accounts or create a profile.

@@ -280,6 +280,8 @@ For a [shared forecast](docs/applications.md#shared-commercial-agreements), call
 
 ### Extend the application catalog
 
+Use `Application::matching_plans(&[PlanFeature::Reader, PlanFeature::ActivityReport])` for [offline discovery](docs/applications.md#find-plans-by-capability) before setup. Derive filters from the existing plan assessment, not vendor provisioning notes. Matching two features on one edition does not establish interchangeability. Use `Source::reader_reference` with the configured sources before comparing readers.
+
 For `Collection::Capacity`, use `seatwise::apps::capacity::contract` to prepare reusable private terms and `capacity::template` for an unfilled statement. Call `capacity::reconcile` with separate [contract and statement bytes](docs/applications.md#compare-contract-quantities), the expected application and statement day, and today's UTC date. Keep `capabilities.capacity` aligned with the allowed units, term and purchase limits. Never convert these counts to people or feed them into named-seat projections.
 
 For [multiple contracts](docs/applications.md#compare-several-contracts-together), start with `capacity::Batch::new(as_of, today)`. For each pair, use `batch = batch.with_statement(application, terms, statement)?` and finally `batch.finish()?`. An invalid pair consumes the batch. Preserve the input order for your own lookup; the overview never serializes the subscription labels. Only count contracts across rows, not units.

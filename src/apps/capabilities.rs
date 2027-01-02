@@ -63,6 +63,14 @@ impl ManualPolicy {
             .iter()
             .filter(move |o| o.license.is_none_or(|s| s == key))
     }
+
+    /// Product-specific downgrade routes with both entitlement keys fixed.
+    pub fn named_downgrades(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        self.options
+            .iter()
+            .filter(|o| !self.operator_defined && o.action == Action::Downgrade)
+            .filter_map(|o| o.license.zip(o.target))
+    }
 }
 
 /// Normalized dates for a native import, before account and policy checks.
@@ -145,6 +153,26 @@ pub struct PlanAssessment {
     pub capabilities: Capabilities,
     /// Vendor guidance scoped to the operation described in the note.
     pub provisioning: Provisioning,
+}
+
+/// Discover implemented paths before configuring a subscription. None of these
+/// checks establish tenant permissions or authorize a change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+#[serde(rename_all = "kebab-case")]
+pub enum PlanFeature {
+    /// Optional activity reader via app fetch, not supplemental logs.
+    Reader,
+    /// Separate license inventory reader, not activity.
+    InventoryReader,
+    /// Native report or Figma People CSV, including inventory-only imports.
+    Report,
+    /// A base report that supplies activity dates without a supplement.
+    ActivityReport,
+    /// Named downgrade destination or Figma seat review, not custom rules.
+    Downgrade,
+    /// Aggregate contract quantities instead of named assignments.
+    Capacity,
 }
 
 impl Application {
@@ -466,6 +494,36 @@ impl Application {
             .copied()
             .chain(["unknown"])
             .map(|plan| self.assess(plan))
+    }
+
+    /// Listed editions satisfying every requirement on the same plan. Include
+    /// the `unknown` fallback only for products with no listed editions.
+    pub fn matching_plans(&self, features: &[PlanFeature]) -> impl Iterator<Item = PlanAssessment> {
+        self.plans().filter(move |row| {
+            let c = &row.capabilities;
+            if row.plan == "unknown" && !c.plan_keys.is_empty() {
+                return false;
+            }
+            let people = self.collection == Collection::People && c.inventory == Support::Supported;
+            features.iter().all(|feature| match feature {
+                PlanFeature::Reader => c.api_signal.is_some(),
+                PlanFeature::InventoryReader => c.inventory_reader.is_some(),
+                PlanFeature::Report => people || c.native_format.is_some(),
+                PlanFeature::ActivityReport => {
+                    people
+                        || c.native_activity
+                            .as_ref()
+                            .is_some_and(|a| !a.supplied.is_empty())
+                }
+                PlanFeature::Downgrade => {
+                    people
+                        || c.manual_policy
+                            .as_ref()
+                            .is_some_and(|policy| policy.named_downgrades().next().is_some())
+                }
+                PlanFeature::Capacity => c.capacity.is_some(),
+            })
+        })
     }
 
     /// Inspect one exact listed edition or the explicit `unknown` fallback.

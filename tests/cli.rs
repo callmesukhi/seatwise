@@ -3048,6 +3048,74 @@ fn profile_sources_separate_native_report_windows_from_independent_and_collector
 }
 
 #[test]
+fn catalog_filters_return_the_exact_plan_context_without_a_workspace() {
+    let dir = Workspace::new("plan-finder");
+    let search = |args: &[&str]| run_in(&dir.0, &[&["app", "catalog"][..], args].concat());
+    let output = search(&[
+        "COMMUNICATION",
+        "--with",
+        "reader",
+        "--with",
+        "activity-report",
+        "--json",
+    ]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["kind"], "catalog_matches");
+    assert_eq!(
+        result["with"],
+        serde_json::json!(["reader", "activity-report"])
+    );
+    let slack = result["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["application"]["id"] == "slack")
+        .collect::<Vec<_>>();
+    assert_eq!(slack.len(), 1);
+    let exact = run_in(
+        &dir.0,
+        &[
+            "app",
+            "plans",
+            "slack",
+            "--plan",
+            "enterprise-plus",
+            "--json",
+        ],
+    );
+    let plan: serde_json::Value = serde_json::from_slice(&exact.stdout).unwrap();
+    assert_eq!(slack[0]["application"], plan["application"]);
+    for field in ["plan", "capabilities", "provisioning"] {
+        assert_eq!(slack[0][field], plan["plans"][0][field]);
+    }
+    let zoom = search(&[
+        "zoom",
+        "--with",
+        "reader,downgrade",
+        "--plan",
+        "pro-workplace",
+    ]);
+    let screen = text(&zoom.stdout);
+    assert!(screen.contains("zoom / pro-workplace") && screen.contains("licensed -> basic"));
+    assert!(!screen.contains("business-workplace") && !screen.contains("zoominfo"));
+    for plan in ["pro", "unknown", "typo"] {
+        let blocked = search(&[
+            "zoom",
+            "--with",
+            "reader,downgrade",
+            "--plan",
+            plan,
+            "--json",
+        ]);
+        assert!(!blocked.status.success() && blocked.stdout.is_empty());
+        assert!(text(&blocked.stderr).contains("no matching application plan"));
+    }
+    assert_eq!(search(&["--with", "reader,bogus"]).status.code(), Some(2));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
 fn catalog_distinguishes_manual_from_live_and_suggests_product_signals() {
     let dir = Workspace::new("products");
     let result = run_in(&dir.0, &["app", "catalog", "copilot", "--json"]);

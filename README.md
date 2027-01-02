@@ -13,6 +13,8 @@ Run `seatwise home` to create or reopen [Seatwise Workspace](docs/install.md#ope
 
 Choose **0** to compare plans offline or **1** to connect an application. Search by name, key or category and pick a number. At the subscription prompt, type `?2` to preview the second plan without selecting it. For scripts, [inspect an exact edition](docs/applications.md#compare-plans-before-setup) with `seatwise app plans zoom --plan pro-workplace --json`.
 
+To [find plans by capability](docs/applications.md#find-plans-by-capability), type `:filters` at the application search prompt. For example, `seatwise app catalog --with reader,downgrade` lists editions with both an optional activity reader and a named downgrade to review.
+
 Press **?** at home for all tasks, or search with `?renewal savings`, `?verify csv` or `?okta drift`. Enter a matching task number to start. Type `:list` for saved profiles or `:setup` to [plan collection across subscriptions](docs/applications.md#plan-collection-before-an-audit) before the first inventory arrives. For scripts, use `seatwise app list --json`. With inventories configured, type `:refresh` to update the overview from local files.
 
 Choose **2** to [find a saved subscription](docs/applications.md#find-a-saved-subscription). Type `?figma` to filter, then enter a displayed number or profile key. If you haven't saved an inventory, use a one-time CSV and UTC export date or press Enter to return home.

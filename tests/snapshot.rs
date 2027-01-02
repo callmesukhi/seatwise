@@ -6,6 +6,42 @@ use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
 use seatwise::apps::verification::{Coverage, Snapshot};
 
 #[test]
+fn plan_search_requires_one_edition_and_distinguishes_assignment_checks_from_activity() {
+    use seatwise::apps::{PlanFeature, PlanFeature::*, find};
+
+    let keys = |app: &str, features: &[PlanFeature]| {
+        find(app)
+            .unwrap()
+            .matching_plans(features)
+            .map(|row| row.plan)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys("claude", &[Reader]), ["enterprise-usage"]);
+    assert_eq!(keys("claude", &[Downgrade]), ["team"]);
+    assert!(keys("claude", &[Reader, Downgrade]).is_empty());
+    assert_eq!(keys("miro", &[Reader, Downgrade]), ["enterprise-flp"]);
+    assert!(keys("custom", &[Downgrade]).is_empty());
+    assert!(keys("gitlab", &[Downgrade]).is_empty());
+    assert_eq!(
+        keys("microsoft-365", &[InventoryReader, Report]),
+        ["spe-e3", "spe-e5"]
+    );
+    assert!(keys("microsoft-365", &[ActivityReport]).is_empty());
+    assert!(keys("microsoft-365", &[Reader]).is_empty());
+    assert_eq!(keys("outreach", &[ActivityReport, Reader]), ["unknown"]);
+    assert_eq!(
+        keys("figma", &[ActivityReport, Downgrade]),
+        ["organization", "enterprise"]
+    );
+    assert!(keys("figma", &[Reader]).is_empty());
+    assert_eq!(
+        keys("workday", &[Capacity]),
+        ["employee-count", "flex-credits"]
+    );
+    assert!(keys("workday", &[Report]).is_empty());
+}
+
+#[test]
 fn notice_pin_stays_fixed_as_deadlines_approach_without_reading_policy_or_inventory() {
     use seatwise::apps::portfolio::Workspace;
 

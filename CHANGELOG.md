@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- [Find plans by capability](docs/applications.md#find-plans-by-capability) with `app catalog --with`, guided `:filters` or `Application::matching_plans`. Search for activity or inventory readers, native reports, named downgrades and aggregate contracts on the same edition.
 - Discover [activity](docs/applications.md#compare-collector-formats) and [assignment](docs/applications.md#assignment-connector-files) formats from Rust without the CLI. Both JSON descriptions are unchanged. [Installation evidence v7](docs/releasing.md#rehearse-on-a-clean-machine) now requires both format digests before release checksums can be prepared.
 - Run [`seatwise home`](docs/install.md#open-your-home-workspace) or choose `:home` in the application menu to create or reopen the installer's private workspace after confirmation. Scripts still use the current directory.
 - Terminal forecasts distinguish savings from unused capacity, accepted changes and all proposals. Correct an invalid comparison export path without repeating the review.

@@ -2,13 +2,16 @@
 
 use std::path::PathBuf;
 
+use clap::ValueEnum;
+use serde_json::json;
+
 use super::{
     CATALOG, CheckCollector, CompareConnector, Profile, Result, Terminal, load, matches_query,
     parse_date, prompt_evidence_date, prompt_file, roster_key, show_source,
 };
 use crate::apps::{
-    Application, Collection, ConnectorComparison, EvidenceDate, NativeReport, Source, SourceKind,
-    collector, find, grants::schema, graph,
+    Application, Collection, ConnectorComparison, EvidenceDate, NativeReport, PlanAssessment,
+    PlanFeature, Source, SourceKind, collector, find, grants::schema, graph,
 };
 
 // Keep the short menu labels separate from the hints shown in search results.
@@ -22,7 +25,7 @@ const START: &[Task] = &[
     (
         "0",
         "Browse applications and compare plans",
-        "Search the catalog and preview capabilities",
+        "Search the catalog and preview capabilities, :filters for readers, reports or downgrades",
     ),
 ];
 const DEMO: &[Task] = &[(
@@ -832,20 +835,157 @@ pub(super) fn eligible_profile(
     }
 }
 
+fn search(
+    query: &str,
+    plan: Option<&str>,
+    features: &[PlanFeature],
+) -> Vec<(&'static Application, Vec<PlanAssessment>)> {
+    let mut matches: Vec<_> = CATALOG
+        .iter()
+        .filter(|app| matches_query(app, query))
+        .filter_map(|app| {
+            if features.is_empty() {
+                return Some((app, Vec::new()));
+            }
+            let rows: Vec<_> = app
+                .matching_plans(features)
+                .filter(|row| plan.is_none_or(|key| key == row.plan))
+                .collect();
+            (!rows.is_empty()).then_some((app, rows))
+        })
+        .collect();
+    matches.sort_by_cached_key(|(app, _)| (app.id != query, app.name.to_ascii_lowercase()));
+    matches
+}
+
+pub(super) fn filtered_catalog(
+    ui: &mut Terminal<'_>,
+    query: &str,
+    plan: Option<&str>,
+    features: &[PlanFeature],
+    json: bool,
+) -> Result<()> {
+    let matches = search(&query.to_ascii_lowercase(), plan, features);
+    if matches.is_empty() {
+        return Err("no matching application plan; check the key and required features".into());
+    }
+    if json {
+        let rows: Vec<_> = matches
+            .iter()
+            .flat_map(|(app, plans)| {
+                plans.iter().map(|row| {
+                    json!({"application":super::plan_metadata(app, row.plan), "plan":row.plan,
+                       "capabilities":row.capabilities, "provisioning":row.provisioning})
+                })
+            })
+            .collect();
+        let report = json!({"kind":"catalog_matches", "version":1,
+            "catalog_version":crate::apps::CATALOG_VERSION, "with":features, "matches":rows});
+        writeln!(ui.out, "{report}")?;
+        return Ok(());
+    }
+    for (app, plans) in matches {
+        for row in plans {
+            let c = row.capabilities;
+            write!(ui.out, "{} / {}", app.id, row.plan)?;
+            if row.plan == "unknown" {
+                write!(ui.out, " (no listed edition)")?;
+            }
+            if let Some(meter) = c.capacity {
+                write!(ui.out, " | {}", super::capacity::requirements(meter))?;
+            }
+            if app.collection == Collection::People
+                && c.inventory == crate::apps::Support::Supported
+            {
+                write!(ui.out, " | People CSV | Figma seat review")?;
+            }
+            if let Some(command) = c.inventory_reader {
+                write!(ui.out, " | inventory: app {command}")?;
+            }
+            if let Some(signal) = c.api_signal {
+                write!(ui.out, " | app fetch: {signal}")?;
+            }
+            if let (Some(format), Some(dates)) = (c.native_format, &c.native_activity) {
+                write!(
+                    ui.out,
+                    " | {}: {}",
+                    format.key(),
+                    super::supplied_dates(dates)
+                )?;
+            }
+            if let Some(policy) = c.manual_policy {
+                for (from, to) in policy.named_downgrades() {
+                    write!(ui.out, " | review: {from} -> {to}")?;
+                }
+            }
+            writeln!(ui.out)?;
+        }
+    }
+    writeln!(
+        ui.out,
+        "Check prerequisites with `seatwise app plans APPLICATION --plan PLAN`."
+    )?;
+    if features.contains(&PlanFeature::Reader)
+        && (features.contains(&PlanFeature::Report)
+            || features.contains(&PlanFeature::ActivityReport))
+    {
+        writeln!(
+            ui.out,
+            "Reports and readers may not be comparable. Check `app check PROFILE` after setup."
+        )?;
+    }
+    writeln!(
+        ui.out,
+        "Confirm permissions and coverage separately. No changes authorized."
+    )?;
+    Ok(())
+}
+
+fn show_filters(ui: &mut Terminal<'_>) -> Result<()> {
+    writeln!(
+        ui.out,
+        "Start with :reader or combine filters, e.g. :reader,downgrade zoom"
+    )?;
+    for value in PlanFeature::value_variants()
+        .iter()
+        .filter_map(ValueEnum::to_possible_value)
+    {
+        if let Some(help) = value.get_help() {
+            writeln!(ui.out, "  :{:<18} {help}", value.get_name())?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn application(ui: &mut Terminal<'_>) -> Result<Option<&'static Application>> {
     loop {
-        let query = ui
-            .prompt("Search by name, key or category (Enter for all):")?
+        let input = ui
+            .prompt("Search by name, key or category (Enter for all, :filters for capabilities):")?
             .to_ascii_lowercase();
-        let mut matches: Vec<_> = CATALOG
-            .iter()
-            .filter(|app| matches_query(app, &query))
-            .collect();
-        matches.sort_by_cached_key(|app| (app.id != query, app.name.to_ascii_lowercase()));
+        let (features, query) = if let Some(filter) = input.strip_prefix(':') {
+            let (keys, query) = filter.split_once(' ').unwrap_or((filter, ""));
+            let parsed: std::result::Result<Vec<_>, _> = keys
+                .split(',')
+                .map(|s| PlanFeature::from_str(s, false))
+                .collect();
+            let Ok(features) = parsed else {
+                if keys != "filters" {
+                    writeln!(ui.out, "Unknown filter. Use the following names:")?;
+                }
+                show_filters(ui)?;
+                continue;
+            };
+            (features, query.trim())
+        } else {
+            (Vec::new(), input.as_str())
+        };
+        let matches = search(query, None, &features);
         let mut start = 0;
         loop {
             let end = (start + PAGE).min(matches.len());
-            if matches.is_empty() {
+            if matches.is_empty() && !features.is_empty() {
+                writeln!(ui.out, "No matching plan. Use / to change the search.")?;
+            } else if matches.is_empty() {
                 writeln!(
                     ui.out,
                     "No matches. Search again or enter custom to map your own CSV."
@@ -857,14 +997,25 @@ pub(super) fn application(ui: &mut Terminal<'_>) -> Result<Option<&'static Appli
                     end,
                     matches.len()
                 ))?;
-                for (i, app) in matches[start..end].iter().enumerate() {
-                    writeln!(
+                for (i, (app, plans)) in matches[start..end].iter().enumerate() {
+                    write!(
                         ui.out,
-                        "{:>3}  {:26} {:24} {}",
+                        "{:>3}  {:26} {:24} ",
                         start + i + 1,
                         app.name,
-                        app.id,
-                        source_label(app)
+                        app.id
+                    )?;
+                    if features.is_empty() {
+                        writeln!(ui.out, "{}", source_label(app))?;
+                    } else {
+                        let keys = plans.iter().map(|row| row.plan).collect::<Vec<_>>();
+                        writeln!(ui.out, "Matches: {}", keys.join(", "))?;
+                    }
+                }
+                if !features.is_empty() {
+                    writeln!(
+                        ui.out,
+                        "Search does not select a plan. Verify your edition separately."
                     )?;
                 }
             }
@@ -885,14 +1036,14 @@ pub(super) fn application(ui: &mut Terminal<'_>) -> Result<Option<&'static Appli
                 "/" => break,
                 "n" if end < matches.len() => start = end,
                 "p" if start > 0 => start -= PAGE,
-                "custom" if matches.is_empty() => return Ok(find("custom")),
+                "custom" if matches.is_empty() && features.is_empty() => return Ok(find("custom")),
                 _ => {
-                    if let Some(app) = matches.iter().find(|app| app.id == input) {
+                    if let Some((app, _)) = matches.iter().find(|(app, _)| app.id == input) {
                         return Ok(Some(app));
                     }
                     if let Ok(n) = input.parse::<usize>() {
                         if n > start && n <= end {
-                            return Ok(Some(matches[n - 1]));
+                            return Ok(Some(matches[n - 1].0));
                         }
                     }
                     writeln!(
@@ -979,6 +1130,21 @@ mod tests {
         assert_eq!(id, None);
         assert!(screen.contains("No matches") && screen.contains("Aggregate quantities only"));
         assert_eq!(pick("absent application\ncustom\n").0, Some("custom"));
+    }
+
+    #[test]
+    fn capability_search_keeps_selection_explicit_and_retries_without_silently_dropping_filters() {
+        let (id, screen) = pick(
+            ":filters\n:reader,typo\n:reader,downgrade claude\ncustom\n/\n:READER,downgrade zoom\nzoominfo\n1\n",
+        );
+        assert_eq!(id, Some("zoom"));
+        assert!(screen.contains(":activity-report") && screen.contains("Unknown filter"));
+        assert!(screen.contains("No matching plan"));
+        assert!(
+            screen.contains("Matches: pro-workplace, business-workplace, enterprise-workplace")
+        );
+        assert!(!screen.contains("ZoomInfo"));
+        assert_eq!(pick(":inventory-reader\n\n").0, None);
     }
 
     #[test]

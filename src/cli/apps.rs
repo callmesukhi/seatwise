@@ -92,6 +92,14 @@ pub enum AppCommand {
         /// Assess vendor prerequisites for a declared edition, e.g. business-plus.
         #[arg(long)]
         plan: Option<String>,
+        /// Find plans with all these Seatwise capabilities. Repeat or separate with commas.
+        #[arg(
+            long = "with",
+            value_enum,
+            value_delimiter = ',',
+            value_name = "FEATURE"
+        )]
+        features: Vec<apps::PlanFeature>,
     },
     /// Compare editions, evidence sources, provisioning and pricing offline.
     Plans {
@@ -1349,15 +1357,18 @@ fn pricing_label(models: &[crate::config::BillingModel], both: &'static str) -> 
     }
 }
 
+fn supplied_dates(dates: &apps::NativeActivity) -> String {
+    if dates.supplied.is_empty() {
+        "no activity dates".to_owned()
+    } else {
+        dates.supplied.join(", ")
+    }
+}
+
 fn activity_notes(c: &apps::Capabilities) -> Vec<String> {
     let mut notes = Vec::new();
     if let (Some(format), Some(dates)) = (c.native_format, &c.native_activity) {
-        let supplied = if dates.supplied.is_empty() {
-            "no activity dates".to_owned()
-        } else {
-            dates.supplied.join(", ")
-        };
-        let mut note = format!("{} supplies {supplied}", format.key());
+        let mut note = format!("{} supplies {}", format.key(), supplied_dates(dates));
         if !dates.roster_activity.is_empty() {
             note.push_str(&format!("; roster: {}", dates.roster_activity.join(", ")));
         }
@@ -3046,12 +3057,19 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                 reference,
             )
         }
-        Some(AppCommand::Catalog { query, json, plan }) => catalog(
-            ui,
-            query.as_deref().unwrap_or_default(),
-            plan.as_deref().unwrap_or("unknown"),
-            *json,
-        ),
+        Some(AppCommand::Catalog {
+            query,
+            json,
+            plan,
+            features,
+        }) => {
+            let query = query.as_deref().unwrap_or_default();
+            if features.is_empty() {
+                catalog(ui, query, plan.as_deref().unwrap_or("unknown"), *json)
+            } else {
+                discovery::filtered_catalog(ui, query, plan.as_deref(), features, *json)
+            }
+        }
         Some(AppCommand::Plans {
             application,
             plan,

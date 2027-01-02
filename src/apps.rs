@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 mod capabilities;
 pub use capabilities::{
-    Capabilities, ManualOption, ManualPolicy, NativeActivity, PlanAssessment, Support,
+    Capabilities, ManualOption, ManualPolicy, NativeActivity, PlanAssessment, PlanFeature, Support,
 };
 pub mod capacity;
 pub mod collector;
