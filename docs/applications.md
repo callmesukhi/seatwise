@@ -601,6 +601,25 @@ Exit **0** means `reconciled: true`. Exit **3** means valid reports differ. For 
 
 Matching reports cannot prove independent collection, detect shared omissions or establish continuing access. Okta app users have no immutable assignment ID here. Still [check ownership](#compare-assignment-owners) against the roster and directory exports. This comparison never approves changes or replaces [replay after a downgrade](#replay-independent-provider-reports).
 
+#### Diagnose changes between provider deliveries
+
+If a scheduled audit stops at `grant_continuity`, compare the report retained when you reviewed the ownership pin with a later delivery. Use **21** then `:drift` or specify **both** dates:
+
+```sh
+seatwise app compare-provider --as-of 2026-12-20 --candidate-as-of 2026-12-21 \
+  --map art-map.toml --map-sha256 REVIEWED_MAP_SHA256 \
+  --reference assignments-2026-12-20.json --reference-sha256 TRUSTED_REPORT_SHA256 \
+  --candidate assignments-2026-12-21.json --json
+```
+
+The same reviewed map, scope, format and completeness checks apply. Each report must match its own UTC date, including nested exports. The candidate must be later than the reference and no later than today. Never edit a date to make reports comparable. Omit `--candidate-as-of` for the original same-day check.
+
+`provider_report_history` v1 returns `reference_as_of`, `candidate_as_of`, `unchanged`, the same aggregate `counts` and a breakdown of `changes`. Exit **0** means unchanged assignments, **3** means differences, and **1** means invalid evidence. For example, if both members stayed in their groups but Entra replaced `link-A`, expect `matched: 2`, `changed_groups: 1` and `entra_group_assignments: 1`.
+
+For IDs present on both dates, `changes` counts changed `user_tiers`, `entra_direct_assignments`, `memberships`, `okta_links`, `okta_statuses`, `group_tiers`, `entra_group_assignments` and `okta_priorities`. Don't add them: one principal can change both tier and group. Missing and unexpected IDs count separately, not as field changes.
+
+This checks only the endpoints of the interval. It cannot detect temporary changes between reports or explain a different roster, map or directory grant file. It never updates a pin, relaxes same-day routing checks or determines whether a change was approved.
+
 ### Middleware reviews with stable identities
 
 An email address can be reassigned. The original `flat` format can check the email and license, but cannot detect a recycled address or a switch to another vendor account. Use `bound-flat` instead when your source independently supplies the exact application account and user IDs. Do not copy these from the roster to manufacture a match.
@@ -5069,7 +5088,7 @@ Both ownership pin flags imply `--require-ownership`. Each mapped assignment, in
 
 For profiles with `direct_check` or `group_check`, the ownership pin also covers the exact reviewed map and the [provider assignments](#compare-independent-provider-reports) for that subscription. Replacing an Entra group assignment, changing Okta group priority or changing even a protected app user's Okta status blocks the schedule at `grant_continuity` even when the directory CSVs still match. Refreshing the report date alongside the inventory or reordering the same records is fine. Adding or removing a required provider check changes the pin.
 
-**Upgrading:** If the portfolio uses either provider check, independently review the maps and reports and capture a new ownership pin before scheduling with this build. Keep the [settings pin](#check-scheduled-settings) too. Portfolios without those checks retain their existing ownership pins.
+**Upgrading:** If the portfolio uses either provider check, independently review the maps and reports and capture a new ownership pin before scheduling with this build. Keep the [settings pin](#check-scheduled-settings) too. Portfolios without those checks retain their existing ownership pins. Retain the original reports and map digests separately to [diagnose later differences](#diagnose-changes-between-provider-deliveries).
 
 This isn't a fingerprint of every row in an organization-wide export. Unrelated changes outside the mapped assignments don't rotate it. Normal checks for shared, nested and conflicting grants still apply. Figma, policy protections, activity and billing terms remain outside the pin. Investigate changes against both sources before replacing a trusted pin. Never use a pin as approval to modify access.
 

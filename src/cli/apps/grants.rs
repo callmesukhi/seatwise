@@ -17,7 +17,8 @@ use crate::apps::evidence::Owner;
 use crate::apps::grants::{
     Authorities, DirectComparison, DirectoryFile, EntraGroupComparison, EntraRoles, ExportSummary,
     GrantRecord, Grants, GroupComparison, OktaGroupComparison, OktaUsers, Ownership,
-    OwnershipRecords, ProviderOutcomes, ProviderReference, Source, read_grant_file, schema,
+    OwnershipRecords, ProviderHistory, ProviderOutcomes, ProviderReference, Source,
+    read_grant_file, schema,
 };
 use crate::apps::portfolio::{ScheduleChecks, document::ReviewId};
 
@@ -78,10 +79,10 @@ pub(super) fn template(ui: &mut Terminal<'_>, key: &str, out: &Path) -> Result<(
 pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
     formats(ui, false)?;
     let key = ui.prompt(
-        "Assignment file key, :check one CSV export, :compare two or :provider for Entra/Okta JSON (Enter to cancel):",
+        "Assignment file key, :check one CSV export, :compare two, :provider for same-day Entra/Okta JSON or :drift for a later report (Enter to cancel):",
     )?;
-    if key == ":provider" {
-        return CompareProvider::guided(ui);
+    if matches!(key.as_str(), ":provider" | ":drift") {
+        return CompareProvider::guided(ui, key == ":drift");
     }
     if matches!(key.as_str(), ":check" | ":compare") {
         return guided_preflight(ui, key == ":compare");
@@ -97,9 +98,12 @@ pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
 
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
 pub struct CompareProvider {
-    /// Agreed UTC snapshot date for both reports.
+    /// Reference UTC date. Applies to both reports unless --candidate-as-of is set.
     #[arg(long, value_parser = parse_date)]
     as_of: Date,
+    /// Diagnose changes on a strictly later UTC date, not same-snapshot agreement.
+    #[arg(long, value_parser = parse_date, value_name = "YYYY-MM-DD")]
+    candidate_as_of: Option<Date>,
     /// Independently reviewed TOML role or tier map.
     #[arg(long)]
     map: PathBuf,
@@ -112,7 +116,7 @@ pub struct CompareProvider {
     /// Trusted lowercase SHA-256 of the original reference.
     #[arg(long)]
     reference_sha256: String,
-    /// Separate JSON export of the same snapshot in the same format.
+    /// Separate JSON export in the same format under the same map.
     #[arg(long)]
     candidate: PathBuf,
     /// Print only aggregate results, without identifiers or paths.
@@ -121,13 +125,29 @@ pub struct CompareProvider {
 }
 
 impl CompareProvider {
-    fn guided(ui: &mut Terminal<'_>) -> Result<()> {
+    fn guided(ui: &mut Terminal<'_>, later: bool) -> Result<()> {
         ui.step("Compare complete Entra or Okta reports offline. Use independently retained digests. Enter cancels.")?;
-        let Some([day, map, map_sha256, reference, reference_sha256, candidate]) =
+        let day = ui.prompt(if later {
+            "Reference UTC date (YYYY-MM-DD):"
+        } else {
+            "Shared UTC snapshot date (YYYY-MM-DD):"
+        })?;
+        if day.is_empty() {
+            return Ok(());
+        }
+        let candidate_as_of = if later {
+            let candidate = ui.prompt("Later candidate UTC date (YYYY-MM-DD):")?;
+            if candidate.is_empty() {
+                return Ok(());
+            }
+            Some(parse_date(&candidate)?)
+        } else {
+            None
+        };
+        let Some([map, map_sha256, reference, reference_sha256, candidate]) =
             super::handoff::prompt_artifacts(
                 ui,
                 [
-                    "Shared UTC snapshot date (YYYY-MM-DD):",
                     "Reviewed provider map TOML:",
                     "Trusted map SHA-256:",
                     "Original provider report JSON:",
@@ -140,6 +160,7 @@ impl CompareProvider {
         };
         let _ = Self {
             as_of: parse_date(&day)?,
+            candidate_as_of,
             map: map.into(),
             map_sha256,
             reference: reference.into(),
@@ -153,48 +174,98 @@ impl CompareProvider {
 
     pub(super) fn run(&self, ui: &mut Terminal<'_>) -> Result<ExitCode> {
         use crate::cli::managed::read_artifact;
-        if self.as_of > crate::people::today() {
+        let today = crate::people::today();
+        if self.as_of > today || self.candidate_as_of.is_some_and(|day| day > today) {
             return Err("use a non-future export date".into());
         }
         if self.reference.canonicalize()? == self.candidate.canonicalize()? {
             return Err("provide separate reference and candidate paths".into());
         }
-        let counts = ProviderReference {
+        let reference = ProviderReference {
             map: &read_artifact(&self.map, "provider map", 1)?,
             map_sha256: &self.map_sha256,
             reference: &read_artifact(&self.reference, "reference provider report", 16)?,
             reference_sha256: &self.reference_sha256,
-        }
-        .compare(
-            self.as_of,
-            &read_artifact(&self.candidate, "candidate provider report", 16)?,
-        )?;
-        let passed = counts.reconciled();
-        if self.json {
-            let report = json!({
-                "kind":"provider_report_comparison", "version":1,
-                "reconciled":passed, "counts":counts,
-            });
-            writeln!(ui.out, "{report}")?;
+        };
+        let candidate = read_artifact(&self.candidate, "candidate provider report", 16)?;
+        let passed = if let Some(day) = self.candidate_as_of {
+            let history = reference.compare_later(self.as_of, day, &candidate)?;
+            let unchanged = history.counts.reconciled();
+            if self.json {
+                let report = json!({
+                    "kind":"provider_report_history", "version":1,
+                    "reference_as_of":self.as_of.to_string(), "candidate_as_of":day.to_string(),
+                    "unchanged":unchanged, "counts":history.counts, "changes":history.changes,
+                });
+                writeln!(ui.out, "{report}")?;
+            } else {
+                writeln!(ui.out, "Provider assignments: {} to {day} UTC", self.as_of)?;
+                display_history(ui, &history)?;
+            }
+            unchanged
         } else {
-            display_provider(ui, "comparison", &counts)?;
-            if !passed {
+            let counts = reference.compare(self.as_of, &candidate)?;
+            let passed = counts.reconciled();
+            if self.json {
+                let report = json!({
+                    "kind":"provider_report_comparison", "version":1,
+                    "reconciled":passed, "counts":counts,
+                });
+                writeln!(ui.out, "{report}")?;
+            } else {
+                display_provider(ui, "comparison", &counts)?;
+                if !passed {
+                    writeln!(
+                        ui.out,
+                        "Reports differ. Investigate before using the candidate."
+                    )?;
+                }
                 writeln!(
                     ui.out,
-                    "Reports differ. Investigate before using the candidate."
+                    "Reports only. Check the roster and directory CSVs separately with `seatwise app ownership PROFILE`."
                 )?;
             }
-            writeln!(
-                ui.out,
-                "Reports only. Check the roster and directory CSVs separately with `seatwise app ownership PROFILE`."
-            )?;
-        }
+            passed
+        };
         Ok(if passed {
             ExitCode::SUCCESS
         } else {
             ExitCode::from(3)
         })
     }
+}
+
+fn display_history(ui: &mut Terminal<'_>, history: &ProviderHistory) -> Result<()> {
+    display_provider(ui, "history", &history.counts)?;
+    let changes = &history.changes;
+    if history.counts.differs > 0 || history.counts.changed_groups > 0 {
+        writeln!(ui.out, "Changed fields (counts may overlap):")?;
+        for (label, count) in [
+            ("User tiers", changes.user_tiers),
+            (
+                "Direct Entra assignment IDs",
+                changes.entra_direct_assignments,
+            ),
+            ("Group memberships", changes.memberships),
+            ("Okta account links", changes.okta_links),
+            ("Okta app-user statuses", changes.okta_statuses),
+            ("Group tiers", changes.group_tiers),
+            (
+                "Entra group assignment IDs",
+                changes.entra_group_assignments,
+            ),
+            ("Okta group priorities", changes.okta_priorities),
+        ] {
+            if count > 0 {
+                writeln!(ui.out, "  {label}: {count}")?;
+            }
+        }
+    }
+    writeln!(
+        ui.out,
+        "Reports only. Check rosters and grants separately before replacing an ownership pin."
+    )?;
+    Ok(())
 }
 
 pub(super) fn display_provider(
@@ -511,6 +582,11 @@ fn guided_grant_preflight_checks_a_bound_export_and_can_cancel_before_reading() 
     let cancelled = session(":provider\n2026-01-31\nmissing.toml\npin\nmissing.json\npin\n\n");
     assert!(cancelled.contains("Candidate report JSON:"));
     assert!(!cancelled.contains("Provider comparison:"));
+    let cancelled =
+        session(":drift\n2026-01-31\n2026-02-01\nmissing.toml\npin\nmissing.json\npin\n\n");
+    assert!(cancelled.contains("Later candidate UTC date"));
+    assert!(cancelled.contains("Candidate report JSON:"));
+    assert!(!cancelled.contains("Provider history:"));
 }
 
 pub(super) enum Check<'a> {

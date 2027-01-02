@@ -331,9 +331,9 @@ def check_provider_comparison(directory, run, key, reference, field, replacement
     original = reference.read_text(encoding="ascii")
     report = json.loads(original)
     day = report.get("roles", report)["as_of"]
-    args = ("app", "compare-provider", "--as-of", day, "--map", mapping.name,
-            "--map-sha256", hashlib.sha256(mapping.read_bytes()).hexdigest(),
-            "--reference", reference.name, "--json", "--reference-sha256")
+    base = ("app", "compare-provider", "--map", mapping.name, "--json",
+            "--map-sha256", hashlib.sha256(mapping.read_bytes()).hexdigest())
+    args = (*base, "--as-of", day, "--reference", reference.name, "--reference-sha256")
     pinned = (*args, hashlib.sha256(reference.read_bytes()).hexdigest(), "--candidate")
     run(*pinned, reference.name, expected=1)
     report["groups"].reverse()
@@ -350,7 +350,29 @@ def check_provider_comparison(directory, run, key, reference, field, replacement
         raise SystemExit("Expected a changed provider group binding without membership drift")
     if run(*args, "0" * 64, "--candidate", candidate.name, expected=1):
         raise SystemExit("Invalid provider reference must not return counts")
+    earlier = (datetime.fromisoformat(day).date() - timedelta(days=1)).isoformat()
+    prior = directory / f"{key}-prior.json"
+    prior.write_bytes(original.replace(day, earlier).encode("ascii"))
+    compare = (*base, "--as-of", earlier, "--reference", prior.name,
+               "--reference-sha256", hashlib.sha256(prior.read_bytes()).hexdigest(), "--candidate", candidate.name)
+    if run(*compare, expected=1) or run(*compare, "--candidate-as-of", earlier, expected=1):
+        raise SystemExit("Comparing later provider evidence requires an explicit later date")
+    history = (*compare, "--candidate-as-of", day)
+    changes = {"user_tiers": 0, "entra_direct_assignments": 0, "memberships": 0, "okta_links": 0,
+               "okta_statuses": 0, "group_tiers": 0, "entra_group_assignments": 0, "okta_priorities": 0}
+    reason = "okta_priorities" if report["kind"] == "okta_groups" else "entra_group_assignments"
+    changes[reason] = 1
+    expected = {"kind": "provider_report_history", "version": 1, "reference_as_of": earlier,
+                "candidate_as_of": day, "unchanged": False, "counts": expected["counts"], "changes": changes}
+    if json.loads(run(*history, expected=3)) != expected:
+        raise SystemExit("Expected a changed group binding between provider deliveries")
+    candidate.write_bytes(reference.read_bytes())
+    expected["unchanged"] = True
+    expected["counts"]["changed_groups"] = changes[reason] = 0
+    if json.loads(run(*history)) != expected:
+        raise SystemExit("A later delivery of the same assignments must agree")
     candidate.unlink()
+    prior.unlink()
 
 
 def check_entra_groups(directory, run, guide):

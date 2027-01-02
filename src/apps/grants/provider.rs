@@ -54,6 +54,36 @@ impl ProviderOutcomes {
     }
 }
 
+/// Differences between two independently dated exports under the same reviewed map.
+#[derive(Debug, Default)]
+pub struct ProviderHistory {
+    /// Each principal or group is counted at most once in its respective totals.
+    pub counts: ProviderOutcomes,
+    /// Fields that changed for IDs present on both dates. These counts can overlap.
+    pub changes: ProviderChanges,
+}
+
+/// Aggregate reasons for changed principals and groups, excluding additions and removals.
+#[derive(Debug, Default, Serialize)]
+pub struct ProviderChanges {
+    /// Principals with a different effective tier in the export.
+    pub user_tiers: usize,
+    /// Changed direct Entra assignment IDs.
+    pub entra_direct_assignments: usize,
+    /// Principals now assigned through a different group.
+    pub memberships: usize,
+    /// Different linked application account IDs.
+    pub okta_links: usize,
+    /// Different synchronized app-user statuses.
+    pub okta_statuses: usize,
+    /// Groups assigned a different tier, including empty groups.
+    pub group_tiers: usize,
+    /// Entra groups whose app-role assignment ID changed.
+    pub entra_group_assignments: usize,
+    /// Okta groups whose assignment priority changed.
+    pub okta_priorities: usize,
+}
+
 impl ProviderReference<'_> {
     pub(in crate::apps) fn check_inputs(&self, candidate: &[u8]) -> Result<(), &'static str> {
         if self.map.len() > 1024 * 1024
@@ -77,16 +107,37 @@ impl ProviderReference<'_> {
         self.check_inputs(candidate)?;
         ProviderAssignments::compare_reviewed(date, self.map, self.reference, candidate)
     }
+
+    /// Diagnose a later delivery without changing the reference or authorizing a change.
+    /// Independently confirm both UTC dates are nonfuture and both exports are complete.
+    /// For two exporters of the same snapshot, use [`Self::compare`] instead.
+    pub fn compare_later(
+        &self,
+        reference_date: Date,
+        candidate_date: Date,
+        candidate: &[u8],
+    ) -> Result<ProviderHistory, &'static str> {
+        if candidate_date <= reference_date {
+            return Err("the candidate date must be later than the reference date");
+        }
+        self.check_inputs(candidate)?;
+        ProviderAssignments::compare_dates(
+            reference_date,
+            candidate_date,
+            self.map,
+            self.reference,
+            candidate,
+        )
+    }
 }
 
 impl ProviderAssignments {
     // Derive the parser only from the reviewed map and reference. Both reports
     // must still pass the full provider-specific checks on the original bytes.
     fn reviewed_reader<'a>(
-        date: Date,
         map: &'a [u8],
         reference: &[u8],
-    ) -> Result<impl Fn(&[u8]) -> Result<Self, &'static str> + 'a, &'static str> {
+    ) -> Result<impl Fn(Date, &[u8]) -> Result<Self, &'static str> + 'a, &'static str> {
         #[derive(Deserialize)]
         struct Target {
             application: String,
@@ -112,7 +163,7 @@ impl ProviderAssignments {
             _ => return Err("expected a direct or group Entra or Okta report"),
         };
         let authority = authority.ok_or("provider reference and map must agree")?;
-        Ok(move |report: &[u8]| {
+        Ok(move |date, report: &[u8]| {
             let scope = Scope {
                 application: &target.application,
                 workspace: &target.workspace,
@@ -130,7 +181,7 @@ impl ProviderAssignments {
         map: &[u8],
         report: &[u8],
     ) -> Result<[u8; 32], &'static str> {
-        let observed = Self::reviewed_reader(date, map, report)?(report)?;
+        let observed = Self::reviewed_reader(map, report)?(date, report)?;
         // The pinned map binds the workspace, account, provider app and tier
         // mapping. Sorted assignments omit page order and the rolling date.
         let mut hash = Sha256::new();
@@ -149,35 +200,70 @@ impl ProviderAssignments {
         reference: &[u8],
         candidate: &[u8],
     ) -> Result<ProviderOutcomes, &'static str> {
-        let read = Self::reviewed_reader(date, map, reference)?;
-        let original = read(reference)?;
+        Ok(Self::compare_dates(date, date, map, reference, candidate)?.counts)
+    }
+
+    fn compare_dates(
+        reference_date: Date,
+        candidate_date: Date,
+        map: &[u8],
+        reference: &[u8],
+        candidate: &[u8],
+    ) -> Result<ProviderHistory, &'static str> {
+        let read = Self::reviewed_reader(map, reference)?;
+        let original = read(reference_date, reference)?;
         if original.users.is_empty() {
             return Err("expected a provider reference with at least one principal");
         }
-        let observed = read(candidate)?;
+        let observed = read(candidate_date, candidate)?;
         let mut counts = ProviderOutcomes::default();
+        let mut changes = ProviderChanges::default();
         for (id, prior) in &original.users {
             match observed.users.get(id) {
                 None => counts.missing += 1,
                 Some(current) if current == prior => counts.matched += 1,
-                Some(_) => counts.differs += 1,
+                Some(current) => {
+                    counts.differs += 1;
+                    changes.user_tiers += usize::from(current.tier != prior.tier);
+                    if current.grant != prior.grant {
+                        if original.groups.is_empty() {
+                            changes.entra_direct_assignments += 1;
+                        } else {
+                            changes.memberships += 1;
+                        }
+                    }
+                    changes.okta_links +=
+                        usize::from(current.application_user != prior.application_user);
+                    changes.okta_statuses += usize::from(current.okta_status != prior.okta_status);
+                }
             }
         }
         counts.unexpected = observed.users.len() - counts.matched - counts.differs;
         for (id, prior) in &original.groups {
             match observed.groups.get(id) {
                 None => counts.missing_groups += 1,
-                Some(current) if current != prior => counts.changed_groups += 1,
+                Some(current) if current != prior => {
+                    counts.changed_groups += 1;
+                    changes.group_tiers += usize::from(current.0 != prior.0);
+                    if current.1 != prior.1 {
+                        if original.owner == Owner::Okta {
+                            changes.okta_priorities += 1;
+                        } else {
+                            changes.entra_group_assignments += 1;
+                        }
+                    }
+                }
                 Some(_) => {}
             }
         }
         counts.unexpected_groups =
             observed.groups.len() - (original.groups.len() - counts.missing_groups);
-        Ok(counts)
+        Ok(ProviderHistory { counts, changes })
     }
 }
 
 pub(in crate::apps) struct ProviderAssignments {
+    pub(super) owner: Owner,
     /// Directory principal -> observed entitlement.
     pub users: BTreeMap<String, Entitlement>,
     /// Group ID -> (tier, Entra assignment ID or Okta priority), even for empty groups.

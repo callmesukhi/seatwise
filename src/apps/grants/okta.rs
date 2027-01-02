@@ -249,6 +249,7 @@ pub(super) fn read_assignments(
         );
     }
     Ok(ProviderAssignments {
+        owner: Owner::Okta,
         users,
         groups: bindings,
     })

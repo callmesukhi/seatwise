@@ -9579,6 +9579,54 @@ fn provider_reports_compare_personal_grants_account_links_and_group_bindings_wit
             (counts.matched, counts.differs, counts.changed_groups),
             if group { (2, 0, 1) } else { (1, 1, 0) }
         );
+        let later = day.tomorrow().unwrap();
+        let delivered = changed.replace("2026-12-20", "2026-12-21");
+        assert!(pinned.compare(day, delivered.as_bytes()).is_err());
+        let history = pinned
+            .compare_later(day, later, delivered.as_bytes())
+            .unwrap();
+        assert_eq!(history.counts.matched, counts.matched);
+        assert_eq!(history.counts.changed_groups, counts.changed_groups);
+        assert_eq!(
+            history.changes.entra_group_assignments,
+            usize::from(section == ENTRA_GROUPS)
+        );
+        assert_eq!(
+            history.changes.okta_priorities,
+            usize::from(section == OKTA_GROUPS)
+        );
+        assert_eq!(
+            history.changes.entra_direct_assignments,
+            usize::from(from == "grant-B")
+        );
+        assert_eq!(history.changes.okta_links, usize::from(from == "desk-2"));
+        assert_eq!(
+            history.changes.okta_statuses,
+            usize::from(from == "PROVISIONED")
+        );
+        assert!(
+            pinned
+                .compare_later(day, later, original.as_bytes())
+                .is_err()
+        );
+        assert!(pinned.compare_later(day, day, original.as_bytes()).is_err());
+        assert!(
+            pinned
+                .compare_later(
+                    day,
+                    day.yesterday().unwrap(),
+                    original.replace("2026-12-20", "2026-12-19").as_bytes()
+                )
+                .is_err()
+        );
+        assert!(
+            ProviderReference {
+                reference_sha256: &digest(&delivered),
+                ..pinned
+            }
+            .compare_later(day, later, delivered.as_bytes())
+            .is_err()
+        );
         assert!(
             pinned
                 .compare(day, original.replace("2026-12-20", "2026-12-19").as_bytes())
@@ -9601,6 +9649,62 @@ fn provider_reports_compare_personal_grants_account_links_and_group_bindings_wit
             .is_err()
         );
     }
+}
+
+#[test]
+fn provider_history_counts_overlapping_changes_once_per_principal_and_group() {
+    use seatwise::apps::grants::ProviderReference;
+    let day = jiff::civil::date(2026, 12, 20);
+    let map = documented_block("Save `desk-map.toml`", "```toml");
+    let original = documented_block(OKTA_GROUPS, "```json");
+    let pinned = ProviderReference {
+        map: map.as_bytes(),
+        map_sha256: &digest(map),
+        reference: original.as_bytes(),
+        reference_sha256: &digest(original),
+    };
+    let compare =
+        |report: &str| pinned.compare_later(day, day.tomorrow().unwrap(), report.as_bytes());
+    assert!(compare(&original.replacen("2026-12-20", "2026-12-21", 1)).is_err());
+    let delivered = original.replace("2026-12-20", "2026-12-21");
+    assert!(compare(&delivered).unwrap().counts.reconciled());
+    let changed = delivered
+        .replace("\"Basic\"", "\"Professional\"")
+        .replace("\"priority\":1", "\"priority\":9")
+        .replace("desk-2", "desk-3")
+        .replace("PROVISIONED", "ACTIVE");
+    let history = compare(&changed).unwrap();
+    assert_eq!(
+        (
+            history.counts.matched,
+            history.counts.differs,
+            history.counts.changed_groups
+        ),
+        (1, 1, 1)
+    );
+    let fields = history.changes;
+    assert_eq!(
+        (
+            fields.user_tiers,
+            fields.memberships,
+            fields.okta_links,
+            fields.okta_statuses
+        ),
+        (1, 0, 1, 1)
+    );
+    assert_eq!((fields.group_tiers, fields.okta_priorities), (1, 1));
+    let moved = compare(&delivered.replace("00gExamplePro", "00gExampleOther")).unwrap();
+    assert_eq!(
+        (
+            moved.changes.memberships,
+            moved.changes.entra_direct_assignments
+        ),
+        (1, 0)
+    );
+    assert_eq!(
+        (moved.counts.missing_groups, moved.counts.unexpected_groups),
+        (1, 1)
+    );
 }
 
 #[test]

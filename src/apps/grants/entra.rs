@@ -287,6 +287,7 @@ pub(super) fn read_assignments(
         }
     }
     Ok(ProviderAssignments {
+        owner: Owner::Entra,
         users,
         groups: bindings,
     })
