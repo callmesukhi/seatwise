@@ -234,6 +234,39 @@ def check_figma_setup(directory, binary):
             raise SystemExit("Pricing changed protected decisions or claimed a prepaid refund")
 
 
+def check_mapped_pricing(directory, binary):
+    with TemporaryDirectory(prefix="seatwise prices ") as temp:
+        workspace = Path(temp)
+        profiles = workspace / "seatwise.d"
+        profiles.mkdir(mode=0o700)
+        original = (directory / "examples/custom.toml").read_bytes().replace(
+            b"examples/licenses.sample.csv", b"team.csv")
+        settings = profiles / "training.toml"
+        settings.write_bytes(original)
+        shutil.copyfile(directory / "examples/licenses.sample.csv", workspace / "team.csv")
+        usage = workspace / "usage.csv"
+        statement = (b"application,workspace,month,meter,basis,units\n"
+                     b"custom,sample,2026-11,credits,consumption,111\n")
+        usage.write_bytes(statement)
+        answers = (b"4\ny\nUSD\nper_assignment\n0\n0\n500\n0\nn\n2000\n0\nn\nn\ny\n"
+                   b"usage.csv\ncredits\nconsumption\n100\n10\n55\nn\ny\n")
+
+        def change_usage(preview):
+            if (b"current monthly 109.00" not in preview or b"current monthly 86.10" not in preview
+                    or b"USD 22.90 less under proposed terms" not in preview or b"@" in preview):
+                raise SystemExit("Expected a private comparison including the new usage statement")
+            # A changed reading in the same billing block still needs a new review.
+            usage.write_bytes(statement.replace(b"111", b"112"))
+            return b"y\n"
+
+        status, output = terminal_confirmation(
+            workspace, [directory / binary, "app", "edit", "training"], answers,
+            b"Back up and replace this profile?", change_usage)
+        if (status != 1 or b"preview pricing again" not in output or settings.read_bytes() != original
+                or list(profiles.iterdir()) != [settings]):
+            raise SystemExit("Expected a changed usage statement to stop the pricing update")
+
+
 def check_first_inventory(directory, binary):
     with TemporaryDirectory(prefix="seatwise inventory ") as temp:
         workspace = Path(temp)
@@ -3583,6 +3616,7 @@ def smoke_test(directory, binary, version):
     if os.name == "posix":
         check_first_workspace(directory, binary)
         check_figma_setup(directory, binary)
+        check_mapped_pricing(directory, binary)
         check_first_inventory(directory, binary)
     check_native_receipt(directory, run)
     pool = json.loads(run("app", "jetbrains-usage", "examples/jetbrains.sample.csv",

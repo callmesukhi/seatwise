@@ -1331,6 +1331,7 @@ mod tests {
             let (old, new) = screen.split_once("Proposed pricing:").unwrap();
             assert!(old.contains("USD 226.00") && !new.contains("USD 226.00"));
             assert!(new.contains("Pay-per-assignment estimate") && new.contains("EUR 99.50"));
+            assert!(new.contains("Different currencies") && !new.contains("under proposed terms"));
             let updated = crate::Config::load(Path::new("west.toml")).unwrap();
             let billing = updated.billing().unwrap();
             assert_eq!(billing.purchased(crate::Seat::Full), None);
@@ -1372,6 +1373,122 @@ mod tests {
                     .contains("profile east uses the same Figma policy")
             );
             assert_eq!(backups().len(), 2);
+        });
+    }
+
+    #[test]
+    fn guided_pricing_checks_the_saved_roster_and_does_not_treat_missing_rates_as_zero() {
+        use std::fs;
+
+        super::super::reader::tests::reader_workspace("missing-rate-preview", || {
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            let prices = include_str!("../../../examples/custom.toml")
+                .replace("examples/licenses.sample.csv", "incoming/team.csv");
+            let (partial, _) = prices.split_once("tiers.basic =").unwrap();
+            let path = "seatwise.d/team.toml";
+            fs::write(path, partial).unwrap();
+            let csv = include_str!("../../../examples/licenses.sample.csv");
+            fs::write("incoming/team.csv", csv).unwrap();
+            let edit = "10\nteam\n5\nbasic\ny\n500\n2\n0\ny\n5\ny\n";
+            let screen = run_home(&format!("{edit}\n\n")).unwrap();
+            let (before, after) = screen.split_once("Proposed pricing:").unwrap();
+            assert!(before.contains("No cost estimate: unpriced destination"));
+            assert!(after.contains("current monthly 109.00") && after.contains("1 extra needed"));
+            assert!(!after.contains("under proposed terms") && !screen.contains('@'));
+            assert_eq!(fs::read_to_string(path).unwrap(), partial);
+            let pinned = format!(
+                "account='test'\nscheduled_roster_sha256='{}'\n{partial}",
+                "0".repeat(64)
+            );
+            fs::write(path, &pinned).unwrap();
+            fs::write(
+                "incoming/team.csv",
+                "account,user_id,email,license,assigned_on,protected,last_login,last_use,last_premium\n\
+                 test,42,lee@example.com,pro,2026-01-01,false,2026-03-01,2026-03-01,2026-03-01\n",
+            )
+            .unwrap();
+            let error = run_home(edit).unwrap_err();
+            assert!(
+                error.to_string().contains("saved roster pin mismatch"),
+                "{error}"
+            );
+            assert_eq!(fs::read_to_string(path).unwrap(), pinned);
+            assert_eq!(fs::read_dir("seatwise.d").unwrap().count(), 1);
+        });
+    }
+
+    #[test]
+    fn guided_pricing_uses_the_whole_invoice_and_withholds_over_cap_forecasts() {
+        use std::fs;
+
+        super::super::reader::tests::reader_workspace("invoice-preview", || {
+            fs::create_dir_all("seatwise.d/agreements").unwrap();
+            fs::create_dir("incoming").unwrap();
+            let prices = include_str!("../../../examples/custom.toml")
+                .replace("examples/licenses.sample.csv", "incoming/east.csv")
+                .replace("sample", "east")
+                .replace("fixed_monthly_cents = 1000", "fixed_monthly_cents = 0");
+            let (settings, terms) = prices.split_once("[renewal]").unwrap();
+            let (_, rates) = terms.split_once("[contract]").unwrap();
+            let east = format!("agreement='suite'\n{settings}[contract]{rates}");
+            let west = east.replace("east", "west");
+            let path = "seatwise.d/first.toml";
+            fs::write(path, &east).unwrap();
+            let csv = include_str!("../../../examples/licenses.sample.csv");
+            fs::write("incoming/east.csv", csv).unwrap();
+            fs::write(
+                "incoming/west.csv",
+                csv.replace("@example.", "@west.example."),
+            )
+            .unwrap();
+            fs::write(
+                "seatwise.d/agreements/suite.toml",
+                "id='suite'\ncurrency='USD'\nmembers=['custom/east','custom/west']\n\
+                 minimum_monthly_cents=15000\nfixed_monthly_cents=1000\n\
+                 [commitment]\ntiers=['custom/east/pro','custom/west/pro']\n\
+                 minimum=10\nshortfall_monthly_cents=1000\nmaximum=12\n",
+            )
+            .unwrap();
+            let edit = "10\nfirst\n5\npro\n2500\n6\ny\n";
+            let error = run_home(edit).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("restore all shared invoice members")
+            );
+            fs::write(
+                "seatwise.d/second.toml",
+                west.replace("2026-12-20", "2026-12-19"),
+            )
+            .unwrap();
+            let different_days = run_home(&format!("{edit}\n\n")).unwrap();
+            assert_eq!(different_days.matches("No combined estimate").count(), 2);
+            assert!(!different_days.contains("under proposed terms"));
+            fs::write("seatwise.d/second.toml", &west).unwrap();
+            let capped = run_home("10\nfirst\n5\npro\n2500\n8\ny\n\n\n").unwrap();
+            let (_, proposal) = capped.split_once("Proposed pricing:").unwrap();
+            assert!(proposal.contains("exceed the agreement allocation cap"));
+            assert!(
+                !proposal.contains("renewal savings") && !proposal.contains("under proposed terms")
+            );
+            assert_eq!(fs::read_to_string(path).unwrap(), east);
+            let screen = run_home(&format!("{edit}y\n\n")).unwrap();
+            let (before, after) = screen.split_once("Proposed pricing:").unwrap();
+            assert!(
+                before.contains("USD monthly 208.00")
+                    && before.contains("from proposals USD -24.00")
+            );
+            assert!(
+                after.contains("USD monthly 253.00") && after.contains("from proposals USD 30.00")
+            );
+            assert!(after.contains("USD 45.00 more under proposed terms"));
+            assert!(!screen.contains('@') && !screen.contains("standalone estimate"));
+            assert_eq!(fs::read_to_string("seatwise.d/second.toml").unwrap(), west);
+            assert_eq!(
+                load("first").unwrap().contract.unwrap().tiers["pro"].purchased,
+                Some(6)
+            );
         });
     }
 

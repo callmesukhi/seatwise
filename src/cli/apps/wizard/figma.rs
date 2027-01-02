@@ -301,8 +301,12 @@ pub(super) fn edit_pricing(
             writeln!(ui.out, "Current pricing:")?;
             review::financials(ui, &summary)?;
         }
+        let monthly = |b: &crate::report::Estimate| (b.currency.clone(), b.current_monthly_cents);
+        let current = summary.billing.as_ref().map(monthly);
+        let repriced = summary.with_billing(Some(new_terms));
         writeln!(ui.out, "Proposed pricing:")?;
-        review::summary(ui, &summary.with_billing(Some(new_terms)))?;
+        review::summary(ui, &repriced)?;
+        apps::portfolio::price_change(ui, current, repriced.billing.as_ref().map(monthly))?;
         Some(audit.review_id)
     } else {
         None

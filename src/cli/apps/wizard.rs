@@ -1480,11 +1480,38 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         writeln!(ui.out, "No settings changed.")?;
         return Ok(());
     }
+    let reviewed = if matches!(setting.as_str(), "4" | "5" | "14")
+        && profile.inventory_source().is_some()
+        && ui.confirm(
+            if profile.agreement.is_some() {
+                "Preview costs using saved evidence for every subscription on this invoice?"
+            } else {
+                "Preview costs using the saved inventory and evidence?"
+            },
+            false,
+        )? {
+        Some(super::portfolio::pricing_preview(
+            Some(ui),
+            key,
+            &original,
+            &profile,
+        )?)
+    } else {
+        None
+    };
     writeln!(
         ui.out,
         "Re-audit before review. Original formatting and comments will remain only in the backup."
     )?;
     if ui.confirm("Back up and replace this profile?", false)? {
+        if let Some(inputs) = reviewed {
+            if !path.symlink_metadata()?.is_file()
+                || fs::read_to_string(path)? != original
+                || super::portfolio::pricing_preview(None, key, &original, &profile)? != inputs
+            {
+                return Err("invoice settings or evidence changed; preview pricing again".into());
+            }
+        }
         if matches!(setting.as_str(), "18" | "19")
             && !first_report
             && profile.requires_directory_check()
@@ -2410,13 +2437,13 @@ mod tests {
                 &path,
             )
         };
-        edit("5\npro\n2500\n\n\n\n").unwrap();
+        edit("5\npro\n2500\n\n\ny\n\n").unwrap();
         edit("12\nenterprise\n\n\n").unwrap();
         assert!(edit("12\nnot a plan\n").is_err());
         assert!(edit("14\npro, basic\n7\n501\nn\ny\n").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
-        edit("5\npro\n2500\n6\n1\ny\n").unwrap();
+        edit("5\npro\n2500\n6\n1\ny\ny\n").unwrap();
         let updated = fs::read_to_string(&path).unwrap();
         let profile: Profile = toml::from_str(&updated).unwrap();
         profile.validate().unwrap();
@@ -2490,7 +2517,7 @@ mod tests {
         use crate::apps::evidence::Outcome;
         assert_eq!(findings[0].outcome, Outcome::Propose(Action::Unassign));
         assert_eq!(findings[1].outcome, Outcome::Keep);
-        edit("14\npro, basic\n7\n500\ny\n8\ny\n").unwrap();
+        edit("14\npro, basic\n7\n500\ny\n8\n\ny\n").unwrap();
         let read_terms = || {
             super::super::parse_profile("training", &fs::read_to_string(&path).unwrap())
                 .unwrap()
@@ -2499,16 +2526,16 @@ mod tests {
                 .commitment
         };
         assert_eq!(read_terms().unwrap().maximum, Some(8));
-        edit("14\n-\ny\n").unwrap();
+        edit("14\n-\n\ny\n").unwrap();
         assert!(read_terms().is_none());
         let before = fs::read_to_string(&path).unwrap();
         let expected = Profile::parse("training", &before).unwrap();
         assert_eq!(expected.unpriced_policy_tiers(), ["extra"]);
         assert!(edit("5\nunrelated\ny\n").is_err());
         edit("5\nextra\n\n").unwrap();
-        edit("5\nextra\ny\n700\n2\n1\ny\n5\nn\n").unwrap();
+        edit("5\nextra\ny\n700\n2\n1\ny\n5\n\nn\n").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
-        edit("5\nextra\ny\n700\n2\n1\ny\n5\ny\n").unwrap();
+        edit("5\nextra\ny\n700\n2\n1\ny\n5\n\ny\n").unwrap();
         let mut repaired = Profile::parse("training", &fs::read_to_string(&path).unwrap()).unwrap();
         assert!(repaired.unpriced_policy_tiers().is_empty());
         let added = repaired

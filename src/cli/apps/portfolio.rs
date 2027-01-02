@@ -3,8 +3,10 @@
 pub(super) mod delivery;
 mod executive;
 mod grouped;
+mod pricing;
 mod readiness;
 
+pub(super) use pricing::{price_change, pricing_preview};
 pub(super) use readiness::check_all;
 
 use std::collections::{BTreeMap, BTreeSet};

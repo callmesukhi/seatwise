@@ -5192,12 +5192,7 @@ fn evaluate_bytes(
         evidence::protect_base(&mut rows, link, &assignments)?;
         digest.linked(snapshot.profile, snapshot.inventory);
     }
-    let usage = profile
-        .usage
-        .as_deref()
-        .map(fs::read)
-        .transpose()
-        .map_err(|_| "cannot read metered usage statement")?;
+    let usage = read_usage(profile)?;
     Ok(Evaluation {
         rows,
         claude_enterprise,
@@ -5212,6 +5207,14 @@ fn evaluate_bytes(
         usage,
         agreement,
     })
+}
+
+fn read_usage(profile: &Profile) -> Result<Option<Vec<u8>>> {
+    profile
+        .usage
+        .as_deref()
+        .map(|path| super::managed::read_artifact(path, "metered usage statement", 64))
+        .transpose()
 }
 
 fn audit_joined(
