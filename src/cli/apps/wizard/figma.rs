@@ -25,12 +25,22 @@ fn choose_policy(
 ) -> Result<Option<PathBuf>> {
     let dedicated = PathBuf::from(format!("seatwise.figma.{key}.toml"));
     let path = loop {
-        let exists = default.try_exists()?;
-        let action = if exists { "use" } else { "create" };
+        let exists = default.try_exists();
+        match &exists {
+            Ok(found) => write!(
+                ui.out,
+                "Figma policy: Enter to {} {}, ",
+                if *found { "use" } else { "create" },
+                default.to_string_lossy().escape_debug(),
+            )?,
+            Err(error) => write!(
+                ui.out,
+                "Cannot inspect the default policy ({error}). Choose "
+            )?,
+        }
         writeln!(
             ui.out,
-            "Figma policy: Enter to {action} {}, :file for an existing policy or :new to create {}.",
-            default.to_string_lossy().escape_debug(),
+            ":file for an existing policy or :new to create {}.",
             dedicated.display()
         )?;
         match ui.prompt("Policy choice (- to cancel):")?.as_str() {
@@ -38,8 +48,11 @@ fn choose_policy(
             ":file" => {
                 return apps::prompt_file(ui, "Existing policy path (Enter to cancel):", None);
             }
-            "" if exists => return Ok(Some(default.to_owned())),
-            "" => break default.to_owned(),
+            "" => match exists {
+                Ok(true) => return Ok(Some(default.to_owned())),
+                Ok(false) => break default.to_owned(),
+                Err(_) => continue,
+            },
             ":new" if dedicated.try_exists()? => {
                 writeln!(
                     ui.out,
@@ -75,7 +88,13 @@ pub(in crate::cli::apps) fn configure(
             writeln!(ui.out, "Choose a regular policy file.")?;
             continue;
         }
-        let original = config_text(&path)?;
+        let original = match config_text(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                writeln!(ui.out, "{error}")?;
+                continue;
+            }
+        };
         match parse_config(&original, &path.to_string_lossy()) {
             Ok(config) => break (path, original, config),
             Err(error) => writeln!(ui.out, "{error}")?,
@@ -115,7 +134,9 @@ pub(in crate::cli::apps) fn configure(
         ui.out,
         "Setup compares local People exports for exact duplicates. It does not copy files or authorize seat changes."
     )?;
-    super::source(ui, profile)?;
+    if !super::source(ui, profile)? {
+        return Ok(false);
+    }
     super::figma_sources(ui, profile)?;
     profile.validate()?;
     if profile.account.is_some() {

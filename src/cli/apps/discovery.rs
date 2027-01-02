@@ -1191,10 +1191,14 @@ mod tests {
             fs::write("bad.toml", "secret='do-not-display'").unwrap();
             let screen = run_home("1\nfigma\n1\nstudio\n:file\nbad.toml\n-\n\n").unwrap();
             assert!(screen.contains("invalid configuration") && !screen.contains("do-not-display"));
+            let screen =
+                run_home("1\nfigma\n1\nstudio\n\nincoming/team.csv\n9999-01-01\n\n\n").unwrap();
+            assert!(screen.contains("from the future") && !screen.contains("Save Figma profile"));
             assert!(!Path::new("seatwise.d").exists());
-            let connect = "1\nfigma\n1\nstudio\n:file\nmissing.toml\nold.toml\nincoming/team.csv\n2026-12-20\n\n";
+            let connect = "1\nfigma\n1\nstudio\n:file\nmissing.toml\nold.toml\nmissing.csv\nincoming/team.csv\nbad-date\n9999-01-01\n2026-12-20\n\n";
             let screen = run_home(&format!("{connect}\n\n")).unwrap();
             assert!(screen.contains("File not found") && screen.contains("Profile not saved"));
+            assert!(screen.contains("existing People CSV") && screen.contains("from the future"));
             assert!(
                 screen.contains("enterprise | figma_direct")
                     && screen.contains("Protected users: 1")
@@ -1210,6 +1214,8 @@ mod tests {
             assert!(screen.contains("audited assignments: 12 | proposals: 2"));
             let saved = load("studio").unwrap();
             assert_eq!(saved.config.as_deref(), Some(Path::new("old.toml")));
+            assert_eq!(saved.csv.as_deref(), Some(Path::new("incoming/team.csv")));
+            assert_eq!(saved.as_of.as_deref(), Some("2026-12-20"));
             assert_eq!(saved.account.as_deref(), Some("123456"));
             assert_eq!(fs::read_to_string("old.toml").unwrap(), policy);
             assert_eq!(fs::read_to_string("incoming/team.csv").unwrap(), people);

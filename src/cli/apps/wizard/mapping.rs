@@ -1,7 +1,6 @@
 //! Pick existing CSV headers without guessing column meanings from people's data.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 use jiff::civil::Date;
 
@@ -24,24 +23,18 @@ pub(super) fn choose(
     policy: &mut Policy,
 ) -> Result<Option<Inventory>> {
     ui.step("Use a complete inventory, not an activity log. The first row will be displayed as headers. Enter cancels.")?;
-    let path = ui.prompt("Private assignment CSV path:")?;
-    if path.is_empty() {
+    let Some(path) = apps::prompt_file(ui, "Private assignment CSV path:", None)? else {
         return Ok(None);
-    }
-    let bytes = read_artifact(Path::new(&path), "assignment CSV", 64)?;
-    let stamp = ui.prompt("UTC export date YYYY-MM-DD:")?;
-    if stamp.is_empty() {
+    };
+    let bytes = read_artifact(&path, "assignment CSV", 64)?;
+    let Some(date) = crate::cli::prompt_export_date(ui, true)? else {
         return Ok(None);
-    }
-    let date = apps::parse_date(&stamp)?;
-    if date > crate::people::today() {
-        return Err("inventory cannot be from the future".into());
-    }
+    };
     let Some(tier_columns) = pick(ui, &bytes, policy)? else {
         return Ok(None);
     };
-    profile.csv = Some(path.into());
-    profile.as_of = Some(stamp);
+    profile.csv = Some(path);
+    profile.as_of = Some(date.to_string());
     Ok(Some(Inventory {
         bytes,
         date,
@@ -358,6 +351,7 @@ impl Inventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn select(csv: &[u8], answers: &str) -> (Result<bool>, Policy, String) {
         let mut policy = Policy::default();
@@ -419,7 +413,7 @@ mod tests {
             let mut screen = Vec::new();
             let mut profile = apps::new_profile(custom, "trial".into());
             let input = format!(
-                "team\n\n:csv\nexamples/licenses.sample.csv\n2026-12-20\n\
+                "team\n\n:csv\nexamples\nexamples/licenses.sample.csv\n2026-02-31\n9999-01-01\n2026-12-20\n\
                  1\n2\n4\n3\n5\ny\n\n\ny\ny\n365\n\n\n\ny\n\
                  pro\ndowngrade\nbasic\n5\n7\n7\n6,6\n6\nbasic\n\n\n\
                  y\n29\n45\n180\n{window}\n{coverage}\n\
@@ -439,6 +433,8 @@ mod tests {
             (profile, String::from_utf8(screen).unwrap())
         };
         let (profile, screen) = configure("120", 365);
+        assert!(screen.contains("not a directory") && screen.contains("from the future"));
+        assert_eq!(profile.as_of.as_deref(), Some("2026-12-20"));
         let saved: Profile = toml::from_str(&toml::to_string(&profile).unwrap()).unwrap();
         let p = saved.policy.unwrap();
         assert_eq!(

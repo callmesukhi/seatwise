@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Correct invalid inventory dates and inbox paths during guided setup and editing. A missing People or custom mapping CSV no longer ends setup. An inaccessible default Figma policy leaves other policy choices available.
 - Add or replace Figma prices and prepaid quantities after setup with [`app edit PROFILE`, setting 4](docs/applications.md#update-a-subscription). Compare costs against the same inventory before saving, or use `report::Summary::with_billing` offline. Shared policies are refused and the original file is backed up.
 - [Connect Figma](docs/first-audit.md#guided-setup) with a chosen policy, preview local People evidence and confirm the profile separately. Guided setup checks for duplicate tenants and exports before saving. The [upgrade rehearsal](docs/releasing.md#rehearse-on-a-clean-machine) also checks v0.2.0 directory protections and prepaid decisions.
 - [Protect renewal alerts](docs/applications.md#protect-a-renewal-schedule) against missing subscriptions and changed deadlines with `renewals --show-notice-pin` and `--expect-notice-pin`, guided task **6** or `Workspace::renewals_with_pin`.

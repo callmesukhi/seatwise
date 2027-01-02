@@ -476,8 +476,7 @@ pub(super) fn configure(
     if let Some(inventory) = inventory {
         return inventory.preview(ui, profile);
     }
-    source(ui, profile)?;
-    Ok(true)
+    source(ui, profile)
 }
 
 fn salesforce_domain(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
@@ -1109,7 +1108,11 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
     let mut first_report = false;
     match setting.as_str() {
         "" => return Ok(()),
-        "1" => source(ui, &mut profile)?,
+        "1" => {
+            if !source(ui, &mut profile)? {
+                return Ok(());
+            }
+        }
         "20" if salesforce => salesforce_domain(ui, &mut profile)?,
         "21" if can_pin => {
             writeln!(ui.out, "Use this subscription's roster pin, not a delivery or portfolio pin. Verify the full roster independently before saving. Ordinary audits remain available for investigation.")?;
@@ -1739,7 +1742,7 @@ fn figma_sources(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn source(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
+fn source(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<bool> {
     let csv = if profile.policy.is_some() {
         loop {
             let path = ui.prompt("Complete inventory CSV path, :inbox for daily deliveries or ? for source requirements (Enter to skip):")?;
@@ -1763,25 +1766,42 @@ pub(super) fn source(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()>
             ui.out,
             "Use a separate private directory for this subscription. Audits pick the newest people-YYYY-MM-DD.csv from today or yesterday UTC."
         )?;
-        let dir = ui.prompt("Existing trusted inbox directory (Enter to cancel):")?;
-        if dir.is_empty() {
-            return Ok(());
-        }
-        let dir = PathBuf::from(dir);
-        super::super::activity::latest_delivery(&dir, crate::people::today())?;
+        let dir = loop {
+            let dir = ui.prompt("Existing trusted inbox directory (Enter to cancel):")?;
+            if dir.is_empty() {
+                return Ok(false);
+            }
+            let dir = PathBuf::from(dir);
+            match crate::cli::activity::latest_delivery(&dir, crate::people::today()) {
+                Ok(_) => break dir,
+                Err(error) => writeln!(ui.out, "Cannot use this inbox: {error}")?,
+            }
+        };
         profile.inbox = Some(dir);
         profile.csv = None;
         profile.as_of = None;
     } else if !csv.is_empty() {
-        let date = super::parse_date(&ui.prompt("UTC export date YYYY-MM-DD:")?)?;
-        if date > crate::people::today() {
-            return Err("inventory cannot be from the future".into());
-        }
-        profile.csv = Some(csv.into());
+        let path = if profile.config.is_some() && !Path::new(&csv).is_file() {
+            let Some(file) = super::prompt_file(
+                ui,
+                "File unavailable. Choose an existing People CSV (Enter to cancel):",
+                None,
+            )?
+            else {
+                return Ok(false);
+            };
+            file
+        } else {
+            PathBuf::from(csv)
+        };
+        let Some(date) = crate::cli::prompt_export_date(ui, true)? else {
+            return Ok(false);
+        };
+        profile.csv = Some(path);
         profile.as_of = Some(date.to_string());
         profile.inbox = None;
     }
-    Ok(())
+    Ok(true)
 }
 
 fn rules(
@@ -2582,7 +2602,8 @@ mod tests {
             )
         };
         let inbox = format!("1\n:inbox\n{}\n", dir.display());
-        edit("1\n:inbox\n\n").unwrap();
+        edit("1\n:inbox\nmissing-directory\n\n").unwrap();
+        edit("1\nnew.csv\nnot-a-date\n9999-01-01\n\n").unwrap();
         edit(&format!("{inbox}\n")).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         edit(&format!("{inbox}y\n")).unwrap();
@@ -2601,7 +2622,7 @@ mod tests {
         edit("17\nyesterday\n\n").unwrap();
         assert!(read().scheduled_day.is_none());
         edit("17\nyesterday\ny\n").unwrap();
-        edit("1\nnew.csv\n2020-01-01\ny\n").unwrap();
+        edit("1\nnew.csv\n2020-02-31\n9999-01-01\n2020-01-01\ny\n").unwrap();
         let updated = read();
         assert_eq!(updated.csv.as_deref(), Some(Path::new("new.csv")));
         assert_eq!(updated.as_of.as_deref(), Some("2020-01-01"));
