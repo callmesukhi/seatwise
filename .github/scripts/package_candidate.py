@@ -17,7 +17,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from check_install import (SAMPLE_COUNTS, check_file, check_provider_schedule, environment, example_files,
-                           provider_inputs, rehearse, require_directory_evidence)
+                           provider_inputs, rehearse, require_directory_evidence, run as run_isolated)
 from package_manifests import homebrew_formula
 from verify_archive import FILES, SOURCES, reviewed_files, verify
 from verify_download import archive_name
@@ -91,55 +91,114 @@ def cursor_example(example):
     return json.dumps(report)
 
 
-def check_terminal_submission(directory, binary, submit, outbox, received, identity):
+def terminal_confirmation(directory, command, initial, prompt, reply):
     import select
     import time
 
+    env, _ = environment(directory)
+    env["NO_COLOR"] = "1"
+    # Keep the slave open until all output is read. Unix systems differ in
+    # how a read on the master behaves when the last slave closes.
+    master, slave = os.openpty()
+    try:
+        process = subprocess.Popen(command, cwd=directory, env=env, stdin=slave, stdout=slave, stderr=slave)
+        try:
+            if initial:
+                os.write(master, initial)
+            output = bytearray()
+            answered = False
+            deadline = time.monotonic() + 20
+            while process.poll() is None or select.select([master], [], [], 0)[0]:
+                if time.monotonic() >= deadline:
+                    raise SystemExit("Timed out waiting for terminal confirmation or exit")
+                if not select.select([master], [], [], 0.1)[0]:
+                    continue
+                output.extend(os.read(master, 4096))
+                if len(output) > 65536:
+                    raise SystemExit("Unexpectedly large terminal output")
+                if not answered and prompt in output:
+                    os.write(master, reply(output))
+                    answered = True
+            if not answered:
+                raise SystemExit("Missing terminal confirmation")
+            return process.returncode, output
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def check_first_inventory(directory, binary):
+    with TemporaryDirectory(prefix="seatwise inventory ") as temp:
+        workspace = Path(temp)
+        env, _ = environment(workspace)
+        profiles = workspace / "seatwise.d"
+        profiles.mkdir(mode=0o700)
+        settings = profiles / "design.toml"
+        original = b"# Keep this comment\nversion=1\napplication='figma'\nworkspace='design'\nconfig='policy.toml'\n"
+        settings.write_bytes(original)
+        shutil.copyfile(directory / "examples/seatwise.toml", workspace / "policy.toml")
+        source = workspace / "people.csv"
+        people = (directory / "examples/people.sample.csv").read_bytes()
+        command = [directory / binary]
+        for case in ("cancel", "drift", "confirm"):
+            source.write_bytes(people)
+
+            def reply(preview):
+                if b"12 audited, 0 excluded, 0 quarantined" not in preview or b"@" in preview:
+                    raise SystemExit("Missing or identifying first-inventory preview")
+                if case == "drift":
+                    source.write_bytes(people + b"\n")
+                return b"\n\n" if case == "cancel" else b"y\n3\n\n"
+
+            status, output = terminal_confirmation(
+                workspace, command, b"2\ndesign\n:use\nmissing.csv\npeople.csv\nbad\n2026-12-20\n",
+                b"use this inventory for audits?", reply)
+            expected = {"cancel": b"Cancelled. No files or settings changed.",
+                        "drift": b"inventory changed since preview",
+                        "confirm": b"subscriptions: 1 | audited assignments: 12"}
+            if status != (1 if case == "drift" else 0) or expected[case] not in output or b"@" in output:
+                raise SystemExit(f"Unexpected first-inventory result during {case}")
+            if case != "confirm" and (list(profiles.iterdir()) != [settings] or settings.read_bytes() != original):
+                raise SystemExit(f"Unexpected first-inventory write during {case}")
+
+        backup, = profiles.glob("design.*.bak")
+        saved = profiles / "inventory.design.2026-12-20.csv"
+        if (set(profiles.iterdir()) != {settings, backup, saved} or saved.samefile(source)
+                or saved.read_bytes() != people or source.read_bytes() != people or backup.read_bytes() != original
+                or any(p.is_symlink() or p.stat().st_mode & 0o777 != 0o600 for p in profiles.iterdir())):
+            raise SystemExit("Expected a private, independent People copy and original profile backup")
+        source.unlink()
+        audit = run_isolated(command[0], workspace, env, "audit", "--all")
+        if "audited assignments: 12 | proposals: 3 | reviews: 4 | keeps: 5" not in audit:
+            raise SystemExit("A fresh portfolio audit did not use the saved People inventory")
+
+
+def check_terminal_submission(directory, binary, submit, outbox, received, identity):
     grants = directory / "workflow.csv"
     original = grants.read_bytes()
     changed = original.replace(b"rule-pro", b"other-rule")
     if original == changed:
         raise SystemExit("Expected a synthetic workflow rule")
     route = outbox / "seatwise-route.json"
-    env, _ = environment(directory)
-    env["NO_COLOR"] = "1"
     for case in ("cancel", "drift", "confirm"):
-        # Keep the slave open until all output is read. Unix systems differ in
-        # how a read on the master behaves when the last slave closes.
-        master, slave = os.openpty()
+        def reply(preview):
+            if (b"User ID: app-1" not in preview or b"Source rule: rule-pro" not in preview
+                    or b"ops-case-42" in preview or b"lee@example.com" in preview):
+                raise SystemExit("Unexpected workflow confirmation fields")
+            if case == "drift":
+                grants.write_bytes(changed)
+            return b"SUBMIT ops 1 \n" if case == "cancel" else b"SUBMIT ops 1\n"
+
         try:
-            process = subprocess.Popen(
-                [directory / binary, *submit, "--send"], cwd=directory, env=env,
-                stdin=slave, stdout=slave, stderr=slave,
-            )
-            try:
-                output = bytearray()
-                deadline = time.monotonic() + 20
-                while b"Type SUBMIT ops 1" not in output:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
-                        raise SystemExit(f"No terminal confirmation for {case}")
-                    output.extend(os.read(master, 4096))
-                    if len(output) > 65536:
-                        raise SystemExit("Unexpectedly large workflow preview")
-                if (b"User ID: app-1" not in output or b"Source rule: rule-pro" not in output
-                        or b"ops-case-42" in output or b"lee@example.com" in output):
-                    raise SystemExit("Unexpected workflow confirmation fields")
-                if case == "drift":
-                    grants.write_bytes(changed)
-                os.write(master, b"SUBMIT ops 1 \n" if case == "cancel" else b"SUBMIT ops 1\n")
-                status = process.wait(timeout=20)
-                while select.select([master], [], [], 0)[0]:
-                    output.extend(os.read(master, 4096))
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                    process.wait()
-                if case == "drift":
-                    grants.write_bytes(original)
+            status, output = terminal_confirmation(
+                directory, [directory / binary, *submit, "--send"], b"", b"Type SUBMIT ops 1", reply)
         finally:
-            os.close(master)
-            os.close(slave)
+            if case == "drift":
+                grants.write_bytes(original)
         if status != (1 if case == "drift" else 0):
             raise SystemExit(f"Unexpected submission status for {case}: {status}")
         if case == "cancel" and b"Cancelled. Nothing queued." not in output:
@@ -3330,6 +3389,8 @@ def smoke_test(directory, binary, version):
             raise SystemExit(f"Empty {filename} in candidate archive")
     if run("--version").strip() != f"seatwise {version}":
         raise SystemExit("Unexpected version in candidate archive")
+    if os.name == "posix":
+        check_first_inventory(directory, binary)
     check_native_receipt(directory, run)
     pool = json.loads(run("app", "jetbrains-usage", "examples/jetbrains.sample.csv",
                           "--license", "All Products Pack", "--from", "2026-01-10",

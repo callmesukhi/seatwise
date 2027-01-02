@@ -3309,7 +3309,7 @@ fn import(
         ImportTarget::FirstInventory => {
             let current = load(profile)?;
             let csv = prepare(&current)?;
-            wizard::first_inventory(ui, profile, &current, kind, &csv, *as_of, || {
+            wizard::first_inventory(ui, profile, &current, &csv, *as_of, || {
                 if prepare(&current)? != csv {
                     return Err(
                         "import changed since preview; check the original files again".into(),
@@ -3386,7 +3386,7 @@ fn overview(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) -> Result<()> 
             .collect::<Vec<_>>();
         writeln!(
             ui.out,
-            "Inventory source not set ({count} of {}): {}{}\nUse :setup for collection options, 10 to save a CSV or inbox, or 28 to check inputs.",
+            "Inventory source not set ({count} of {}): {}{}\nUse :setup for collection options, 2 then :use to copy a first CSV, 10 to set a path or inbox, or 28 to check inputs.",
             entries.len(),
             keys.join(", "),
             if count > keys.len() { ", ..." } else { "" }
@@ -3651,20 +3651,26 @@ fn portfolio_configured(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) ->
 fn prompt_file(
     ui: &mut Terminal<'_>,
     prompt: &str,
-    prepare_for: Option<&str>,
+    audit: Option<(&str, &Profile)>,
 ) -> Result<Option<PathBuf>> {
     loop {
         let path = ui.prompt(prompt)?;
         if path.is_empty() {
             return Ok(None);
         }
-        if let Some(key) = prepare_for.filter(|_| path == ":prepare") {
-            writeln!(
-                ui.out,
-                "Audit cancelled. Prepare evidence for {key}, then start a new audit."
-            )?;
-            guided_import(ui, key.to_owned())?;
-            return Ok(None);
+        if let Some((key, profile)) = audit {
+            if path == ":prepare" && profile.policy.is_some() {
+                writeln!(
+                    ui.out,
+                    "Audit cancelled. Prepare evidence for {key}, then start a new audit."
+                )?;
+                guided_import(ui, key.to_owned())?;
+                return Ok(None);
+            }
+            if path == ":use" {
+                wizard::copy_first_inventory(ui, key, profile)?;
+                return Ok(None);
+            }
         }
         match fs::metadata(&path) {
             Ok(meta) if meta.is_file() => return Ok(Some(PathBuf::from(path))),
@@ -3693,13 +3699,16 @@ fn guided_audit(
 ) -> Result<()> {
     let profile = load(&key)?;
     let one_off = if profile.inventory_source().is_none() {
+        writeln!(
+            ui.out,
+            "Type :use instead of a path to preview and save a private copy for future audits. No separate report will be written."
+        )?;
         let prompt = if profile.policy.is_some() {
             "One-time inventory CSV path, :prepare for import options (Enter to cancel):"
         } else {
             "One-time Figma People CSV path (Enter to cancel):"
         };
-        let Some(path) = prompt_file(ui, prompt, profile.policy.as_ref().map(|_| key.as_str()))?
-        else {
+        let Some(path) = prompt_file(ui, prompt, Some((&key, &profile)))? else {
             return Ok(());
         };
         let Some(date) = super::prompt_export_date(ui, true)? else {
@@ -4912,7 +4921,13 @@ fn audit_joined(
     date: Date,
 ) -> Result<&'static str> {
     profile.check_mapped_headers(bytes)?;
-    audit_summary(ui, profile, bytes, date)?;
+    audit_summary(
+        ui,
+        profile,
+        bytes,
+        date,
+        &mut portfolio::Coverage::default(),
+    )?;
     Ok("No file written. No licenses changed.")
 }
 
@@ -4921,8 +4936,9 @@ fn audit_summary(
     profile: &Profile,
     bytes: &[u8],
     date: Date,
+    coverage: &mut portfolio::Coverage,
 ) -> Result<(Summary, Evaluation)> {
-    let evaluation = evaluate_bytes(profile, bytes, date, &mut portfolio::Coverage::default())?;
+    let evaluation = evaluate_bytes(profile, bytes, date, coverage)?;
     let summary = summarize(profile, date, &evaluation)?;
     display_mapped_summary(ui, &summary, &evaluation)?;
     Ok((summary, evaluation))
@@ -4938,7 +4954,13 @@ pub(super) fn audit(
     level: ReportDetails,
 ) -> Result<Summary> {
     let bytes = fs::read(path).map_err(|_| "cannot open assignment CSV")?;
-    let (summary, evaluation) = audit_summary(ui, profile, &bytes, date)?;
+    let (summary, evaluation) = audit_summary(
+        ui,
+        profile,
+        &bytes,
+        date,
+        &mut portfolio::Coverage::default(),
+    )?;
     if let Some(file) = export {
         export_json(
             file,

@@ -10,13 +10,17 @@ Cancel each guided save separately, then try submitting a blank statement. It mu
 
 For [two dates](applications.md#compare-two-statement-dates), swap earlier statements between subscriptions with identical terms. The label mismatch must stop comparison. A declining device count is valid; a declining term-to-date credit count must block the whole report.
 
+## First inventory
+
+For both Figma People and a mapped profile without a source, compare an ordinary one-time audit with the [`:use` preview](applications.md#save-the-first-inventory). Decline the save and confirm there is no new file. Change the CSV or policy at confirmation and expect refusal. Restore it and confirm: check that the private copy and profile backup match their originals, then run **3** and a fresh `audit --all`. Repeat with a completed import in **13** and change an independent grant during confirmation.
+
 ## Mapped applications
 
 Skip the inventory during setup and follow the dated audit hint for the saved profile. Compare `app import --audit` with `--out` followed by `audit --app` for the same roster and report. Remove required grant evidence: `--check-only` can still validate the join, but `--audit` must not show a forecast. Cancel a guided reader `:audit` at the default-no confirmation. No credential should be read, vendor contacted or file written on cancellation.
 
 For [reader delivery](applications.md#deliver-an-inventory), check cancellation at `:deliver` and refusal of a busy or shared inbox before credential access. With synthetic responses, change the profile or roster during each of `app fetch --audit`, `--out` and `--deliver`. No stale totals or files should appear. A successful delivery should leave just one dated inventory for offline pickup. A second fetch for the same day must stop before contacting the vendor.
 
-Before replacing a collector or assignment connector, [replay a frozen snapshot](applications.md#compare-connector-outputs). Check reordered rows, a changed date on a protected assignment and a changed grant on an unrelated subscription. Review differences privately; equal totals alone are insufficient.
+Before replacing a collector or assignment connector, [replay a frozen snapshot](applications.md#compare-connector-outputs). In **31**, use `:check`, correct a mistyped source number and try selecting the reference twice. The comparison should still require the same pin and a separate candidate. Check reordered rows, a changed date on a protected assignment and a changed grant on an unrelated subscription. Review differences privately; equal totals alone are insufficient.
 
 Keep the [reference pin](applications.md#pin-a-connector-reference) outside the candidate's workspace. Replacing both exports or relaxing the common protection policy must fail a pinned replay. Retain the candidate digest, exact build revision and scope of the exercise. Synthetic matches do not certify tenant access, coverage or permissions.
 

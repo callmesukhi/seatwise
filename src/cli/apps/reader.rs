@@ -148,7 +148,20 @@ impl<'a> Reader<'a> {
                 None
             }
             Destination::FirstInventory => {
-                super::wizard::first_inventory_path(self.key, self.profile, kind, as_of)?;
+                let (_, coverage) =
+                    super::wizard::first_inventory_target(self.key, self.profile, as_of)?;
+                if let Some(required) = coverage
+                    .subscriptions
+                    .required_import(self.profile.scope())?
+                {
+                    if kind != SourceKind::Native(required) {
+                        return Err(format!(
+                            "multiple editions require a {} inventory; see :setup",
+                            required.key()
+                        )
+                        .into());
+                    }
+                }
                 None
             }
             Destination::Check | Destination::Audit => None,
@@ -277,15 +290,10 @@ impl<'a> Reader<'a> {
         }
         recheck(&super::load(self.key).map_err(|_| "cannot recheck profile after fetch")?)?;
         if matches!(destination, Destination::FirstInventory) {
-            let message = super::wizard::first_inventory(
-                ui,
-                self.key,
-                self.profile,
-                kind,
-                &csv,
-                as_of,
-                || recheck(&super::load(self.key)?),
-            )?;
+            let message =
+                super::wizard::first_inventory(ui, self.key, self.profile, &csv, as_of, || {
+                    recheck(&super::load(self.key)?)
+                })?;
             writeln!(ui.out, "{message}")?;
             return Ok(());
         }
@@ -1135,6 +1143,36 @@ pub(super) mod tests {
             )
             .unwrap();
             let first = super::super::load("office").unwrap();
+            let preview = |name: &str| -> Result<String> {
+                let answers = format!("{name}\n{day}\n\n");
+                let mut input = answers.as_bytes();
+                let mut output = Vec::new();
+                super::super::wizard::copy_first_inventory(
+                    &mut Terminal {
+                        input: Some(&mut input),
+                        out: &mut output,
+                        color: false,
+                    },
+                    "office",
+                    &first,
+                )?;
+                Ok(String::from_utf8(output)?)
+            };
+            let plain = input
+                .replace("last_active\n", "last_active,last_login\n")
+                .replace("2,\n", "2,,\n");
+            fs::write("plain.csv", plain).unwrap();
+            assert!(
+                preview("plain.csv")
+                    .unwrap_err()
+                    .to_string()
+                    .contains("require native Licensing")
+            );
+            assert!(
+                preview(&file)
+                    .unwrap()
+                    .contains("Cancelled. No files or settings changed.")
+            );
             let reader = Reader::new("office", &first).unwrap();
             let mut answers = &b"yes\n"[..];
             let mut ui = Terminal {

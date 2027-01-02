@@ -542,7 +542,7 @@ pub(super) struct FigmaAudit {
     people: crate::People,
     date: Date,
     pub(super) report: Report,
-    review_id: String,
+    pub(super) review_id: String,
 }
 
 impl FigmaAudit {

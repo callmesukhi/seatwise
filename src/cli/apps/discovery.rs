@@ -39,7 +39,7 @@ const COMMON: &[Task] = &[
     (
         "2",
         "Audit one profile",
-        "Search saved subscriptions, audit Figma People or mapped CSVs, :prepare to import evidence",
+        "Search saved subscriptions, audit Figma People or mapped CSVs, :use a first CSV or :prepare to import evidence",
     ),
     ("3", "Audit all applications", "Portfolio summary"),
     (
@@ -1114,8 +1114,23 @@ mod tests {
         }
     }
 
+    fn run_home(answers: &str) -> Result<String> {
+        let mut input = answers.as_bytes();
+        let mut output = Vec::new();
+        super::super::home(
+            &mut Terminal {
+                input: Some(&mut input),
+                out: &mut output,
+                color: false,
+            },
+            std::path::Path::new("seatwise.toml"),
+        )?;
+        assert!(input.is_empty());
+        Ok(String::from_utf8(output).unwrap())
+    }
+
     #[test]
-    fn guided_audit_returns_home_on_missing_setup_and_uses_a_one_time_csv_without_saving_it() {
+    fn guided_audit_uses_a_one_time_csv_unless_explicitly_saved() {
         use std::fs;
         use std::path::Path;
 
@@ -1131,20 +1146,9 @@ mod tests {
                 rae@example.com,pro,2025-01-01,false,2026-12-18\n",
             )
             .unwrap();
-            let mut answers = &b"3\n7\n33\n23\n*\n2\n\n2\nunknown\n1\n\n\
+            let screen = run_home("3\n7\n33\n23\n*\n2\n\n2\nunknown\n1\n\n\
                 4\nteam\ncancelled.json\ninventory.csv\n\nteam\n:prepare\n4\n\n\
-                4\n?training\n1\nincoming/records.json\nmissing.csv\nincoming\ninventory.csv\nbad\n2099-01-01\n2026-12-20\n\n"[..];
-            let mut out = Vec::new();
-            super::super::home(
-                &mut Terminal {
-                    input: Some(&mut answers),
-                    out: &mut out,
-                    color: false,
-                },
-                Path::new("seatwise.toml"),
-            )
-            .unwrap();
-            let screen = String::from_utf8(out).unwrap();
+                4\n?training\n1\nincoming/records.json\nmissing.csv\nincoming\ninventory.csv\nbad\n2099-01-01\n2026-12-20\n\n").unwrap();
             assert_eq!(screen.matches("Portfolio audit not started").count(), 4);
             assert!(screen.contains("Create a blank assignment roster"));
             assert!(screen.contains("Choose an available activity source"));
@@ -1163,6 +1167,95 @@ mod tests {
                 serde_json::from_slice(&fs::read("incoming/records.json").unwrap()).unwrap();
             assert_eq!(saved["summary"]["audited"], 1);
             assert!(!saved.to_string().contains('@'));
+
+            let screen =
+                run_home("4\nteam\nunused.json\n:use\ninventory.csv\n2026-12-20\n\n\n").unwrap();
+            assert!(screen.contains("No separate report will be written"));
+            assert!(!Path::new("unused.json").exists());
+            assert!(load("team").unwrap().inventory_source().is_none());
+
+            let screen = run_home("team\n:use\ninventory.csv\n2026-12-20\ny\n3\n\n").unwrap();
+            assert!(screen.contains("subscriptions: 1 | audited assignments: 1"));
+            assert!(!screen.contains('@'));
+            assert_eq!(
+                fs::read(load("team").unwrap().csv.unwrap()).unwrap(),
+                fs::read("inventory.csv").unwrap()
+            );
+        });
+    }
+
+    #[test]
+    fn first_people_inventory_requires_clean_rows_and_rechecks_the_policy_before_saving() {
+        use std::{fs, path::Path};
+
+        super::super::reader::tests::reader_workspace("first-people", || {
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            let settings =
+                "version=1\napplication='figma'\nworkspace='design'\nconfig='policy.toml'\n";
+            let people = include_str!("../../../examples/people.sample.csv");
+            let config = include_str!("../../../examples/seatwise.toml");
+            let original = Path::new("incoming/people.csv");
+            let destination = Path::new("seatwise.d/inventory.design.2026-12-20.csv");
+            fs::write("seatwise.d/design.toml", settings).unwrap();
+            fs::write("policy.toml", config).unwrap();
+            let copy = "2\ndesign\n:use\nincoming/people.csv\n2026-12-20\n";
+            fs::write(original, people.replacen("avery@example.com", "invalid", 1)).unwrap();
+            assert!(
+                run_home(copy)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("quarantined")
+            );
+            fs::write(original, people).unwrap();
+            let screen = run_home(&format!("{copy}\n3\n\n")).unwrap();
+            assert!(
+                screen.contains("12 audited") && screen.contains("Portfolio audit not started")
+            );
+
+            fs::write("seatwise.d/other.toml", settings.replace("design", "other")).unwrap();
+            fs::write(
+                "policy.toml",
+                "figma_plan='enterprise'\nmode='figma_direct'\n\
+                [figma_direct]\ntenant_id='123'\nallowed_user_ids=[]\n",
+            )
+            .unwrap();
+            assert!(
+                run_home(copy)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("duplicate subscription")
+            );
+            fs::remove_file("seatwise.d/other.toml").unwrap();
+            fs::write("policy.toml", config).unwrap();
+
+            let mut yes = &b"y\n"[..];
+            let error = super::super::wizard::first_inventory(
+                &mut Terminal {
+                    input: Some(&mut yes),
+                    out: &mut Vec::new(),
+                    color: false,
+                },
+                "design",
+                &load("design").unwrap(),
+                people.as_bytes(),
+                "2026-12-20".parse().unwrap(),
+                || Ok(fs::write("policy.toml", format!("{config}\n# Changed\n"))?),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("audit evidence changed"));
+            assert_eq!(fs::read_dir("seatwise.d").unwrap().count(), 1);
+            assert_eq!(
+                fs::read_to_string("seatwise.d/design.toml").unwrap(),
+                settings
+            );
+            let screen = run_home(&format!("{copy}y\n3\n\n")).unwrap();
+            assert!(screen.contains("Saved first inventory for design"));
+            assert!(screen.contains("subscriptions: 1 | audited assignments: 12"));
+            assert!(!screen.contains('@') && !screen.contains("Avery"));
+            assert_eq!(fs::read_to_string(destination).unwrap(), people);
+            assert_eq!(fs::read_to_string(original).unwrap(), people);
+            assert_eq!(load("design").unwrap().csv.as_deref(), Some(destination));
         });
     }
 
@@ -1193,29 +1286,15 @@ mod tests {
                 include_bytes!("../../../examples/connector.signals.csv"),
             )
             .unwrap();
-            let run = |answers: &str| -> Result<String> {
-                let mut input = answers.as_bytes();
-                let mut output = Vec::new();
-                super::super::home(
-                    &mut Terminal {
-                        input: Some(&mut input),
-                        out: &mut output,
-                        color: false,
-                    },
-                    Path::new("seatwise.toml"),
-                )?;
-                assert!(input.is_empty());
-                Ok(String::from_utf8(output).unwrap())
-            };
             let import = "2\nroster.csv\nreport.csv\n2026-01-31\n120\n:use\n";
-            assert!(run(&format!("13\nteam\n{import}y\n\n")).is_err());
+            assert!(run_home(&format!("13\nteam\n{import}y\n\n")).is_err());
             assert!(!csv.exists());
             fs::write(
                 "incoming/grants.csv",
                 include_bytes!("../../../examples/connector.grants.csv"),
             )
             .unwrap();
-            let screen = run(&format!("13\nteam\n{import}\n3\n\n")).unwrap();
+            let screen = run_home(&format!("13\nteam\n{import}\n3\n\n")).unwrap();
             assert!(
                 screen.contains("assignments: 4") && screen.contains("Portfolio audit not started")
             );
@@ -1228,7 +1307,7 @@ mod tests {
                  csv='./seatwise.d/inventory.team.2026-01-31.csv'\nas_of='2026-01-31'\n[policy]",
             )
             .unwrap();
-            let conflict = run(&format!("13\nteam\n{import}y\n\n")).unwrap_err();
+            let conflict = run_home(&format!("13\nteam\n{import}y\n\n")).unwrap_err();
             assert!(
                 conflict
                     .to_string()
@@ -1236,7 +1315,7 @@ mod tests {
             );
             assert!(!csv.exists());
             fs::remove_file("seatwise.d/other.toml").unwrap();
-            let screen = run(&format!(
+            let screen = run_home(&format!(
                 "team\n:prepare\n{import}y\n3\n13\nteam\n{import}\n\n"
             ))
             .unwrap();
@@ -1252,8 +1331,10 @@ mod tests {
                 .find(|p| p.extension().is_some_and(|ext| ext == "bak"))
                 .unwrap();
             assert_eq!(fs::read_to_string(backup).unwrap(), settings);
-            let verified = run("13\nteam\n2\nroster.csv\nreport.csv\n2026-01-31\n120\n\
-                :verify\nseatwise.d/inventory.team.2026-01-31.csv\n\n")
+            let verified = run_home(
+                "13\nteam\n2\nroster.csv\nreport.csv\n2026-01-31\n120\n\
+                :verify\nseatwise.d/inventory.team.2026-01-31.csv\n\n",
+            )
             .unwrap();
             assert!(verified.contains("Exact CSV match: 4 assignments"));
         });

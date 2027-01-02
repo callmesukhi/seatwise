@@ -124,7 +124,7 @@ The collector can [check your request](docs/applications.md#check-a-collector-re
 
 **Just need totals?** Enter `:audit` at the output prompt in task **13**. [File imports](docs/applications.md#external-activity-collectors) stay offline. [`app fetch --audit`](docs/applications.md#explicit-read-only-activity-enrichment-experimental) reads the vendor API with your saved credential. Both skip saving the joined CSV and leave your default inventory unchanged.
 
-**Setting up portfolio audits?** Choose [**`:use`**](docs/applications.md#save-the-first-inventory) in **13** to preview the first inventory and save its CSV and date with the profile. Press Enter to decline. If you confirm, **3** can use it immediately. This option never replaces a saved CSV or inbox.
+**Setting up portfolio audits?** Choose [**`:use`**](docs/applications.md#save-the-first-inventory) at the one-time path prompt in **2** to copy a Figma People export or completed mapped CSV, or at the output prompt in **13** after an import or activity read. Review the totals and date. Enter declines the save. If you confirm, **3** can use the private snapshot immediately. This never replaces a saved CSV or inbox.
 
 Before switching readers, [compare two saved `app fetch` outputs](docs/applications.md#compare-saved-reader-output) offline with **31** or `app compare-connector PROFILE --format api`. A changed activity date or protection flag can leave audit totals unchanged. For ClickUp Enterprise, Outreach, Salesforce, Slack Enterprise+, GitHub Copilot, Google Workspace and Zendesk, you can also [check one saved read against a vendor report](docs/applications.md#compare-a-vendor-report-with-a-saved-reader) with `--format native-to-api`.
 

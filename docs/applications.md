@@ -31,7 +31,7 @@ These tasks use the same search but only list subscriptions with compatible sett
 
 Search checks settings, not the evidence files or credentials. In **20** and **23**, `*` always means the **whole portfolio**, not the filtered results. An individual ownership check accepts a one-time inventory. For `*` in **20**, every profile with grants needs a saved inventory source; mapped profiles without grants are reported separately.
 
-The inventory column shows the configured source, not whether the file exists or is current. If it's `not set`, a single-profile audit accepts a one-time CSV without changing settings. Press Enter at the path or date prompt to cancel without writing a report. For mapped applications, `:prepare` at the path prompt cancels the audit and opens that profile's import options. Start the audit again when the CSV is ready.
+The inventory column shows the configured source, not whether the file exists or is current. If it's `not set`, a single-profile audit accepts a one-time CSV without changing settings. Press Enter at the path or date prompt to cancel without writing a report. At the path prompt, enter [`:use`](#save-the-first-inventory) to preview a private copy instead. For mapped applications, `:prepare` cancels the audit and opens that profile's import options. Start the audit again when the CSV is ready.
 
 An all-profile audit needs a saved CSV and date or inbox for **every** profile. Seatwise returns to the menu if setup is incomplete rather than skipping profiles or reporting partial totals.
 
@@ -2199,11 +2199,16 @@ Keep the joined CSV intact. During an audit Seatwise rechecks the scope markers 
 
 ### Save the first inventory
 
-In **13**, choose `:use` instead of an output filename for a completed import or an optional activity fetch. Seatwise shows the single-profile audit totals, the date and the proposed location, `seatwise.d/inventory.PROFILE.YYYY-MM-DD.csv`. Confirm the complete population independently. Enter declines the save. Live readers first ask for separate permission to contact the vendor; declining the save cannot undo a read.
+If the profile has no saved CSV or inbox, choose one of these paths:
+
+- **Already have a complete CSV?** Choose **2**, select the profile and type `:use` instead of a one-time path. Supply the original Figma People export or complete mapped inventory and its actual UTC export date. This copies the entire file (up to 64 MiB), including unused columns. Check for secrets first. Seatwise rejects quarantined People records and rechecks the original bytes and audit evidence after confirmation. The original stays in place. If you choose `:use` during a single-profile report in **4** or **23**, it cancels that report. Start the report again after setup.
+- **Combining a roster and activity?** In **13**, choose `:use` instead of an output filename for a completed import or an optional activity fetch. Live readers first ask for separate permission to contact the vendor; declining the save cannot undo a read.
+
+Seatwise shows the single-profile audit totals, the date and the proposed location, `seatwise.d/inventory.PROFILE.YYYY-MM-DD.csv`. Confirm the complete population independently. Enter declines the save.
 
 On confirmation Seatwise rebuilds file imports from the original inputs (each at most 64 MiB) or rechecks local reader inputs without fetching again. It rechecks audit evidence, creates the private CSV, backs up the original profile (including comments) and saves the path and UTC date. If a file already exists, verify it separately. To switch an existing source use **10**, setting **1**.
 
-For multiple Google Workspace or Microsoft 365 editions on one account, use the native format listed by `:setup`. The individual Google Directory lookup with local Licensing pages also produces a native inventory. A regular login fetch is not enough. Check for overlapping users and matching dates in the portfolio audit.
+For multiple Google Workspace or Microsoft 365 editions on one account, use **13** with the native format listed by `:setup`, or copy the intact output of such an import in **2**. The individual Google Directory lookup with local Licensing pages also produces a native inventory. A regular login fetch or plain mapped CSV is not enough. Check for overlapping users and matching dates in the portfolio audit.
 
 Choose **3** to audit all configured subscriptions. The saved CSV is a fixed snapshot, not a recurring delivery. Check the new settings and dates before scheduling. A historical export can be audited but cannot satisfy a fresh-delivery requirement.
 

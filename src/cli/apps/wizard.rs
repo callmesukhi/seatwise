@@ -1426,14 +1426,45 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn first_inventory_path(
+pub(super) fn copy_first_inventory(
+    ui: &mut Terminal<'_>,
     key: &str,
     profile: &Profile,
-    kind: super::SourceKind,
+) -> Result<()> {
+    writeln!(
+        ui.out,
+        "The copy will include every column, even those not used in the audit. Use a trusted CSV without secrets."
+    )?;
+    let prompt = if profile.config.is_some() {
+        "Original Figma People CSV to copy (Enter to cancel):"
+    } else {
+        "Complete mapped inventory CSV to copy (Enter to cancel):"
+    };
+    let Some(path) = super::prompt_file(ui, prompt, None)? else {
+        return Ok(());
+    };
+    let Some(date) = crate::cli::prompt_export_date(ui, true)? else {
+        return Ok(());
+    };
+    let read = || crate::cli::managed::read_artifact(&path, "inventory CSV", 64);
+    let bytes = read()?;
+    let message = first_inventory(ui, key, profile, &bytes, date, || {
+        if read()? != bytes {
+            return Err("inventory changed since preview; check the original CSV again".into());
+        }
+        Ok(())
+    })?;
+    writeln!(ui.out, "{message}")?;
+    Ok(())
+}
+
+pub(super) fn first_inventory_target(
+    key: &str,
+    profile: &Profile,
     date: jiff::civil::Date,
-) -> Result<PathBuf> {
-    if profile.policy.is_none() || profile.inventory_source().is_some() {
-        return Err("the profile must be mapped and have no saved inventory or inbox".into());
+) -> Result<(PathBuf, super::portfolio::Coverage)> {
+    if profile.inventory_source().is_some() {
+        return Err("the profile must have no saved inventory or inbox".into());
     }
     let settings = super::path(key)?;
     let root = Path::new(super::ROOT);
@@ -1448,44 +1479,43 @@ pub(super) fn first_inventory_path(
         );
     }
     let directory = root.canonicalize()?;
-    let mut subscriptions = crate::apps::contracts::agreement::SubscriptionIndex::default();
+    let mut coverage = super::portfolio::Coverage::default();
+    // FigmaAudit registers its effective tenant when it reads the policy.
+    if profile.policy.is_some() {
+        coverage.check_subscription(profile, profile.account.as_deref())?;
+    }
     for (other_key, other) in super::profiles()? {
         if other_key == key {
             super::check_collection_profile(Some(profile), &other)?;
+            continue;
         }
         if super::portfolio::delivery::reserves_csv(&other, &directory, &name)? {
             return Err("first inventory path is already configured on another profile".into());
         }
         if other.application == profile.application {
-            subscriptions.include_profile(
-                other.scope(),
-                other.policy.as_ref(),
-                other.contract.as_ref(),
-            )?;
+            let account = other.account.as_deref();
+            if let Some(file) = &other.config {
+                coverage.check_subscription(
+                    &other,
+                    super::figma_tenant(&super::load_config(file)?, account)?,
+                )?;
+            } else {
+                coverage.check_subscription(&other, account)?;
+            }
         }
     }
-    if let Some(required) = subscriptions.required_import(profile.scope())? {
-        if kind != super::SourceKind::Native(required) {
-            return Err(format!(
-                "multiple editions require a {} inventory; see :setup",
-                required.key()
-            )
-            .into());
-        }
-    }
-    Ok(path)
+    Ok((path, coverage))
 }
 
 pub(super) fn first_inventory(
     ui: &mut Terminal<'_>,
     key: &str,
     selected: &Profile,
-    kind: super::SourceKind,
     bytes: &[u8],
     date: jiff::civil::Date,
     recheck: impl FnOnce() -> Result<()>,
 ) -> Result<String> {
-    let csv = first_inventory_path(key, selected, kind, date)?;
+    let (csv, mut coverage) = first_inventory_target(key, selected, date)?;
     let settings = super::path(key)?;
     let original = fs::read_to_string(&settings)?;
     let mut profile = super::parse_profile(key, &original)?;
@@ -1493,9 +1523,31 @@ pub(super) fn first_inventory(
     profile.csv = Some(csv.clone());
     profile.as_of = Some(date.to_string());
     profile.validate()?;
-    profile.check_mapped_headers(bytes)?;
     let updated = toml::to_string_pretty(&profile)?;
-    let preview = super::audit_summary(ui, &profile, bytes, date)?.1.id;
+    let evaluate = |coverage: &mut super::portfolio::Coverage,
+                    display: Option<&mut Terminal<'_>>|
+     -> Result<String> {
+        if profile.config.is_some() {
+            let audit =
+                super::portfolio::FigmaAudit::load(key, &profile, &csv, date, bytes, coverage)?;
+            if audit.report.summary.quarantined != 0 {
+                return Err(
+                    "resolve quarantined People records before saving the inventory".into(),
+                );
+            }
+            if let Some(ui) = display {
+                crate::cli::review::summary(ui, &audit.report.summary)?;
+            }
+            Ok(audit.review_id)
+        } else if let Some(ui) = display {
+            profile.check_mapped_headers(bytes)?;
+            let (_, evaluation) = super::audit_summary(ui, &profile, bytes, date, coverage)?;
+            Ok(evaluation.id)
+        } else {
+            Ok(super::evaluate_bytes(&profile, bytes, date, coverage)?.id)
+        }
+    };
+    let preview = evaluate(&mut coverage, Some(ui))?;
     writeln!(
         ui.out,
         "Save the complete private inventory to {} for {key} ({date} UTC). This is a fixed CSV, not a daily inbox. Original formatting and comments stay in the backup.",
@@ -1508,17 +1560,11 @@ pub(super) fn first_inventory(
         return Ok("Cancelled. No files or settings changed.".into());
     }
     recheck()?;
-    first_inventory_path(key, selected, kind, date)?;
+    let (_, mut current) = first_inventory_target(key, selected, date)?;
     if fs::read_to_string(&settings)? != original {
-        return Err("settings changed since preview; start the import again".into());
+        return Err("settings changed since preview; review the source again".into());
     }
-    let current = super::evaluate_bytes(
-        &profile,
-        bytes,
-        date,
-        &mut super::portfolio::Coverage::default(),
-    )?;
-    if preview != current.id {
+    if preview != evaluate(&mut current, None)? {
         return Err("audit evidence changed since preview; review the source again".into());
     }
     // Leave no new inventory behind if the guarded profile update fails.
