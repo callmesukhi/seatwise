@@ -48,7 +48,11 @@ impl<'a> Reader<'a> {
             credential: Credential {
                 service: "seatwise.app.activity",
                 account: format!("{}:{}:{account}", profile.application, profile.workspace),
-                label: "application activity",
+                label: if profile.application == "clickup" {
+                    "ClickUp OAuth access"
+                } else {
+                    "application activity"
+                },
                 login: "app login <profile>",
             },
         })
@@ -135,6 +139,13 @@ impl<'a> Reader<'a> {
             super::warn_event_limit(ui, days, self.policy.window_for(adapter.signal()))?;
         }
         if matches!(destination, Destination::Check) {
+            if matches!(adapter, Adapter::Clickup(_)) {
+                writeln!(
+                    ui.out,
+                    "ClickUp fetch requires {} read requests: two seat counts and one per member. Each member ID is sent to ClickUp.",
+                    prepared.assignments() + 2
+                )?;
+            }
             if checked.is_some() {
                 writeln!(
                     ui.out,
@@ -308,10 +319,17 @@ impl<'a> Reader<'a> {
                     }
                     path => Destination::File(Path::new(path)),
                 };
-                writeln!(
-                    ui.out,
-                    "This reads the saved OS credential and may retrieve activity for the whole account. Your roster stays local. No licenses change."
-                )?;
+                if matches!(adapter, Adapter::Clickup(_)) {
+                    writeln!(
+                        ui.out,
+                        "This uses the saved OAuth token to read seat counts and sends each member ID to ClickUp. No licenses change."
+                    )?;
+                } else {
+                    writeln!(
+                        ui.out,
+                        "This reads the saved OS credential and may retrieve activity for the whole account. Your roster stays local. No licenses change."
+                    )?;
+                }
                 let action = if matches!(destination, Destination::Inbox) {
                     "and deliver to the saved inbox now?"
                 } else {

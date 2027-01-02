@@ -70,6 +70,7 @@ pub(crate) enum Adapter<'a> {
     Gitlab(&'a str),
     Gong(&'a str),
     Outreach(&'a str),
+    Clickup(&'a str),
     Miro(&'a str),
     Monday(&'a str),
     Zoom(&'a str),
@@ -201,6 +202,7 @@ impl<'a> Adapter<'a> {
             Collection::GitlabMembers if numeric_id(account) => Self::Gitlab(account),
             Collection::MiroMembers if numeric_id(account) => Self::Miro(account),
             Collection::MondayUsers if numeric_id(account) => Self::Monday(account),
+            Collection::Mapped if app == "clickup" && numeric_id(account) => Self::Clickup(account),
             Collection::OutreachUsers => {
                 super::reports::outreach::validate(Some(account), p)?;
                 if p.signals != application.signals {
@@ -265,6 +267,7 @@ impl<'a> Adapter<'a> {
             Self::Gitlab(_) => "last_gitlab_activity",
             Self::Gong(_) => "last_gong_activity",
             Self::Outreach(_) => "last_sign_in",
+            Self::Clickup(_) => "last_active",
             Self::Miro(_) => "last_miro_activity",
             Self::Monday(_) => "last_account_day",
             Self::Zoom(_) => zoom::HOSTS.signal,
@@ -289,6 +292,7 @@ impl<'a> Adapter<'a> {
             | Self::Zoom(a)
             | Self::Gong(a)
             | Self::Outreach(a)
+            | Self::Clickup(a)
             | Self::Slack(a)
             | Self::SlackEnterprise(a)
             | Self::Copilot(a)
@@ -304,6 +308,7 @@ impl<'a> Adapter<'a> {
             Self::Gitlab(_) => "gitlab",
             Self::Gong(_) => "gong",
             Self::Outreach(_) => "outreach",
+            Self::Clickup(_) => "clickup",
             Self::Miro(_) => "miro",
             Self::Monday(_) => "monday",
             Self::Zoom(_) => "zoom",
@@ -377,6 +382,7 @@ impl<'a> Adapter<'a> {
                 | Self::Miro(_)
                 | Self::Monday(_)
                 | Self::Outreach(_)
+                | Self::Clickup(_)
                 | Self::SlackEnterprise(_)
                 | Self::Zoom(_)
         ) && ids.len() != rows.len()
@@ -386,9 +392,11 @@ impl<'a> Adapter<'a> {
         for &id in ids.keys() {
             let valid = match self {
                 Self::MicrosoftCopilot(_) => ObjectId::try_from(id.to_owned())?.as_str() == id,
-                Self::Gitlab(_) | Self::Copilot(_) | Self::Miro(_) | Self::Monday(_) => {
-                    numeric_id(id)
-                }
+                Self::Gitlab(_)
+                | Self::Copilot(_)
+                | Self::Miro(_)
+                | Self::Monday(_)
+                | Self::Clickup(_) => numeric_id(id),
                 Self::Gong(_) => gong_id(id),
                 Self::Outreach(_) => super::grants::valid_user_id(id),
                 Self::Zoom(_) => zoom::valid_id(id),
@@ -408,6 +416,11 @@ impl<'a> Adapter<'a> {
         }
         if matches!(self, Self::Outreach(_)) && rows.iter().any(|r| r.license != "seat") {
             return Err("Outreach requires one seat per unlocked user");
+        }
+        if matches!(self, Self::Clickup(_)) && rows.len() > 1_000 {
+            return Err(
+                "ClickUp fetch supports up to 1,000 members; import a complete snapshot instead",
+            );
         }
         Ok(())
     }
@@ -446,7 +459,7 @@ impl<'a> Adapter<'a> {
         }
         if matches!(
             self,
-            Self::Zoom(_) | Self::Outreach(_) | Self::SlackEnterprise(_)
+            Self::Zoom(_) | Self::Outreach(_) | Self::SlackEnterprise(_) | Self::Clickup(_)
         ) {
             for name in policy.columns().chain([&policy.assigned]) {
                 column(headers, name)?;

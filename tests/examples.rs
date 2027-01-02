@@ -8898,7 +8898,7 @@ fn asana_requires_an_accepted_organization_roster_and_independent_work() {
 #[test]
 fn clickup_separates_member_usage_from_missing_or_out_of_membership_activity() {
     use seatwise::apps::{
-        SourceKind,
+        Source, SourceKind,
         collector::Scope,
         evidence::{Classification, Outcome},
         find,
@@ -8915,11 +8915,18 @@ fn clickup_separates_member_usage_from_missing_or_out_of_membership_activity() {
             .sources(&max)
             .unwrap()
             .iter()
-            .all(|s| !matches!(s.kind, SourceKind::Native(_)))
+            .all(|s| !matches!(s.kind, SourceKind::Native(_) | SourceKind::Api))
     );
     let mut policy = app.recommended_policy_for("enterprise").unwrap();
     policy.coverage_days = Some(120);
     let native = app.capabilities(&policy.plan).native_format.unwrap();
+    let sources = scope.sources(&policy).unwrap();
+    let reference = Source::reader_reference(&sources).unwrap();
+    assert_eq!(reference.kind, SourceKind::Native(native));
+    let api = sources.iter().find(|s| s.kind == SourceKind::Api).unwrap();
+    assert_eq!(api.roster, reference.roster);
+    assert_eq!(api.supplied, ["last_active"]);
+    assert_eq!(api.roster_activity, ["last_workspace_work"]);
     let date = jiff::civil::date(2026, 12, 20);
     let roster = b"account,user_id,email,license,protected,assigned_on,member_status,member_role,active_seats,guest_seats,last_workspace_work\n\
         7001,10,lee@example.com,seat,true,2025-01-01,active,owner,2,0,\n\

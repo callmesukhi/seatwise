@@ -260,7 +260,8 @@ pub(super) fn configure(
             "Confirmed Outreach account label (required for users JSON or optional reads, Enter to skip):",
         )?;
         profile.account = (!account.is_empty()).then_some(account);
-    } else if capabilities.activity_api == Support::Conditional
+    } else if app.collection != Collection::Mapped
+        && capabilities.activity_api == Support::Conditional
         && (!zoom || app.requires_reader(&p))
     {
         let account = ui.prompt(if app.collection == crate::apps::Collection::GongDaily {
@@ -296,7 +297,7 @@ pub(super) fn configure(
             Adapter::for_policy(app.id, &account, &p)?;
             profile.account = Some(account);
         }
-    } else if !app.has_reader() || zoom {
+    } else if app.collection == Collection::Mapped || zoom {
         let account = ui.prompt(if app.id == "chatgpt-enterprise" {
             "Workspace account_id (required for native user reports, Enter to skip):"
         } else if app.id == "notion" {

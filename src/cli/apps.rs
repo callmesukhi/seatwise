@@ -2272,7 +2272,7 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                     "Airtable JSON requires Enterprise Scale and a verified non-Hub root account. Use mapped evidence for Business or Team."
                 }
                 "clickup" => {
-                    "ClickUp JSON requires Enterprise, a numeric Workspace ID and standard member roles. Use mapped evidence for Max."
+                    "ClickUp JSON and API reads require Enterprise, a numeric Workspace ID and standard member roles. Use mapped evidence for Max."
                 }
                 "cursor" => {
                     "Cursor daily usage JSON requires Enterprise and a numeric team ID. Use mapped dates for teams-legacy or teams-x."

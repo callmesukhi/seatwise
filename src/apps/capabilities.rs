@@ -418,10 +418,7 @@ impl Application {
 
     #[cfg(feature = "cli")]
     pub(crate) fn has_reader(&self) -> bool {
-        !matches!(
-            self.collection,
-            Collection::People | Collection::Mapped | Collection::Capacity
-        )
+        self.plans().any(|p| p.capabilities.api_signal.is_some())
     }
 
     #[cfg(feature = "cli")]
@@ -431,7 +428,7 @@ impl Application {
             // Foundation always binds the company and both dates, even for offline audits.
             Collection::GongDaily => policy.plan != "foundation" && policy.signals.len() > 1,
             Collection::AccessLogs if policy.plan == "enterprise-plus" => false,
-            Collection::OutreachUsers => false,
+            Collection::OutreachUsers | Collection::Mapped => false,
             Collection::MiroMembers => policy.signals.iter().any(|s| s == "last_miro_activity"),
             Collection::ZoomHosts => policy
                 .signals
@@ -928,13 +925,17 @@ impl Application {
                     "Map Admin Console members and independent UTC login and work dates. Enterprise without Compliance Management does not qualify for the audit log import."
                 }),
             ),
+            Collection::Mapped if self.id == "clickup" && plan == "enterprise" => (
+                Conditional,
+                Some(
+                    "ClickUp v2: OAuth access token authorized for this Workspace with visibility of seats and every member. Up to 1,000 filled member seats per fetch. Alternatively import saved responses offline.",
+                ),
+            ),
             Collection::Mapped if membership == Some(Membership::Clickup) => (
                 Unsupported,
-                Some(if plan == "enterprise" {
-                    "Offline v2 Get User and Get Workspace seats JSON with a verified Workspace ID and export date. Confirm API access and independently reconcile all filled member seats."
-                } else {
-                    "Owner or admin: map the People export and independent Workspace work. Confirm member and guest counts separately. No Max API importer."
-                }),
+                Some(
+                    "Owner or admin: map the People export and independent Workspace work. Confirm member and guest counts separately. No Max API importer.",
+                ),
             ),
             Collection::Mapped if membership == Some(Membership::Linear) => (
                 Unsupported,

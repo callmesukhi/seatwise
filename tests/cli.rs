@@ -7180,10 +7180,43 @@ fn clickup_enterprise_matches_standard_members_and_does_not_price_empty_seats() 
             "activity.csv",
         ])
     };
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let preflight = |snapshot: &str| {
+        fs::write(dir.0.join("snapshot.json"), snapshot).unwrap();
+        run(&[
+            "app",
+            "fetch",
+            "clickup",
+            "--roster",
+            "members.csv",
+            "--as-of",
+            &today,
+            "--require-report",
+            "snapshot.json",
+            "--period",
+            "120",
+            "--check-only",
+        ])
+    };
+    let current = report.replace("2026-12-20", &today);
     fs::write(&profile, config.replace("enterprise", "max")).unwrap();
     assert!(run(&["app", "check", "clickup"]).status.success());
     assert!(!import(roster, &report).status.success());
+    assert!(text(&preflight(&current).stderr).contains("no live reader"));
     fs::write(&profile, config).unwrap();
+    let checked = preflight(&current);
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    let message = text(&checked.stdout);
+    assert!(message.contains("6 read requests") && message.contains("No credential read"));
+    assert!(!message.contains('@') && !message.contains("7001"));
+    assert!(
+        !preflight(&current.replace("lee@", "other@"))
+            .status
+            .success()
+    );
     for invalid in [
         report.replace("7001", "7002"),
         report.replace("2026-12-20", "2026-12-19"),

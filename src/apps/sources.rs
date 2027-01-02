@@ -148,6 +148,7 @@ impl Source<'_> {
                 s.kind,
                 SourceKind::Native(
                     NativeReport::Outreach
+                        | NativeReport::Clickup
                         | NativeReport::SlackActivity
                         | NativeReport::GoogleWorkspace
                         | NativeReport::GithubCopilot

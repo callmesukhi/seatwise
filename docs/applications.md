@@ -1575,7 +1575,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v71 contains 60 named products and `custom`. A listing is not a certified integration. CrowdStrike, Jamf and Workday use [aggregate quantities](#compare-contract-quantities), not named seats. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v72 contains 60 named products and `custom`. A listing is not a certified integration. CrowdStrike, Jamf and Workday use [aggregate quantities](#compare-contract-quantities), not named seats. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `inventory_alternative`, when present, names a second format that checks assignments without supplying any dates. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -2016,6 +2016,7 @@ Seatwise runs the native import in memory. The reference must be the **original 
 
 | `reader_reference` | Evidence and limits |
 |---|---|
+| [`clickup`](#clickup-workspace-members) | Enterprise seats and Get User snapshot. Check every standard member and compare the UTC Last Active date. Neither a matching date nor stable counts prove Workspace work. |
 | [`outreach`](#outreach-unlocked-seats) | Complete unlocked-user pages. Compare `currentSignInAt` by GUID and email, not the previous sign-in. |
 | [`slack-activity`](#slack-enterprise-member-activity) | Slack Enterprise+ organization metadata and activity for the same completed day. Use `--period 90`. A read counts even without a post. |
 | [`github-copilot`](#github-copilot-organization-activity) | Organization activity CSV, `--period 90`. Independently bind `github_login` to the numeric ID. Every `pending_cancellation` must be `false` because pending seats can have different reporting behavior. Don't drop rows to qualify. |
@@ -3027,7 +3028,7 @@ The latest matching UTC login is retained. Missing logins stay unknown. Users ou
 
 Use `enterprise` or `max` for one confirmed Workspace. An owner or admin can [export People](https://help.clickup.com/hc/en-us/articles/20498390242583-Export-a-file-of-the-people-in-your-Workspace) and map **Last Active** to `last_active` as a UTC date. The export includes invitees. **Invited By is not the member's ID.** Verify each numeric `user_id`, email, current assignment date and [role](https://help.clickup.com/hc/en-us/articles/25710132309655-Owner-admin-and-member-type-user-roles) independently. Add `last_workspace_work` from other verified activity, such as an authored task update, not just an assignment. Leave uncertain dates blank. Never include task text, shared items or authentication details.
 
-For either plan use a mapped roster or `signals-v1`. Other plans are keep-only. The offline JSON option below is **Enterprise only**: the [Get User API reference](https://developer.clickup.com/reference/getuser) explicitly names Enterprise. Don't infer API eligibility from the People export or SCIM availability.
+For either plan use a mapped roster or `signals-v1`. Other plans are keep-only. The offline JSON import and optional reader are **Enterprise only**: the [Get User API reference](https://developer.clickup.com/reference/getuser) explicitly names Enterprise. Don't infer API eligibility from the People export or SCIM availability.
 
 ```sh
 seatwise app add clickup --plan enterprise --account 7001 --recommended --coverage-days 120
@@ -3066,7 +3067,18 @@ seatwise app import clickup --format clickup --roster members.csv --report snaps
 seatwise audit --app clickup joined.csv --as-of 2026-12-20
 ```
 
-The importer reads [UTC milliseconds](https://developer.clickup.com/docs/general-time) as strings. Missing, malformed, future or pre-join activity cannot establish inactivity. Independent work dated before the user joined stops the import. Confirm the actual coverage independently; a last-active timestamp doesn't guarantee 120 days of history. Expect two reviews: Jo has stale evidence on both signals, while Kim's recent activity alone doesn't establish Workspace work. The protected owner stays assigned.
+Both paths read [UTC milliseconds](https://developer.clickup.com/docs/general-time) as strings. Missing, malformed, future or pre-join activity cannot establish inactivity. Independent work dated before the user joined stops collection. Confirm the actual coverage independently; a last-active timestamp doesn't guarantee 120 days of history. Expect two reviews: Jo has stale evidence on both signals, while Kim's recent activity alone doesn't establish Workspace work. The protected owner stays assigned.
+
+To skip assembling the JSON, use today's verified roster in the same format, without `last_active`. Replace `YYYY-MM-DD` with today's UTC date. Use a Workspace-authorized [OAuth access token](https://developer.clickup.com/docs/authentication#oauth-flow) that can read seats and all members, not a personal token or client secret. Obtain it separately and enter it only at the hidden `app login` prompt. Seatwise only sends GET requests; the token itself may grant more access.
+
+```sh
+seatwise app fetch clickup --roster members.csv --as-of YYYY-MM-DD --check-only
+seatwise app login clickup
+seatwise app fetch clickup --roster members.csv --as-of YYYY-MM-DD --audit
+seatwise app logout clickup
+```
+
+The offline check shows the request count. A live fetch reads `GET /api/v2/team/{team_id}/seats` on `api.clickup.com`, then `GET /api/v2/team/{team_id}/user/{user_id}?include_shared=false` once per roster row and checks seats again. Seatwise limits this path to **1,000 members**. Use the complete offline import for larger Workspaces, never split the roster. A [rate limit](https://developer.clickup.com/docs/rate-limits), mismatched identity or role, or a change in member counts or filled guest seats stops collection without partial output. Stable counts can't detect every membership change. Avoid concurrent edits. To [require a separate snapshot](#require-a-report-during-collection), add `--require-report snapshot.json --period 120` to both fetch commands with the actual same-day snapshot and verified coverage.
 
 No pricing or access changes: [permission controlled guests can require an extra paid member seat](https://help.clickup.com/hc/en-us/articles/6303244318999-Pricing-per-user-role-and-plan) even if it appears empty. Check automations and the authoritative role mapping, including [Okta](https://help.clickup.com/hc/en-us/articles/6305052795287-Okta-SCIM-ClickUp-configuration-guide) or [custom SAML with Entra](https://help.clickup.com/hc/en-us/articles/23249507200791-Custom-SAML-SCIM-configuration-guide).
 
@@ -4290,6 +4302,7 @@ Replace the fictional account and dates. Use today's UTC inventory except for [G
 - Google Workspace: use the actual `C...` customer ID and a Directory API OAuth access token with `admin.directory.user.readonly`. Seatwise checks returned customer and email, protects administrative, suspended and archived accounts, and appends `last_login`.
 - [Slack Enterprise+](#slack-enterprise-member-activity): use `--account E...` and an organization user token with `admin.analytics:read` for yesterday's member snapshot. This does not use workspace access logs or billing flags.
 - [Outreach](#outreach-unlocked-seats): use `users.read`, verify the token's organization separately and supply `last_outreach_activity` for all unlocked seats. The reader appends `last_sign_in`, not a last-work date.
+- [ClickUp Enterprise](#clickup-workspace-members): use a Workspace-authorized OAuth access token, numeric `team_id` and complete roster with independent `last_workspace_work`. The reader appends `last_active`.
 - Slack: `--account T...` with `pro`, `business-plus` or the corresponding [Fair Billing](#slack-fair-billing) key. Use a workspace user token with the broad `admin` scope or offline CSV if that scope is inappropriate. [Token identity](https://docs.slack.dev/reference/methods/auth.test/) must match the workspace. Not for Grid or org tokens. Seatwise requests access logs, discards IP/device details and appends the latest `last_access` per stable ID.
 - GitHub Copilot: `--account example-org --plan business` or `enterprise`, GitHub.com organization owner with read access to Copilot seats (classic token: `read:org`). Use the organization login and numeric assignee IDs. Each billed ID must occur exactly once in both sources. Pending cancellations are protected. Corroborate `last_copilot_activity` with independent Copilot usage, not commits or GitHub logins.
 - GitLab.com: `seatwise app add gitlab --plan premium --account 42` (replace `42` with the numeric top-level group ID). Premium or Ultimate only. Use a group Owner's [read-only API token](https://docs.gitlab.com/api/rest/authentication/) with `read_api`. Supply one row per billed numeric user ID, including the group ID in `account`. Protect owners and automation in the roster. The reader requires exact ID coverage, matching emails where returned and complete pagination counts (at most 10,000 members). Invited, non-removable, non-active and unfamiliar membership types stay protected. No membership changes, account suspension or deactivation.

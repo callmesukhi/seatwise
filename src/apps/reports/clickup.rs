@@ -1,5 +1,5 @@
-//! Join saved Workspace seats and Enterprise Get User responses. The operator
-//! records the Workspace ID and UTC date because the responses omit both.
+//! Reconcile Workspace seats and Enterprise Get User responses. Saved reports
+//! need the Workspace ID and UTC date because the responses omit both.
 
 use std::collections::BTreeMap;
 
@@ -18,26 +18,26 @@ struct Snapshot {
     users: Vec<Response>,
 }
 
-#[derive(Deserialize)]
-struct Seats {
+#[derive(Deserialize, PartialEq, Eq)]
+pub(in crate::apps) struct Seats {
     members: Members,
     guests: Guests,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 struct Members {
     filled_members_seats: u32,
     total_member_seats: u32,
     empty_member_seats: u32,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 struct Guests {
     filled_guest_seats: u32,
 }
 
 #[derive(Deserialize)]
-struct Response {
+pub(in crate::apps) struct Response {
     member: Member,
 }
 
@@ -65,65 +65,48 @@ fn instant(value: &str) -> Option<Timestamp> {
     Timestamp::from_millisecond(value.parse().ok()?).ok()
 }
 
-pub(super) fn parse(
-    report: &[u8],
-    roster: &[u8],
-    account: &str,
-    date: Date,
-) -> Result<BTreeMap<UserEmail, Usage>> {
-    let snapshot: Snapshot = serde_json::from_slice(report)
-        .map_err(|_| "expected a ClickUp seats snapshot and joined Get User responses")?;
-    if snapshot.team_id != account || snapshot.as_of != date.to_string() {
-        return Err("ClickUp Workspace ID or export date does not match");
-    }
-    let seats = snapshot.seats.members;
-    if seats
-        .filled_members_seats
-        .checked_add(seats.empty_member_seats)
-        != Some(seats.total_member_seats)
-        || snapshot.users.len() != seats.filled_members_seats as usize
-    {
-        return Err(
-            "reconcile ClickUp filled, empty and total member seats with Get User responses",
-        );
+impl Seats {
+    pub(in crate::apps) fn check_members(&self, count: usize) -> Result<()> {
+        let seats = &self.members;
+        if seats
+            .filled_members_seats
+            .checked_add(seats.empty_member_seats)
+            != Some(seats.total_member_seats)
+            || count != seats.filled_members_seats as usize
+        {
+            return Err(
+                "reconcile ClickUp filled, empty and total member seats with Get User responses",
+            );
+        }
+        Ok(())
     }
 
-    let mut csv = csv::ReaderBuilder::new()
-        .trim(csv::Trim::All)
-        .from_reader(roster);
-    let fields = csv.headers().map_err(|_| "invalid ClickUp roster")?;
-    let id = column(fields, "user_id")?;
-    let role = column(fields, "member_role")?;
-    let guests = column(fields, "guest_seats")?;
-    let work = column(fields, "last_workspace_work")?;
-    let mut assignments = BTreeMap::new();
-    for row in csv.records() {
-        let row = row.map_err(|_| "invalid ClickUp assignment")?;
-        if row[guests].parse::<u32>().ok() != Some(snapshot.seats.guests.filled_guest_seats) {
+    pub(in crate::apps) fn check_guests(&self, count: &str) -> Result<()> {
+        if count.parse::<u32>().ok() != Some(self.guests.filled_guest_seats) {
             return Err("ClickUp filled guest seats do not match the independent count");
         }
-        assignments.insert(
-            row[id].to_owned(),
-            (
-                row[role].to_owned(),
-                super::evidence::date(&row[work], date),
-            ),
-        );
+        Ok(())
     }
+}
 
-    let mut users = BTreeMap::new();
-    for response in snapshot.users {
-        let user = response.member.user;
-        let id = user.id.to_string();
+impl Response {
+    pub(in crate::apps) fn activity(
+        self,
+        id: &str,
+        expected: &str,
+        work: Option<Date>,
+        date: Date,
+    ) -> Result<(UserEmail, Option<Date>)> {
+        let user = self.member.user;
+        if user.id.to_string() != id {
+            return Err("ClickUp response does not match the requested member");
+        }
         let role = match user.role {
             1 => "owner",
             2 => "admin",
             3 => "member",
             _ => return Err("unsupported ClickUp member role"),
         };
-        let (expected, work) = assignments
-            .remove(&id)
-            .ok_or("duplicate or unexpected ClickUp user ID")?;
         if expected != role || user.custom_role.is_some() || user.role_subtype.is_some() {
             return Err("expected unique ClickUp IDs and matching standard Workspace roles");
         }
@@ -143,6 +126,51 @@ pub(super) fn parse(
             .filter(|t| *t >= joined)
             .map(|t| TimeZone::UTC.to_datetime(t).date())
             .filter(|day| *day <= date);
+        Ok((email, last))
+    }
+}
+
+pub(super) fn parse(
+    report: &[u8],
+    roster: &[u8],
+    account: &str,
+    date: Date,
+) -> Result<BTreeMap<UserEmail, Usage>> {
+    let snapshot: Snapshot = serde_json::from_slice(report)
+        .map_err(|_| "expected a ClickUp seats snapshot and joined Get User responses")?;
+    if snapshot.team_id != account || snapshot.as_of != date.to_string() {
+        return Err("ClickUp Workspace ID or export date does not match");
+    }
+    snapshot.seats.check_members(snapshot.users.len())?;
+
+    let mut csv = csv::ReaderBuilder::new()
+        .trim(csv::Trim::All)
+        .from_reader(roster);
+    let fields = csv.headers().map_err(|_| "invalid ClickUp roster")?;
+    let id = column(fields, "user_id")?;
+    let role = column(fields, "member_role")?;
+    let guests = column(fields, "guest_seats")?;
+    let work = column(fields, "last_workspace_work")?;
+    let mut assignments = BTreeMap::new();
+    for row in csv.records() {
+        let row = row.map_err(|_| "invalid ClickUp assignment")?;
+        snapshot.seats.check_guests(&row[guests])?;
+        assignments.insert(
+            row[id].to_owned(),
+            (
+                row[role].to_owned(),
+                super::evidence::date(&row[work], date),
+            ),
+        );
+    }
+
+    let mut users = BTreeMap::new();
+    for response in snapshot.users {
+        let id = response.member.user.id.to_string();
+        let (expected, work) = assignments
+            .remove(&id)
+            .ok_or("duplicate or unexpected ClickUp user ID")?;
+        let (email, last) = response.activity(&id, &expected, work, date)?;
         let usage = Usage {
             id: Some(id),
             dates: vec![last],

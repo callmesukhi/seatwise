@@ -18,7 +18,7 @@ mod atlassian;
 mod box_users;
 mod canva;
 mod chatgpt;
-mod clickup;
+pub(super) mod clickup;
 mod cursor;
 mod datadog_seats;
 mod docker;

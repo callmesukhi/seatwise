@@ -18,6 +18,7 @@ use crate::apps::{
 use crate::config::ObjectId;
 use crate::{UserEmail, http};
 
+mod clickup;
 mod gong;
 mod miro;
 mod monday;
@@ -558,6 +559,9 @@ impl Roster<'_> {
             assigned,
             ..
         } = self;
+        if matches!(adapter, Adapter::Clickup(_)) && token.starts_with("pk_") {
+            return Err("use a ClickUp OAuth access token, not a personal token");
+        }
         let auth = http::authorization("Bearer", token).ok_or("invalid application credential")?;
         let users = match adapter {
             Adapter::Google(a) => {
@@ -579,6 +583,7 @@ impl Roster<'_> {
             Adapter::SlackEnterprise(a) => slack_enterprise::fetch(agent, &auth, a, &self)?,
             Adapter::Zoom(a) => zoom::fetch(agent, &auth, a, as_of, ids)?,
             Adapter::Monday(a) => monday::fetch(agent, &auth, a, &self)?,
+            Adapter::Clickup(a) => clickup::fetch(agent, &auth, a, &self)?,
             Adapter::Outreach(_) => outreach::fetch(agent, &auth, &self)?,
             Adapter::Miro(a) => {
                 let roster = records

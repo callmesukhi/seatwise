@@ -57,7 +57,7 @@ fn parse_named_report<T: serde::de::DeserializeOwned>(
 pub enum Collection {
     /// Native Figma CSV parser and optional supplemental activity.
     People,
-    /// Operator-normalized data, optionally joined to a local usage report.
+    /// Operator-normalized data. Check plan capabilities for reports and optional readers.
     Mapped,
     /// Standalone contract quantity reconciliation, never a named assignment.
     Capacity,
@@ -84,7 +84,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 71;
+pub const CATALOG_VERSION: u32 = 72;
 
 pub(crate) fn people_plan(key: &str) -> Option<crate::FigmaPlan> {
     use crate::FigmaPlan::{Enterprise, Organization, Professional};
@@ -213,6 +213,7 @@ impl Application {
     /// Evidence reference for the selected plan, where it differs from the default.
     pub fn evidence_source(&self, plan: &str) -> &'static str {
         match (self.id, plan) {
+            ("clickup", "enterprise") => "https://developer.clickup.com/reference/getuser",
             ("slack", "enterprise-plus") => {
                 "https://docs.slack.dev/reference/methods/admin.analytics.members.activity/"
             }
@@ -1112,7 +1113,7 @@ pub const CATALOG: &[Application] = &[
         id: "clickup",
         name: "ClickUp",
         collection: Collection::Mapped,
-        activity: "Map Last Active and independently dated work in this Workspace. Enterprise can import saved v2 Get User responses and Workspace seat counts. A timestamp alone does not establish paid feature use.",
+        activity: "Map Last Active and independently dated work in this Workspace. Enterprise can import saved v2 responses or read Workspace seats and Get User directly. Last Active alone does not establish paid feature use.",
         actions: "Review only. Count joined owners, admins and standard members. Exclude mixed or pending populations. Permission controlled guests can require open member seats; no automatic pricing.",
         source: "https://help.clickup.com/hc/en-us/articles/6303244318999-Pricing-per-user-role-and-plan",
         signals: &["last_active", "last_workspace_work"],

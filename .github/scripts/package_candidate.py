@@ -1091,6 +1091,12 @@ def check_evidence(directory, binary, run):
         "--recommended", "--coverage-days", "120")
     complete_roster("clickup", "clickup", "cu-members.csv", example.split("```csv\n")[1].split("```")[0])
     (directory / "cu-snapshot.json").write_text(example.split("```json\n")[1].split("```")[0], encoding="ascii")
+    check = run("app", "fetch", "clickup", "--roster", "cu-members.csv", "--check-only",
+                "--as-of", datetime.now(timezone.utc).date().isoformat())
+    if "5 read requests" not in check or "No credential read" not in check or "@" in check or "7001" in check:
+        raise SystemExit("Unexpected ClickUp reader preflight or identity disclosure")
+    check_reader_reference("clickup", "clickup", "cu-members.csv", "cu-snapshot.json",
+                           120, {"101": "", "102": "2026-01-01", "103": "2026-12-15"})
     run("app", "import", "clickup", "--format", "clickup", "--roster", "cu-members.csv",
         "--report", "cu-snapshot.json", "--as-of", "2026-12-20", "--period", "120", "--out", "cu.csv")
     audit = run("audit", "--app", "clickup", "cu.csv", "--as-of", "2026-12-20", "--export", "cu.json")

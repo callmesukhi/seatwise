@@ -417,6 +417,7 @@ fn source_label(app: &Application) -> &'static str {
         Collection::Mapped if app.id == "jetbrains" => "Named licenses / Vault usage",
         Collection::Capacity => "Aggregate quantities only",
         Collection::Mapped if app.id == "custom" => "Your CSV and rules",
+        Collection::Mapped if app.has_reader() => "CSV / report / optional API",
         Collection::Mapped if app.plans().any(|p| p.capabilities.native_format.is_some()) => {
             "CSV / report import"
         }
