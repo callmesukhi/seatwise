@@ -6218,6 +6218,7 @@ fn google_workspace_reconciles_skus_without_counting_logins_as_paid_work() {
             .unwrap()
             .iter()
             .any(|s| s["format"] == "google-workspace"
+                && s["google_licenses_limit"] == 1000
                 && s["google_service_events"]
                     == json!(["last_gmail_reply", "last_drive_work", "last_meet_call"]))
     );
@@ -6244,6 +6245,47 @@ fn google_workspace_reconciles_skus_without_counting_logins_as_paid_work() {
                  user("101","lee",old),user("103","kim","1970-01-01T00:00:00Z"),user("102","jo",old)]
     });
     let joined = dir.0.join("joined.csv");
+    let day = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .to_string();
+    let preflight = |options: &[&str]| {
+        let mut args = vec![
+            "app",
+            "fetch",
+            "office",
+            "--roster",
+            "roster.csv",
+            "--as-of",
+            &day,
+            "--google-licenses",
+            "report.json",
+            "--check-only",
+        ];
+        args.extend_from_slice(options);
+        run(&args)
+    };
+    assert_eq!(preflight(&[]).status.code(), Some(2));
+    assert_eq!(
+        preflight(&["--require-report", "other.json", "--period", "120"])
+            .status
+            .code(),
+        Some(2)
+    );
+    let mut pages = snapshot.clone();
+    pages["as_of"] = json!(day);
+    fs::write(dir.0.join("roster.csv"), roster).unwrap();
+    fs::write(dir.0.join("report.json"), pages.to_string()).unwrap();
+    let check = || preflight(&["--period", "120"]);
+    assert_eq!(check().status.code(), Some(1));
+    pages.as_object_mut().unwrap().remove("users");
+    fs::write(dir.0.join("report.json"), pages.to_string()).unwrap();
+    let checked = check();
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    let summary = text(&checked.stdout);
+    assert!(summary.contains("GET requests: 5") && summary.contains("No credential read"));
+    assert!(!summary.contains('@') && !summary.contains("C123") && !summary.contains("2026-"));
+    assert!(!joined.exists());
     let import = |csv: &str, report: &serde_json::Value| {
         fs::write(dir.0.join("roster.csv"), csv).unwrap();
         fs::write(dir.0.join("report.json"), report.to_string()).unwrap();

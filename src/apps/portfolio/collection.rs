@@ -45,6 +45,9 @@ pub struct ProfileSources<'a> {
     pub required_import: Option<&'static str>,
     /// Optional assignment-only reader command. Not an activity reader.
     pub inventory_reader: Option<&'static str>,
+    /// Maximum licensed users for explicit Directory reads with local Google SKU pages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub google_licenses_limit: Option<usize>,
     /// Signal supplied by `app fetch`, when eligible. Other activity remains independent.
     pub api_signal: Option<&'a str>,
     /// Independent assignment and access evidence layouts, not filenames.
@@ -104,6 +107,9 @@ pub struct CollectionDay<'a> {
     pub api_signal: Option<&'a str>,
     /// Assignment-only collection command usable on the run day for this date.
     pub inventory_reader: Option<&'static str>,
+    /// Maximum licensed users for `--google-licenses` when available on this date.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub google_licenses_limit: Option<usize>,
 }
 
 impl CollectionCalendar<'_> {
@@ -162,6 +168,7 @@ impl<'a> CollectionPlan<'a> {
                     .filter(|p| p.collector_spec_sha256.is_some())
                     .map(|_| SourceKind::BoundCollector.key()),
                 inventory_reader: None,
+                google_licenses_limit: None,
                 api_signal: None,
                 grant_inputs: p.grant_inputs().iter().map(|input| input.key).collect(),
                 supplements: supplements(p),
@@ -186,6 +193,8 @@ impl<'a> CollectionPlan<'a> {
                     } else {
                         row.formats.push(source.kind.key());
                         row.inventory_reader = row.inventory_reader.or(source.inventory_reader);
+                        row.google_licenses_limit =
+                            row.google_licenses_limit.or(source.google_licenses_limit);
                     }
                 }
             }
@@ -274,6 +283,9 @@ impl<'a> CollectionPlan<'a> {
                             inventory_reader: inventory_date
                                 .filter(|&rule| available(rule))
                                 .and(row.inventory_reader),
+                            google_licenses_limit: row
+                                .google_licenses_limit
+                                .filter(|_| available(EvidenceDate::Today)),
                         },
                     );
                 }

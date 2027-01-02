@@ -54,6 +54,8 @@ Call `exchange.check(report, day, period)?` to [check a completed response](docs
 
 For [Google Workspace events](docs/applications.md#add-google-workspace-service-events), `Source::google_service_events` lists the optional output columns. Use `import_report` with `NativeReport::GoogleWorkspace` and the minimized `service_events` in the licensing JSON. Keep these positive observations separate from independent coverage. For comparison, include an array on both sides, even if empty.
 
+`Source::google_licenses_limit` describes a [combined Workspace collection](docs/applications.md#complete-a-workspace-edition-with-directory-lookups), not a standalone inventory or bulk activity reader. Keep the local SKU pages and independent roster mandatory, make ID transmission explicit and test that the joined CSV matches the native import. The offline library exposes eligibility without performing requests.
+
 For [Microsoft 365 suite activity](docs/applications.md#join-microsoft-365-service-activity), use `workspace.import_microsoft_suite(key, roster, licenses, usage, date, period)?` when the native source's `graph_usage_periods` includes the actual report period. The two reports must cover the same tenant and UTC day. Keep all five activity columns and verify `last_other_use` separately. Use `import_report` instead for licensing JSON alone.
 
 For a standalone [JetBrains License Vault pool](docs/applications.md#jetbrains-license-vault-cloud), use `seatwise::apps::jetbrains::analyze(csv, license, from..=through, exported_at, now)?` with `jiff::civil::Date` bounds and `jiff::Timestamp` instants. Pass `Some(actual_export_time)` for open sessions. Keep aggregate usage separate from assignment and billing inputs.

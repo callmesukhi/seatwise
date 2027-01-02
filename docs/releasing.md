@@ -32,6 +32,8 @@ The extracted CLI generates header-only assignment rosters for mapped, external 
 
 The [saved reader comparison](applications.md#compare-saved-reader-output) must match identical exports, detect one changed date on a newly protected Miro assignment and reject the same roster edit in both files. The [native report cross-check](applications.md#compare-a-vendor-report-with-a-saved-reader) must accept reordered reader rows and detect one missing date for ClickUp Enterprise, Outreach, Salesforce, Slack Enterprise+, Google Workspace and GitHub Copilot. Expect aggregate JSON only, without credentials.
 
+The [Google Licensing preflight](applications.md#complete-a-workspace-edition-with-directory-lookups) must report four planned Directory requests without accessing credentials or disclosing identities. A `users` field, even an empty list, must block this route.
+
 The [guarded Outreach preflight](applications.md#require-a-report-during-collection) must check counted pages offline and refuse missing or insufficient coverage without a token or live request.
 
 The [Salesforce preflight](applications.md#read-salesforce-logins) must check the two synthetic base assignments against the SOQL report without reading credentials or disclosing the domain or organization. Expect one review, one keep and no proposed changes.

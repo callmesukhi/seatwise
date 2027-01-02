@@ -14,6 +14,8 @@ use crate::{
 
 mod services;
 
+pub(in crate::apps) const LOOKUP_LIMIT: usize = 1_000;
+
 pub(in crate::apps) const SERVICES: [&str; 3] =
     ["last_gmail_reply", "last_drive_work", "last_meet_call"];
 
@@ -83,7 +85,7 @@ pub(super) fn requirements(scope: Scope<'_>, policy: &Policy) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn check_fields(fields: &csv::StringRecord, policy: &Policy) -> Result<bool> {
+pub(in crate::apps) fn check_fields(fields: &csv::StringRecord, policy: &Policy) -> Result<bool> {
     let mapped = mapped(policy);
     let optional = service_columns(policy).unwrap_or_default();
     if fields.iter().any(|name| {
@@ -110,24 +112,29 @@ pub(super) fn check_fields(fields: &csv::StringRecord, policy: &Policy) -> Resul
     Ok(with_events)
 }
 
-fn snapshot(report: &[u8]) -> Result<Snapshot> {
-    const INVALID: &str = "expected redacted Workspace license pages and Directory users";
+fn check_pages(report: &[u8], invalid: &'static str) -> Result<serde_json::Value> {
     // Derived struct deserializers also accept positional arrays. Require named
     // protection flags and distinguish absent pagination markers from nulls.
-    let raw: serde_json::Value = serde_json::from_slice(report).map_err(|_| INVALID)?;
-    for page in raw["pages"].as_array().ok_or(INVALID)? {
+    let raw: serde_json::Value = serde_json::from_slice(report).map_err(|_| invalid)?;
+    for page in raw["pages"].as_array().ok_or(invalid)? {
         if ["pageToken", "nextPageToken"]
             .iter()
             .any(|key| page.get(key).is_some_and(|v| !v.is_string()))
             || !page["items"]
                 .as_array()
-                .ok_or(INVALID)?
+                .ok_or(invalid)?
                 .iter()
                 .all(|v| v.is_object())
         {
-            return Err(INVALID);
+            return Err(invalid);
         }
     }
+    Ok(raw)
+}
+
+fn snapshot(report: &[u8]) -> Result<Snapshot> {
+    const INVALID: &str = "expected redacted Workspace license pages and Directory users";
+    let raw = check_pages(report, INVALID)?;
     if !raw["users"]
         .as_array()
         .ok_or(INVALID)?
@@ -149,23 +156,22 @@ fn snapshot(report: &[u8]) -> Result<Snapshot> {
     Ok(snapshot)
 }
 
-pub(super) fn parse(
-    report: &[u8],
-    roster: &[u8],
+fn licensed(
+    customer_id: &str,
+    as_of: &str,
+    pages: &[Page],
     policy: &Policy,
     account: &str,
     date: Date,
-    period: u32,
-) -> Result<(BTreeMap<UserEmail, Usage>, bool)> {
-    let snapshot = snapshot(report)?;
-    if snapshot.customer_id != account || snapshot.as_of != date.to_string() {
+) -> Result<BTreeSet<UserEmail>> {
+    if customer_id != account || as_of != date.to_string() {
         return Err("Workspace customer or snapshot date does not match");
     }
     let expected = workspace_sku(&policy.plan).ok_or("unsupported Workspace SKU")?;
     let mut licensed = BTreeSet::new();
     let mut tokens = BTreeSet::new();
     let mut next = None;
-    for (index, page) in snapshot.pages.iter().enumerate() {
+    for (index, page) in pages.iter().enumerate() {
         if (index != 0 && next.is_none())
             || page.page_token.as_ref() != next
             || page.items.is_empty()
@@ -187,8 +193,61 @@ pub(super) fn parse(
             }
         }
     }
+    if licensed.is_empty() || next.is_some() {
+        return Err("complete Workspace licenses and Directory users must match");
+    }
+    Ok(licensed)
+}
+
+#[cfg(feature = "cli")]
+pub(in crate::apps) fn license_export(
+    report: &[u8],
+    scope: Scope<'_>,
+    policy: &Policy,
+    date: Date,
+    period: u32,
+) -> Result<(serde_json::Value, BTreeSet<UserEmail>)> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Licenses {
+        customer_id: String,
+        as_of: String,
+        pages: Vec<Page>,
+    }
+    const INVALID: &str = "expected only customer_id, as_of and redacted Workspace license pages";
+    super::validate(scope, policy, super::NativeReport::GoogleWorkspace, period)?;
+    let raw = check_pages(report, INVALID)?;
+    let export: Licenses = serde_json::from_slice(report).map_err(|_| INVALID)?;
+    let emails = licensed(
+        &export.customer_id,
+        &export.as_of,
+        &export.pages,
+        policy,
+        scope.account.ok_or("missing Google customer ID")?,
+        date,
+    )?;
+    Ok((raw, emails))
+}
+
+pub(super) fn parse(
+    report: &[u8],
+    roster: &[u8],
+    policy: &Policy,
+    account: &str,
+    date: Date,
+    period: u32,
+) -> Result<(BTreeMap<UserEmail, Usage>, bool)> {
+    let snapshot = snapshot(report)?;
+    let mut licensed = licensed(
+        &snapshot.customer_id,
+        &snapshot.as_of,
+        &snapshot.pages,
+        policy,
+        account,
+        date,
+    )?;
     let total = licensed.len();
-    if total == 0 || next.is_some() || snapshot.users.len() != total {
+    if snapshot.users.len() != total {
         return Err("complete Workspace licenses and Directory users must match");
     }
 
@@ -216,15 +275,11 @@ pub(super) fn parse(
     let mut result = BTreeMap::new();
     for row in csv.records() {
         let row = row.map_err(|_| "invalid Workspace assignment")?;
-        if row[count].parse::<usize>().ok() != Some(total) {
-            return Err("Workspace assignments do not match the independent edition total");
-        }
+        check_count(&row[count], total)?;
         let (email, user) = users
             .remove(&row[id])
             .ok_or("missing licensed Workspace user")?;
-        if user.protected() && &row[protected] != "true" {
-            return Err("protect Google admins, delegated admins, suspended and archived users");
-        }
+        check_protection(&user, &row[protected])?;
         let mut dates = vec![user.login(date)?];
         if let Some(index) = &events {
             let mut latest = [None; SERVICES.len()];
@@ -252,4 +307,18 @@ pub(super) fn parse(
         return Err("Workspace roster omits licensed users");
     }
     Ok((result, events.is_some()))
+}
+
+pub(in crate::apps) fn check_count(value: &str, total: usize) -> Result<()> {
+    if value.parse::<usize>().ok() != Some(total) {
+        return Err("Workspace assignments do not match the independent edition total");
+    }
+    Ok(())
+}
+
+pub(in crate::apps) fn check_protection(user: &usage::DirectoryUser, value: &str) -> Result<()> {
+    if user.protected() && value != "true" {
+        return Err("protect Google admins, delegated admins, suspended and archived users");
+    }
+    Ok(())
 }

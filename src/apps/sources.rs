@@ -159,6 +159,9 @@ pub struct Source<'a> {
     /// Optional positive-only dates from `service_events`, not assignment roster fields.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub google_service_events: Option<&'static [&'static str]>,
+    /// Maximum Directory lookups for `app fetch --google-licenses` with local SKU pages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub google_licenses_limit: Option<usize>,
     /// Date to use for the roster and evidence.
     pub date: EvidenceDate,
     /// Limits on interpreting the dates supplied by this source.
@@ -455,6 +458,8 @@ impl Scope<'_> {
                 } else {
                     None
                 },
+                google_licenses_limit: (kind == SourceKind::Native(NativeReport::GoogleWorkspace))
+                    .then_some(reports::workspace::LOOKUP_LIMIT),
                 graph_usage_periods: if kind == SourceKind::Native(NativeReport::MicrosoftLicenses)
                 {
                     graph::periods(self.application, policy.required_days())

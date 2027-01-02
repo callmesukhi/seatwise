@@ -89,7 +89,7 @@ pub enum Collection {
 }
 
 /// Increment when the bundled capability assessment changes.
-pub const CATALOG_VERSION: u32 = 75;
+pub const CATALOG_VERSION: u32 = 76;
 
 pub(crate) fn people_plan(key: &str) -> Option<crate::FigmaPlan> {
     use crate::FigmaPlan::{Enterprise, Organization, Professional};
@@ -828,9 +828,9 @@ pub const CATALOG: &[Application] = &[
         category: PRODUCTIVITY,
         name: "Google Workspace",
         collection: Collection::Directory,
-        activity: "Mapped CSV, optional Directory login or offline Google-Apps SKU and Directory JSON with optional Gmail replies, Drive work and Meet participation. Neither login nor absent events establish service use or inactivity.",
+        activity: "Mapped CSV or Google-Apps SKU and Directory JSON with optional Gmail replies, Drive work and Meet participation. Bulk Directory logins can be inaccurate. For paid editions, app fetch --google-licenses can look up each ID instead. Neither login nor absent events establish service use or inactivity.",
         actions: "Native import is review only. For multiple editions under one customer, import each SKU separately on the same UTC day with disjoint users. Check automatic licensing, add-ons, retention and ownership. A Directory user is not proof of a paid seat.",
-        source: "https://developers.google.com/workspace/admin/directory/reference/rest/v1/users",
+        source: "https://developers.google.com/workspace/admin/directory/v1/guides/manage-users",
         signals: WORKSPACE_SIGNALS,
     },
     Application {

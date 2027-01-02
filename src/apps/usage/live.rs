@@ -20,6 +20,7 @@ use crate::{UserEmail, http};
 
 mod clickup;
 mod gong;
+mod google;
 mod miro;
 mod monday;
 mod outreach;
@@ -95,13 +96,12 @@ fn google(agent: &Agent, auth: &HeaderValue, account: &str, today: Date) -> Resu
     }
     let mut users = Users::new();
     pages(|token| {
-        let fields = "nextPageToken,users(id,customerId,primaryEmail,lastLoginTime,isAdmin,isDelegatedAdmin,suspended,archived)";
         let mut req = agent
-            .get("https://admin.googleapis.com/admin/directory/v1/users")
+            .get(google::USERS)
             .header("Authorization", auth.clone())
             .query("customer", account)
             .query("maxResults", "500")
-            .query("fields", fields);
+            .query("fields", format!("nextPageToken,users({})", google::FIELDS));
         if let Some(token) = token {
             req = req.query("pageToken", token);
         }

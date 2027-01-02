@@ -2026,6 +2026,17 @@ def check_evidence(directory, binary, run):
         raise SystemExit("Unexpected Google Workspace edition counts, login classification or disclosure")
 
     work = json.loads((directory / "office.json").read_text(encoding="ascii"))
+    pages = {"customer_id": work["customer_id"], "as_of": today, "pages": work["pages"]}
+    licenses = directory / "office-pages.json"
+    licenses.write_text(json.dumps(pages), encoding="ascii")
+    preflight = ("app", "fetch", "office", "--roster", "office-paid.csv", "--as-of", today,
+                 "--google-licenses", licenses.name, "--period", "120", "--check-only")
+    summary = run(*preflight)
+    if ("GET requests: 4" not in summary or "No credential read" not in summary
+            or "@" in summary or "C123" in summary):
+        raise SystemExit("Unexpected Workspace lookup count, credential use or disclosure")
+    licenses.write_text(json.dumps({**pages, "users": []}), encoding="ascii")
+    run(*preflight, expected=1)
     events = example.split("#### Add Google Workspace service events\n", 1)[1]
     work.update(json.loads(events.split("```json\n", 1)[1].split("```", 1)[0]))
     supplemental = directory / "office-work.json"

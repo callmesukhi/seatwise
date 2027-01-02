@@ -35,6 +35,7 @@ The first command reads settings only. `collection_plan` JSON v1 contains `catal
 | `required_import` | A non-null key is mandatory. A pinned collector requires `signals-v2`. Multiple editions for one Google customer or Microsoft tenant require separate native imports with disjoint holders on the same UTC day. |
 | `api_signal` | The date `app fetch` can supply for this setup, or `null`. For example, Outreach needs a compatible account and policy even when the catalog lists conditional API support. |
 | `inventory_reader` | Optional assignment collection command, not evidence of use. For example, `microsoft-licenses` collects E3/E5 assignments, not workload activity. |
+| `google_licenses_limit` | When present, the maximum holders for [individual Directory lookups](#complete-a-workspace-edition-with-directory-lookups) with local Licensing pages. This produces a native inventory even when `api_signal` is null for a multi-edition customer. |
 | `grant_inputs`, `supplements` | Required assignment layouts and other settings that need evidence, such as a separate provider check or linked add-on. |
 | `billing`, `shared_invoice`, `renewal` | Pricing model if configured, whether the invoice is shared and whether renewal terms are saved. Shared renewal terms belong to the agreement. |
 
@@ -59,7 +60,7 @@ Read the dates as **inventory dates**, not instructions to run every reader toda
 
 | Field | Meaning |
 |---|---|
-| `dates` | Each permitted UTC date lists file `formats`, plus the activity `api_signal` and `inventory_reader` available **if invoked on the run day**. A null reader doesn't exclude a valid earlier delivery. |
+| `dates` | Each permitted UTC date lists file `formats`, plus the activity `api_signal`, `inventory_reader` and optional `google_licenses_limit` available **if invoked on the run day**. A null or absent reader doesn't exclude a valid earlier delivery. |
 | `api_date`, `inventory_date` | The eligible reader's date rule, even when no allowed day fits. `null` means no such reader for the combined audit. |
 | `same_day_group` | Profiles sharing a non-null key must use the same date. Linked add-ons and editions in the same tenant or customer can join a group. Its label is the first local profile key in sorted order. |
 | `shared_invoice_dates` | Dates common to members of that invoice after enforcing required links. `null` means standalone. An empty list means no shared estimate, not necessarily a blocked audit. |
@@ -1829,7 +1830,7 @@ The v2 comparison receipt has `coverage: "whole_inventory"` and lists the origin
 
 ## Where to get evidence
 
-Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v75 contains 60 named products and `custom`. A listing is not a certified integration. CrowdStrike, Jamf and Workday use [aggregate quantities](#compare-contract-quantities), not named seats. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
+Search by product, key or category, e.g. `seatwise app catalog "Security and IT"`. Catalog v76 contains 60 named products and `custom`. A listing is not a certified integration. CrowdStrike, Jamf and Workday use [aggregate quantities](#compare-contract-quantities), not named seats. JetBrains also offers a separate [pool usage report](#jetbrains-license-vault-cloud).
 
 In JSON, `capabilities` describes this build for the requested plan. `supported` means implemented locally, `conditional` requires additional checks, `manual` requires an operator, `unsupported` means not offered here and `unknown` means eligibility is unclear. `plan_keys` are known examples, not exhaustive. `native_format` names a vendor report parser; `native_sku`, when present, identifies the license it checks. `inventory_alternative`, when present, names a second format that checks assignments without supplying any dates. `collector_format` is for normalized external evidence. `pool_report`, when present, names a standalone `app` subcommand, not an assignment import. These are separate from vendor `provisioning`. Regenerate detailed audits before review when the catalog changes.
 
@@ -2032,7 +2033,7 @@ With a 60-day Notion page window and a 400-day independent `last_active` window,
 | `canva` | Compare [organization-wide paid assignments](#canva-enterprise) with separate activity and sign-in dates. Neither team membership nor role proves payment. |
 | `lucidchart` | Reconcile [Lucid Suite Enterprise](#lucidchart-and-lucidspark) licenses and check paid work independently in Lucidchart and Lucidspark. |
 | `onepassword` | Map [Business adoption](#1password-business) for active members only. Last login includes use. Count guests separately. |
-| `google-workspace` | [Reconcile an edition offline](#google-workspace-editions) or use the optional [Directory reader](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) for `last_login` only. Verify service activity separately. |
+| `google-workspace` | [Reconcile an edition offline](#google-workspace-editions) or [complete local Licensing pages with Directory lookups](#complete-a-workspace-edition-with-directory-lookups). The bulk [Directory reader](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) supplies `last_login` only. Verify service activity separately. |
 | `gemini` | [Workspace feature events](#gemini-in-workspace) are not a paid roster or proof that a user needed higher limits. |
 | `microsoft-365` | [SPE_E3 and SPE_E5 licensing JSON](#microsoft-365-suite-licenses) checks assignments. Add [Graph usage CSV](#join-microsoft-365-service-activity) for four service dates. Other profiles can import [Graph usage alone](#offline-microsoft-graph-reports). Do not guess anonymized identities. |
 | `microsoft-365-copilot` | [Copilot usage detail](https://learn.microsoft.com/microsoft-365/copilot/extensibility/api/admin-settings/reports/copilotreportroot-getmicrosoft365copilotusageuserdetail). Track separately from the base subscription. |
@@ -2760,7 +2761,7 @@ Use `last_active` for the latest verified work across relevant services, not a c
 
 Have an authorized administrator collect these inputs separately on the same UTC day:
 
-1. Retrieve every [listForProductAndSku](https://developers.google.com/workspace/admin/licensing/reference/rest/v1/licenseAssignments/listForProductAndSku) page for the actual customer, `Google-Apps` and the exact SKU (`1010020028` here). The `apps.licensing` scope is **not read-only**. Never give this credential to Seatwise. The optional `app fetch` reader uses Directory only and does not establish license ownership.
+1. Retrieve every [listForProductAndSku](https://developers.google.com/workspace/admin/licensing/reference/rest/v1/licenseAssignments/listForProductAndSku) page for the actual customer, `Google-Apps` and the exact SKU (`1010020028` here). The `apps.licensing` scope is **not read-only**. Never give this credential to Seatwise. If you want Seatwise to perform step 2, use [individual Directory lookups](#complete-a-workspace-edition-with-directory-lookups).
 2. For each licensed person, retrieve [Directory users.get](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/get) by ID using `admin.directory.user.readonly`. Keep only the fields below. [Licensing `userId`](https://developers.google.com/workspace/admin/licensing/reference/rest/v1/licenseAssignments) is a changeable email. Directory `primaryEmail`, Directory `id` and the roster must agree. Exclude unrelated Directory users, not licensed people with missing logins.
 
 Save `office.json` privately. This is a **Seatwise wrapper**, not a raw Google response. Record the request customer and actual export date. Keep nonempty license pages in order. Replace each continuation token with a distinct local label in both `nextPageToken` and the following request's `pageToken`. Omit the first request and final response markers. Don't include credentials, actual tokens or other fields.
@@ -2793,6 +2794,30 @@ seatwise audit --app office office.csv --as-of 2026-12-20 --show follow-ups
 ```
 
 `--period` declares continuous coverage through the snapshot day for **both** signals, not a filter on the last-login timestamp. A missing or epoch login is unknown. The sample keeps Lee and protected Sam. Jo is inactive by policy. Kim's recent login alone doesn't establish service use. Both need review; neither releases capacity. The import supports only `keep` or `review` on this edition. Other mapped policies remain separate. Check [automatic licensing inherited from organizational units](https://knowledge.workspace.google.com/admin/billing/about-automatic-licensing-for-organizational-units), retention, ownership and dependent services before any manual action. Seatwise checks consistency, not the provenance of the exports, their timestamps or the declared count.
+
+#### Complete a Workspace edition with Directory lookups
+
+[Google warns](https://developers.google.com/workspace/admin/directory/v1/guides/manage-users) that `lastLoginTime` in a bulk user list may be inaccurate. For a paid edition you can explicitly request one [users.get](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/get) per licensed person instead. Seatwise **sends each immutable roster ID to Google Directory**, not the roster file, emails or Licensing pages. It never calls the Licensing API.
+
+Use today's independently verified `paid.csv` from the edition template above, including the assignment date, protection flag, edition count and `last_active` column. Save today's minimized `licenses.json` with **only** `customer_id`, `as_of` and `pages` from the same wrapper. Omit `users` and `service_events` entirely. Use the complete offline import for supplemental events or more than 1,000 holders. Each input file is limited to 64 MiB.
+
+Replace `YYYY-MM-DD` with today's UTC date and `120` with the actual coverage in days. Never relabel a historical export. Start offline:
+
+```sh
+seatwise app fetch office --roster paid.csv --google-licenses licenses.json --period 120 --as-of YYYY-MM-DD --check-only
+```
+
+Check the planned request count and confirm your authorization. For a live read, store only an OAuth access token with `admin.directory.user.readonly`. The following fetch uses that token immediately:
+
+```sh
+seatwise app login office
+seatwise app fetch office --roster paid.csv --google-licenses licenses.json --period 120 --as-of YYYY-MM-DD --out office.csv
+seatwise app logout office
+```
+
+Alternatively, choose **13**, the profile, then **4**. Choose **7** for the offline check or **8** to review the count and confirm the live read (default **no**). Use `--audit` for totals or `--deliver` for a configured inbox instead of `--out`. A missing user, mismatched ID, customer or primary email, missing protection for a privileged, suspended or archived user, or failed request stops the whole collection. No partial CSV or audit totals are published.
+
+This produces the same native edition CSV as an offline import with matching Directory responses. It qualifies for [combined edition audits](#combine-editions-for-one-google-customer), not `--format api` comparisons. It does not independently check whether the saved license assignments have since changed. `--require-report` is a separate bulk-reader cross-check against a **complete** report; don't combine the two flags. Neither route turns a login into proof of service use.
 
 #### Add Google Workspace service events
 
@@ -4605,7 +4630,7 @@ Use one Graph v1.0 CSV period (90 or 180 days; D7 and D28 cannot cover the minim
 
 ### Explicit read-only activity enrichment (experimental)
 
-Use only after authorizing the integration. No background reads. `app login` uses a hidden prompt and the native credential manager. Only an explicit fetch sends a token to the vendor; no local roster is uploaded. `app logout` forgets the local credential; separately revoke it with the vendor.
+Use only after authorizing the integration. No background reads. `app login` uses a hidden prompt and the native credential manager. Only an explicit fetch sends a token to the vendor. Seatwise doesn't upload the roster file, but ClickUp and [Google Workspace with `--google-licenses`](#complete-a-workspace-edition-with-directory-lookups) send individual roster IDs. `app logout` forgets the local credential; separately revoke it with the vendor.
 
 In a terminal choose **13**, enter an account-bound profile, then choose **4** to see the reader's scope and permissions. Storing a token and fetching activity are separate operations. Check the account, independent signals and UTC date before confirming a fetch (default **no**). The reader may retrieve data for the whole account, not just the people in the roster. To save a new private CSV, supply a filename. Audit it with the matching date or set it as the saved source in `app edit`. For scripted collection:
 
@@ -4628,7 +4653,7 @@ Use **Check a roster offline without a token** or `--check-only` instead of `--o
 
 Replace the fictional account and dates. Use today's UTC inventory except for [Gong](#gong-daily-call-activity), [Zoom](#zoom-host-reports), [Slack Enterprise+](#slack-enterprise-member-activity) and Microsoft 365 Copilot. Include stable `user_id` and `account` columns from an independently verified directory join, plus the independent activity columns shown by `app check PROFILE`. Omit the API-supplied column. Input must be trusted: the new private CSV preserves input fields and is for import, **not opening as a spreadsheet**. Confirm permission to read all pages and protect the output like the original. Never use a username prefix to match accounts.
 
-- Google Workspace: use the actual `C...` customer ID and a Directory API OAuth access token with `admin.directory.user.readonly`. Seatwise checks returned customer and email, protects administrative, suspended and archived accounts, and appends `last_login`.
+- Google Workspace: use the actual `C...` customer ID and a Directory API OAuth access token with `admin.directory.user.readonly`. Ordinary fetches check returned customer and email, protect administrative, suspended and archived accounts and append `last_login`. Bulk logins may be inaccurate. This read does not send roster IDs or establish paid membership.
 - [Slack Enterprise+](#slack-enterprise-member-activity): use `--account E...` and an organization user token with `admin.analytics:read` for yesterday's member snapshot. This does not use workspace access logs or billing flags.
 - [Outreach](#outreach-unlocked-seats): use `users.read`, verify the token's organization separately and supply `last_outreach_activity` for all unlocked seats. The reader appends `last_sign_in`, not a last-work date.
 - [Salesforce](#read-salesforce-logins): verify the production My Domain, organization and API access. Match all active users, including protected accounts, to their base license IDs. Supply independent `last_active`; the reader appends `last_login`.

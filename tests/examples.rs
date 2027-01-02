@@ -8265,6 +8265,20 @@ fn workspace_editions_share_one_invoice_and_notice_without_loading_licenses() {
         assert_eq!(row.required_import, Some("google-workspace"));
         assert_eq!(row.formats, ["google-workspace"]);
         assert!(row.api_signal.is_none() && row.shared_invoice && row.renewal);
+        assert_eq!(row.google_licenses_limit, Some(1_000));
+    }
+    for row in saved
+        .collection_calendar(day, None)
+        .unwrap()
+        .profiles
+        .values()
+    {
+        let today = &row.dates["2026-12-20"];
+        assert!(today.api_signal.is_none() && today.inventory_reader.is_none());
+        assert_eq!(today.google_licenses_limit, Some(1_000));
+        let yesterday = &row.dates["2026-12-19"];
+        assert_eq!(yesterday.formats, ["google-workspace"]);
+        assert!(yesterday.google_licenses_limit.is_none());
     }
     let (_, pin) = saved.collector_spec("office").unwrap();
     let pinned = office.replace(

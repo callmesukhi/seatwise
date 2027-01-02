@@ -338,6 +338,7 @@ pub enum AppCommand {
     },
     /// Read live activity and add a dated signal to a trusted assignment CSV.
     #[command(group(clap::ArgGroup::new("destination").args(["out", "check_only", "audit", "deliver"]).required(true)))]
+    #[command(group(clap::ArgGroup::new("report_input").args(["require_report", "google_licenses"])))]
     Fetch {
         /// Local profile key.
         profile: String,
@@ -350,8 +351,11 @@ pub enum AppCommand {
         /// Require the reader to agree with this original native report. See `app check PROFILE`.
         #[arg(long, value_name = "FILE", requires = "period")]
         require_report: Option<PathBuf>,
-        /// Actual coverage days of the required native report.
-        #[arg(long, value_name = "DAYS", requires = "require_report")]
+        /// Local Workspace Licensing pages only. Live fetch sends each roster ID to Google Directory and produces a native edition CSV.
+        #[arg(long, value_name = "FILE", requires = "period")]
+        google_licenses: Option<PathBuf>,
+        /// Actual coverage days for --require-report or --google-licenses.
+        #[arg(long, value_name = "DAYS", requires = "report_input")]
         period: Option<u32>,
         /// Check the roster and any required report offline. No credential access, vendor request or output file.
         #[arg(long)]
@@ -1882,6 +1886,9 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
             "  Optional inventory only: app {command} PROFILE --roster CSV --check-only (today UTC). Only --out contacts Graph."
         )?;
     }
+    if let Some(limit) = source.google_licenses_limit {
+        show_google_licenses(ui, "PROFILE", limit)?;
+    }
     if source.google_service_events.is_some() {
         writeln!(
             ui.out,
@@ -2417,6 +2424,14 @@ fn collection_plan(settings: &Bindings) -> Result<CollectionPlan<'_>> {
     })?)
 }
 
+fn show_google_licenses(ui: &mut Terminal<'_>, key: &str, limit: usize) -> Result<()> {
+    writeln!(
+        ui.out,
+        "    Native edition: app fetch {key} --roster CSV --as-of YYYY-MM-DD --google-licenses FILE --period DAYS --check-only (today UTC, up to {limit} users). Use local Licensing pages without users or events. Live reads send each ID to Google Directory."
+    )?;
+    Ok(())
+}
+
 fn show_collection_days(
     ui: &mut Terminal<'_>,
     json: bool,
@@ -2476,6 +2491,9 @@ fn show_collection_days(
                 writeln!(ui.out, "  {date} | files: {}", options.formats.join(", "))?;
                 if let Some(reader) = options.inventory_reader {
                     writeln!(ui.out, "    Inventory only: app {reader} {key}")?;
+                }
+                if let Some(limit) = options.google_licenses_limit {
+                    show_google_licenses(ui, key, limit)?;
                 }
                 if let Some(signal) = options.api_signal {
                     writeln!(ui.out, "    Activity: app fetch {key} supplies {signal}")?;
@@ -2537,6 +2555,9 @@ fn show_setup(ui: &mut Terminal<'_>, json: bool) -> Result<()> {
                 ui.out,
                 "  Inventory only: app {reader} {key} (activity required separately)"
             )?;
+        }
+        if let Some(limit) = row.google_licenses_limit {
+            show_google_licenses(ui, key, limit)?;
         }
         if let Some(signal) = row.api_signal {
             writeln!(ui.out, "  Activity: app fetch {key} supplies {signal}")?;
@@ -2819,16 +2840,26 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             roster,
             as_of,
             require_report,
+            google_licenses,
             period,
             check_only,
             audit,
             deliver,
             out,
         }) => {
-            let reference = match (require_report, period) {
-                (Some(path), Some(days)) => Some((path.as_path(), *days)),
-                (None, None) => None,
-                _ => return Err("supply --require-report and --period together".into()),
+            let reference = match (require_report, google_licenses, period) {
+                (Some(path), None, Some(days)) => Some(reader::Report::Require(path, *days)),
+                (None, Some(path), Some(days)) => Some(reader::Report::GoogleLicenses {
+                    path,
+                    period: *days,
+                    guided: false,
+                }),
+                (None, None, None) => None,
+                _ => {
+                    return Err(
+                        "pair --period with either --require-report or --google-licenses".into(),
+                    );
+                }
             };
             let destination = match (*check_only, *audit, *deliver, out) {
                 (true, false, false, None) => reader::Destination::Check,

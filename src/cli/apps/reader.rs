@@ -10,7 +10,7 @@ use super::{
     write_private_file,
 };
 use crate::apps::usage::Adapter;
-use crate::apps::{EvidenceDate, Source, SourceKind};
+use crate::apps::{EvidenceDate, NativeReport, Source, SourceKind};
 use crate::cli::credential::Credential;
 use crate::cli::managed::read_artifact;
 use crate::people::today;
@@ -20,6 +20,16 @@ pub(super) enum Destination<'a> {
     Audit,
     Inbox,
     File(&'a Path),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Report<'a> {
+    Require(&'a Path, u32),
+    GoogleLicenses {
+        path: &'a Path,
+        period: u32,
+        guided: bool,
+    },
 }
 
 pub(super) struct Reader<'a> {
@@ -96,7 +106,7 @@ impl<'a> Reader<'a> {
         roster: &Path,
         as_of: Date,
         destination: Destination<'_>,
-        reference: Option<(&Path, u32)>,
+        reference: Option<Report<'_>>,
     ) -> Result<()> {
         self.fetch_with(ui, roster, as_of, destination, reference, || {
             Ok((crate::http::agent(), self.credential.read()?))
@@ -109,13 +119,13 @@ impl<'a> Reader<'a> {
         roster: &Path,
         as_of: Date,
         destination: Destination<'_>,
-        reference: Option<(&Path, u32)>,
+        reference: Option<Report<'_>>,
         connect: impl FnOnce() -> Result<(ureq::Agent, zeroize::Zeroizing<String>)>,
     ) -> Result<()> {
         let adapter = self.adapter()?;
         check_date(&adapter, as_of)?;
         let mut sources = vec![roster];
-        if let Some((path, _)) = reference {
+        if let Some(Report::Require(path, _) | Report::GoogleLicenses { path, .. }) = reference {
             sources.push(path);
         }
         let inbox = match destination {
@@ -132,17 +142,54 @@ impl<'a> Reader<'a> {
             }
             Destination::Check | Destination::Audit => None,
         };
-        let read_roster = || fs::read(roster).map_err(|_| "cannot read the trusted roster");
+        let read_roster = || -> Result<Vec<u8>> {
+            if matches!(reference, Some(Report::GoogleLicenses { .. })) {
+                read_artifact(roster, "trusted Workspace roster", 64)
+            } else {
+                fs::read(roster).map_err(|_| "cannot read the trusted roster".into())
+            }
+        };
         let input = read_roster()?;
         let mut prepared = adapter.prepare(&self.profile.workspace, self.policy, &input, as_of)?;
         prepared.require_columns(self.profile.ownership_columns())?;
         let read_report = |path: &Path| read_artifact(path, "required native report", 64);
-        let checked = if let Some((path, days)) = reference {
-            let report = read_report(path)?;
-            prepared.require_report(self.profile, &report, days)?;
-            Some((path, Sha256::digest(&report)))
-        } else {
-            None
+        let mut lookup = None;
+        let checked = match reference {
+            Some(Report::Require(path, days)) => {
+                let report = read_report(path)?;
+                prepared.require_report(self.profile, &report, days)?;
+                Some((path, Sha256::digest(&report)))
+            }
+            Some(Report::GoogleLicenses {
+                path,
+                period,
+                guided,
+            }) => {
+                let report = read_report(path)?;
+                lookup = Some(prepared.google_licenses(self.profile, &report, period)?);
+                if guided || matches!(destination, Destination::Check) {
+                    writeln!(
+                        ui.out,
+                        "Workspace license pages match the roster. Live collection sends each Directory ID to Google. GET requests: {}. Licensing data stays local. No licenses change.",
+                        prepared.assignments()
+                    )?;
+                }
+                if guided
+                    && !matches!(destination, Destination::Check)
+                    && !ui.confirm(
+                        &format!(
+                            "Use the saved read-only Directory token for {} now?",
+                            self.account
+                        ),
+                        false,
+                    )?
+                {
+                    writeln!(ui.out, "Cancelled. No credential read or vendor contacted.")?;
+                    return Ok(());
+                }
+                Some((path, Sha256::digest(&report)))
+            }
+            None => None,
         };
         if let Some(days) = adapter.event_period() {
             super::warn_event_limit(ui, days, self.policy.window_for(adapter.signal()))?;
@@ -155,7 +202,7 @@ impl<'a> Reader<'a> {
                     prepared.assignments() + 2
                 )?;
             }
-            if checked.is_some() {
+            if matches!(reference, Some(Report::Require(..))) {
                 writeln!(
                     ui.out,
                     "Native report checked against the roster. Live activity not compared."
@@ -169,10 +216,6 @@ impl<'a> Reader<'a> {
             )?;
             return Ok(());
         }
-        let csv = {
-            let (agent, token) = connect()?;
-            prepared.enrich_from(&agent, &token, self.profile.salesforce_domain.as_ref())?
-        };
         // A paginated read can outlive the original profile, roster or UTC day.
         let recheck = |current: &Profile| -> Result<()> {
             check_collection_profile(Some(self.profile), current)?;
@@ -187,6 +230,15 @@ impl<'a> Reader<'a> {
                 }
             }
             check_date(&adapter, as_of)
+        };
+        let csv = if let Some(lookup) = lookup {
+            recheck(&super::load(self.key)?)?;
+            let (agent, token) = connect()?;
+            recheck(&super::load(self.key)?)?;
+            lookup.fetch(&agent, &token)?
+        } else {
+            let (agent, token) = connect()?;
+            prepared.enrich_from(&agent, &token, self.profile.salesforce_domain.as_ref())?
         };
         if let Some(expected) = inbox {
             let message = delivery::publish(self.key, as_of, &sources, |current, inbox| {
@@ -263,6 +315,12 @@ impl<'a> Reader<'a> {
                 "5  Check a roster and {} report offline\n6  Fetch from the vendor and require agreement with a report",
                 super::roster_key(source.kind)
             )?;
+            if source.kind == SourceKind::Native(NativeReport::GoogleWorkspace) {
+                writeln!(
+                    ui.out,
+                    "7  Check local Workspace Licensing pages and roster offline\n8  Read each licensed Directory ID from Google for a native edition CSV"
+                )?;
+            }
         }
         match ui
             .prompt("Choose a reader operation (Enter to cancel):")?
@@ -270,16 +328,27 @@ impl<'a> Reader<'a> {
         {
             "" => Ok(()),
             "1" if adapter.is_ok() => self.login(ui),
-            choice @ ("2" | "4" | "5" | "6") if adapter.is_ok() => {
+            choice @ ("2" | "4" | "5" | "6" | "7" | "8") if adapter.is_ok() => {
                 let adapter = adapter?;
                 let source = sources
                     .iter()
                     .find(|s| s.kind == SourceKind::Api)
                     .ok_or("reader not available for this profile")?;
-                let required = if matches!(choice, "5" | "6") {
+                let google = matches!(choice, "7" | "8");
+                let required = if matches!(choice, "5" | "6") || google {
                     let native = native.ok_or("no comparable native report for this profile")?;
-                    super::discovery::show_reader_reference(ui, native)?;
-                    let path = ui.prompt("Native report path (Enter to cancel):")?;
+                    let path = if google {
+                        if native.kind != SourceKind::Native(NativeReport::GoogleWorkspace) {
+                            return Err("choose an available reader operation".into());
+                        }
+                        super::show_source(ui, native)?;
+                        ui.prompt(
+                            "Workspace Licensing JSON without users or events (Enter to cancel):",
+                        )?
+                    } else {
+                        super::discovery::show_reader_reference(ui, native)?;
+                        ui.prompt("Native report path (Enter to cancel):")?
+                    };
                     if path.is_empty() {
                         return Ok(());
                     }
@@ -292,9 +361,17 @@ impl<'a> Reader<'a> {
                     super::show_source(ui, source)?;
                     None
                 };
-                let reference = required
-                    .as_ref()
-                    .map(|(path, days)| (Path::new(path), *days));
+                let reference = required.as_ref().map(|(path, days)| {
+                    if google {
+                        Report::GoogleLicenses {
+                            path: Path::new(path),
+                            period: *days,
+                            guided: true,
+                        }
+                    } else {
+                        Report::Require(Path::new(path), *days)
+                    }
+                });
                 let roster = ui.prompt("Trusted roster CSV (Enter to cancel):")?;
                 if roster.is_empty() {
                     return Ok(());
@@ -305,7 +382,7 @@ impl<'a> Reader<'a> {
                     EvidenceDate::Refresh => "UTC Graph refresh and inventory date (YYYY-MM-DD):",
                     _ => "Today's UTC inventory date (YYYY-MM-DD):",
                 })?)?;
-                if matches!(choice, "4" | "5") {
+                if matches!(choice, "4" | "5" | "7") {
                     return self.fetch(
                         ui,
                         Path::new(&roster),
@@ -335,6 +412,9 @@ impl<'a> Reader<'a> {
                     }
                     path => Destination::File(Path::new(path)),
                 };
+                if google {
+                    return self.fetch(ui, Path::new(&roster), as_of, destination, reference);
+                }
                 if matches!(adapter, Adapter::Clickup(_)) {
                     writeln!(
                         ui.out,
@@ -630,7 +710,7 @@ pub(super) mod tests {
             );
             fs::write(roster, &input).unwrap();
             fs::write(path, report.replace("sample-kit", "wrong")).unwrap();
-            let reference = Some((path, 90));
+            let reference = Some(Report::Require(path, 90));
             let mut screen = Vec::new();
             let mut ui = Terminal {
                 input: None,
@@ -718,6 +798,153 @@ pub(super) mod tests {
             assert!(!text.contains("assignments:"));
             assert!(
                 text.contains("1 audited") && !text.contains('@') && !text.contains("sample-kit")
+            );
+        });
+    }
+
+    #[test]
+    fn google_licenses_only_delivers_complete_confirmed_edition_evidence() {
+        reader_workspace("workspace-edition", || {
+            use crate::apps::portfolio::Workspace;
+            use crate::figma::mock::{Requests, agent, response};
+            use serde_json::json;
+
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            let day = today();
+            let settings = "version=1\napplication='google-workspace'\nworkspace='office'\n\
+                account='C123'\ninbox='incoming'\n[policy]\nplan='business-standard'\n\
+                signals=['last_login','last_active']\ncoverage_days=120\nlicenses.business-standard.inactive='review'";
+            fs::write("seatwise.d/office.toml", settings).unwrap();
+            let profile = super::super::load("office").unwrap();
+            let reader = Reader::new("office", &profile).unwrap();
+            let roster = Path::new("paid.csv");
+            let path = Path::new("pages.json");
+            let out = Path::new("result.csv");
+            let file = format!("incoming/people-{day}.csv");
+            let input = "account,user_id,email,license,protected,assigned_on,licenses_assigned,last_active\n\
+                C123,42,lee@example.com,business-standard,false,2025-01-01,2,\n\
+                C123,71,jo@example.com,business-standard,true,2025-01-01,2,\n";
+            let pages = json!({"customer_id":"C123","as_of":day.to_string(),"pages":[{"items":[
+                {"productId":"Google-Apps","skuId":"1010020028","userId":"jo@example.com"},
+                {"productId":"Google-Apps","skuId":"1010020028","userId":"lee@example.com"}
+            ]}]})
+            .to_string();
+            let reference = Some(Report::GoogleLicenses {
+                path,
+                period: 120,
+                guided: false,
+            });
+            fs::write(roster, input).unwrap();
+            fs::write(path, pages.replace("jo@", "other@")).unwrap();
+            let mut screen = Vec::new();
+            let mut ui = Terminal {
+                input: None,
+                out: &mut screen,
+                color: false,
+            };
+            assert!(
+                reader
+                    .fetch_with(&mut ui, roster, day, Destination::Inbox, reference, || {
+                        panic!("unmatched license opened credentials")
+                    })
+                    .is_err()
+            );
+            fs::write(path, &pages).unwrap();
+            let answers = format!("8\npages.json\n120\npaid.csv\n{day}\n:deliver\n\n");
+            let mut answers = answers.as_bytes();
+            let mut terminal = Vec::new();
+            reader
+                .guided(&mut Terminal {
+                    input: Some(&mut answers),
+                    out: &mut terminal,
+                    color: false,
+                })
+                .unwrap();
+            let terminal = String::from_utf8(terminal).unwrap();
+            assert!(
+                terminal.contains("GET requests: 2")
+                    && terminal.contains("each Directory ID to Google")
+            );
+            assert!(terminal.contains("Cancelled. No credential read or vendor contacted."));
+            let requests = Requests::default();
+            let connect = |status| {
+                let user = |id, name| {
+                    json!({"id":id, "customerId":"C123","primaryEmail":format!("{name}@example.com"),
+                    "isAdmin":id=="71","isDelegatedAdmin":false,"archived":false,"suspended":false})
+                };
+                let replies = [
+                    response(200, user("42", "lee")),
+                    response(status, user("71", "jo")),
+                ];
+                Ok((
+                    agent("admin.googleapis.com", "Bearer sample", replies, &requests),
+                    zeroize::Zeroizing::new("sample".into()),
+                ))
+            };
+            let error = reader
+                .fetch_with(&mut ui, roster, day, Destination::Inbox, reference, || {
+                    fs::write(path, format!("{pages}\n"))?;
+                    connect(200)
+                })
+                .unwrap_err();
+            assert!(error.to_string().contains("report changed"));
+            assert!(requests.lock().unwrap().is_empty());
+            fs::write(path, &pages).unwrap();
+            for destination in [
+                Destination::Inbox,
+                Destination::Audit,
+                Destination::File(out),
+            ] {
+                let error = reader
+                    .fetch_with(&mut ui, roster, day, destination, reference, || {
+                        connect(429)
+                    })
+                    .unwrap_err();
+                assert!(error.to_string().contains("rate limit"));
+            }
+            assert!(!out.exists() && fs::read_dir("incoming").unwrap().next().is_none());
+            assert!(screen.is_empty());
+            let mut ui = Terminal {
+                input: None,
+                out: &mut screen,
+                color: false,
+            };
+            reader
+                .fetch_with(&mut ui, roster, day, Destination::Inbox, reference, || {
+                    connect(200)
+                })
+                .unwrap();
+            let csv = fs::read(&file).unwrap();
+            let second = settings
+                .replace("office", "field")
+                .replace("incoming", "other")
+                .replace("business-standard", "enterprise-plus");
+            let other = format!("other/people-{day}.csv");
+            let field = format!(
+                "account,user_id,email,license,protected,assigned_on,licenses_assigned,last_active,seatwise_app,seatwise_workspace,seatwise_as_of,seatwise_period,last_login\n\
+                C123,99,pat@example.com,enterprise-plus,true,2025-01-01,1,,google-workspace,field,{day},120,\n"
+            );
+            let audit = |field: &str| {
+                Workspace::from_files([
+                    ("seatwise.d/office.toml", settings.as_bytes()),
+                    ("seatwise.d/field.toml", second.as_bytes()),
+                    (file.as_str(), csv.as_slice()),
+                    (other.as_str(), field.as_bytes()),
+                ])
+                .unwrap()
+                .audit(day)
+            };
+            let totals = audit(&field).unwrap().totals;
+            assert_eq!(
+                (totals.audited, totals.reviews, totals.keeps, totals.changes),
+                (3, 1, 2, 0)
+            );
+            assert!(audit(&field.replace(",99,", ",42,")).is_err());
+            assert!(audit(&field.replace("pat@", "LEE@")).is_err());
+            let screen = String::from_utf8(screen).unwrap();
+            assert!(
+                screen.contains("2 audited") && !screen.contains('@') && !screen.contains("C123")
             );
         });
     }
