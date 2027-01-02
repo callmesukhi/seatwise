@@ -16,6 +16,14 @@ At the inventory prompt, enter a complete CSV path and its actual UTC export dat
 
 If you skipped inventory during setup, use the **profile key** printed by `app add`, not the vendor name. For example, `seatwise app check sales` lists the requirements for `sales`. Choose **13**, enter `sales`, then **5** for a blank roster. A starter CSV contains only headers. Fill every assignment, including protected users. For a complete mapped inventory, run `seatwise audit --app sales inventory.csv --as-of YYYY-MM-DD` with the real filename and UTC date. For a roster that needs a separate report, use **13** to combine them first.
 
+### Find a saved subscription
+
+Choose **2** (audit), **4** (review), **9** (requirements), **10** (settings), **13** (import) or **23** (follow-ups). At the profile prompt, `?figma west` searches the profile key, workspace, application name, catalog key and category for both words. Type `?` to clear the filter or `:n` and `:p` to page. Enter a displayed number or a matching profile key, even if only one matches. Press Enter to return home. In **23**, `*` always means **all** profiles, not just the filtered list.
+
+The inventory column shows the configured source, not whether the file exists or is current. If it's `not set`, a single-profile audit accepts a one-time CSV without changing settings. Press Enter at the path or date prompt to cancel without writing a report. For mapped applications, `:prepare` at the path prompt cancels the audit and opens that profile's import options. Start the audit again when the CSV is ready.
+
+An all-profile audit needs a saved CSV and date or inbox for **every** profile. Seatwise returns to the menu if setup is incomplete rather than skipping profiles or reporting partial totals.
+
 ### Plan collection before an audit
 
 Use `:setup` at home or `seatwise app list --setup` to see what to collect for a **combined** audit. Plain `app list` still shows the short profile list. The home screen names up to five profiles without a saved source. Use **10**, setting **1**, to save a CSV and export date or an inbox.

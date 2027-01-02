@@ -935,14 +935,33 @@ fn export_source(
     };
     let date = match as_of {
         Some(date) => date,
-        None => loop {
-            match parse_date(&ui.prompt("UTC export date (YYYY-MM-DD):")?) {
-                Ok(date) => break date,
-                Err(message) => writeln!(ui.out, "  {message}")?,
-            }
-        },
+        None => prompt_export_date(ui, false)?.ok_or("an export date is required")?,
     };
     Ok((path, date))
+}
+
+fn prompt_export_date(ui: &mut Terminal<'_>, cancellable: bool) -> Result<Option<Date>> {
+    let prompt = if cancellable {
+        "UTC export date (YYYY-MM-DD, Enter to cancel):"
+    } else {
+        "UTC export date (YYYY-MM-DD):"
+    };
+    loop {
+        let answer = ui.prompt(prompt)?;
+        if cancellable && answer.is_empty() {
+            return Ok(None);
+        }
+        match parse_date(&answer) {
+            Ok(date) if cancellable && date > today() => {
+                writeln!(
+                    ui.out,
+                    "  Inventory cannot be from the future. Check the UTC date."
+                )?;
+            }
+            Ok(date) => return Ok(Some(date)),
+            Err(message) => writeln!(ui.out, "  {message}")?,
+        }
+    }
 }
 
 fn load_config(path: &Path) -> Result<Config> {

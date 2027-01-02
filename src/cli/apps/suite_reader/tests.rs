@@ -142,13 +142,16 @@ fn suite_reader_saves_only_the_checked_sku_and_rechecks_the_private_inputs() {
             text.contains("Saved 5") && text.contains(&crate::hex_digest(Sha256::digest(saved)))
         );
         assert!(!text.contains('@') && !text.contains("10000000-") && !text.contains("synthetic"));
-        let mut answers = &b"office\n4\n3\nusers.csv\ncancelled.json\n\n"[..];
+        let mut answers = &b"13\n?365 productivity\n1\n4\n3\nusers.csv\ncancelled.json\n\n\n"[..];
         let mut screen = Vec::new();
-        super::super::guided_import(&mut Terminal {
-            input: Some(&mut answers),
-            out: &mut screen,
-            color: false,
-        })
+        super::super::home(
+            &mut Terminal {
+                input: Some(&mut answers),
+                out: &mut screen,
+                color: false,
+            },
+            Path::new("seatwise.toml"),
+        )
         .unwrap();
         assert!(
             String::from_utf8(screen)

@@ -37,7 +37,7 @@ const COMMON: &[Task] = &[
     (
         "2",
         "Audit one profile",
-        "Figma People CSV or mapped inventory",
+        "Search saved subscriptions, audit Figma People or mapped CSVs, :prepare to import evidence",
     ),
     ("3", "Audit all applications", "Portfolio summary"),
     (
@@ -620,8 +620,98 @@ fn source_label(app: &Application) -> &'static str {
     }
 }
 
+const PAGE: usize = 8;
+
+pub(super) fn profile(
+    ui: &mut Terminal<'_>,
+    entries: &[(String, Profile)],
+    shortcuts: &[(&str, &str)],
+) -> Result<Option<String>> {
+    if entries.is_empty() {
+        writeln!(
+            ui.out,
+            "No saved profiles. Choose 1 at home to connect an application."
+        )?;
+        if shortcuts.is_empty() {
+            return Ok(None);
+        }
+    }
+    let mut query = String::new();
+    let mut start = 0;
+    loop {
+        let matches: Vec<_> = entries
+            .iter()
+            .filter(|(key, profile)| {
+                query.split_whitespace().all(|word| {
+                    key.contains(word)
+                        || profile.workspace.contains(word)
+                        || find(&profile.application).is_some_and(|app| matches_query(app, word))
+                })
+            })
+            .collect();
+        let end = (start + PAGE).min(matches.len());
+        if !matches.is_empty() {
+            ui.step(&format!(
+                "Saved profiles {}-{} of {} | Key | Application | Workspace | Inventory",
+                start + 1,
+                end,
+                matches.len()
+            ))?;
+            for (index, (key, profile)) in matches[start..end].iter().enumerate() {
+                let name = find(&profile.application)
+                    .ok_or("unknown application")?
+                    .name;
+                let source = profile.inventory_source().unwrap_or("not set");
+                writeln!(
+                    ui.out,
+                    "{:>3}  {key} | {name} | {} | {source}",
+                    start + index + 1,
+                    profile.workspace
+                )?;
+            }
+            if end < matches.len() {
+                writeln!(ui.out, "  :n  Next page")?;
+            }
+            if start > 0 {
+                writeln!(ui.out, "  :p  Previous page")?;
+            }
+        } else if !entries.is_empty() {
+            writeln!(ui.out, "No matching profiles. Try ? to clear the search.")?;
+        }
+        for (key, label) in shortcuts {
+            writeln!(ui.out, "  {key}  {label}")?;
+        }
+        let choice =
+            ui.prompt("Number or profile key, ?words to filter, ? to reset, Enter to cancel:")?;
+        match choice.as_str() {
+            "" => return Ok(None),
+            ":n" if end < matches.len() => start = end,
+            ":p" if start > 0 => start -= PAGE,
+            _ if choice.starts_with('?') => {
+                query = choice[1..].to_ascii_lowercase();
+                start = 0;
+            }
+            _ if shortcuts.iter().any(|(key, _)| *key == choice)
+                || matches.iter().any(|(key, _)| *key == choice) =>
+            {
+                return Ok(Some(choice));
+            }
+            _ => {
+                if let Ok(n) = choice.parse::<usize>() {
+                    if n > start && n <= end {
+                        return Ok(Some(matches[n - 1].0.clone()));
+                    }
+                }
+                writeln!(
+                    ui.out,
+                    "Choose a displayed number or a matching profile key."
+                )?;
+            }
+        }
+    }
+}
+
 pub(super) fn application(ui: &mut Terminal<'_>) -> Result<Option<&'static Application>> {
-    const PAGE: usize = 8;
     loop {
         let query = ui
             .prompt("Search by name, key or category (Enter for all):")?
@@ -748,6 +838,93 @@ mod tests {
         assert_eq!(id, None);
         assert!(screen.contains("No matches") && screen.contains("Aggregate quantities only"));
         assert_eq!(pick("absent application\ncustom\n").0, Some("custom"));
+    }
+
+    #[test]
+    fn profile_picker_filters_across_fields_and_only_accepts_visible_numbers() {
+        let entries = ["a", "b", "c", "d", "e", "f", "n", "p", "west"].map(|key| {
+            let text = format!(
+                "version=1\napplication='figma'\nworkspace='studio-{key}'\n\
+                 config='private.toml'\ninbox='sensitive-path'\n"
+            );
+            (key.to_owned(), Profile::parse(key, &text).unwrap())
+        });
+        let mut answers =
+            &b"9\n:n\n1\n?private\n?STUDIO west FiGma\na\n1\n:n\n:p\nn\n?west\n\n"[..];
+        let mut screen = Vec::new();
+        let mut ui = Terminal {
+            input: Some(&mut answers),
+            out: &mut screen,
+            color: false,
+        };
+        assert_eq!(
+            profile(&mut ui, &entries, &[]).unwrap().as_deref(),
+            Some("west")
+        );
+        assert_eq!(
+            profile(&mut ui, &entries, &[]).unwrap().as_deref(),
+            Some("n")
+        );
+        assert!(profile(&mut ui, &entries, &[]).unwrap().is_none());
+        let screen = String::from_utf8(screen).unwrap();
+        assert!(screen.contains("Saved profiles 9-9 of 9"));
+        assert!(
+            screen.contains("No matching profiles") && screen.contains("Saved profiles 1-1 of 1")
+        );
+        assert!(screen.contains("1  west | Figma | studio-west | inbox"));
+        assert!(!screen.contains("private") && !screen.contains("sensitive-path"));
+    }
+
+    #[test]
+    fn guided_audit_returns_home_on_missing_setup_and_uses_a_one_time_csv_without_saving_it() {
+        use std::fs;
+        use std::path::Path;
+
+        super::super::reader::tests::reader_workspace("guided-audit", || {
+            fs::create_dir("seatwise.d").unwrap();
+            fs::create_dir("incoming").unwrap();
+            let settings = "version=1\napplication='custom'\nworkspace='training'\n\
+                [policy]\nlicenses.pro.inactive='keep'";
+            fs::write("seatwise.d/team.toml", settings).unwrap();
+            fs::write(
+                "inventory.csv",
+                "email,license,assigned_on,protected,last_active\n\
+                rae@example.com,pro,2025-01-01,false,2026-12-18\n",
+            )
+            .unwrap();
+            let mut answers = &b"3\n7\n33\n23\n*\n2\n\n2\nunknown\n1\n\n\
+                4\nteam\ncancelled.json\ninventory.csv\n\nteam\n:prepare\n4\n\n\
+                4\n?training\n1\nincoming/records.json\nmissing.csv\nincoming\ninventory.csv\nbad\n2099-01-01\n2026-12-20\n\n"[..];
+            let mut out = Vec::new();
+            super::super::home(
+                &mut Terminal {
+                    input: Some(&mut answers),
+                    out: &mut out,
+                    color: false,
+                },
+                Path::new("seatwise.toml"),
+            )
+            .unwrap();
+            let screen = String::from_utf8(out).unwrap();
+            assert_eq!(screen.matches("Portfolio audit not started").count(), 4);
+            assert!(screen.contains("Create a blank assignment roster"));
+            assert!(screen.contains("Choose an available activity source"));
+            assert!(screen.contains("CSV not found") && !screen.contains("missing.csv"));
+            assert!(screen.contains("not a directory") && screen.contains("from the future"));
+            assert!(
+                screen.contains("enter the UTC export date")
+                    && screen.contains("Private audit saved")
+            );
+            assert!(!screen.contains('@') && !Path::new("cancelled.json").exists());
+            assert_eq!(
+                fs::read_to_string("seatwise.d/team.toml").unwrap(),
+                settings
+            );
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read("incoming/records.json").unwrap()).unwrap();
+            assert_eq!(saved["summary"]["audited"], 1);
+            assert!(!saved.to_string().contains('@'));
+        });
     }
 
     #[test]

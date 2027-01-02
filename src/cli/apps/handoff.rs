@@ -195,7 +195,13 @@ fn read_review(path: &Path) -> Result<Value> {
 
 pub(in crate::cli) fn run(ui: &mut Terminal<'_>, options: &Handoff) -> Result<()> {
     if let (Some(key), None, None) = (&options.app, &options.from, &options.export) {
-        return super::audit_profile(ui, Some(key.clone()), None, super::ReportDetails::Summary);
+        return super::audit_profile(
+            ui,
+            Some(key.clone()),
+            None,
+            super::ReportDetails::Summary,
+            None,
+        );
     }
     let path = options
         .from
@@ -488,8 +494,10 @@ pub(super) fn guided(
     key: &str,
     profile: &Profile,
     report: &Path,
+    one_off: Option<(PathBuf, Date)>,
 ) -> Result<()> {
-    let (csv, date, inbox) = source(Some(profile), None, None, None)?;
+    let (csv, date) = one_off.unzip();
+    let (csv, date, inbox) = source(Some(profile), csv.as_deref(), date, None)?;
     let (path, date) = export_source(ui, csv, date, inbox)?;
     if date > today() {
         return Err("inventory cannot be from the future".into());

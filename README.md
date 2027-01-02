@@ -13,6 +13,8 @@ Run `seatwise` in a private working directory. Choose **0** to compare plans off
 
 Press **?** at home for all tasks, or search with `?renewal savings`, `?verify csv` or `?okta drift`. Enter a matching task number to start. Type `:list` for saved profiles or `:setup` to [plan collection across subscriptions](docs/applications.md#plan-collection-before-an-audit) before the first inventory arrives. For scripts, use `seatwise app list --json`. With inventories configured, type `:refresh` to update the overview from local files.
 
+Choose **2** to [find a saved subscription](docs/applications.md#find-a-saved-subscription). Type `?figma` to filter, then enter a displayed number or profile key. If you haven't saved an inventory, use a one-time CSV and UTC export date or press Enter to return home.
+
 Before a scheduled audit, use `:days` or `seatwise app list --scheduled` to [match readers and file formats to UTC dates](docs/applications.md#plan-scheduled-collection). This reads settings only.
 
 **Already have a named-seat CSV?** Choose `custom` and type `:csv` at the last-use prompt. [Pick columns by number](docs/applications.md#map-an-existing-csv), distinguish premium features from included services, and preview how your inactivity windows and contract affect the audit before saving.

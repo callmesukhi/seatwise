@@ -3377,6 +3377,9 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
     overview(ui, &entries)?;
     loop {
         let choice = discovery::home_choice(ui, &entries)?;
+        if matches!(choice.as_str(), "3" | "7" | "33") && !portfolio_configured(ui, &entries)? {
+            continue;
+        }
         match choice.as_str() {
             "" => return Ok(()),
             ":setup" => show_setup(ui, false)?,
@@ -3410,9 +3413,12 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             }
             "3" | "7" => {
                 let dest = if choice == "7" {
-                    Some(PathBuf::from(
-                        ui.prompt("New report path (.html, .csv or .json):")?,
-                    ))
+                    let path =
+                        ui.prompt("New report path (.html, .csv or .json, Enter to cancel):")?;
+                    if path.is_empty() {
+                        continue;
+                    }
+                    Some(PathBuf::from(path))
                 } else {
                     None
                 };
@@ -3467,8 +3473,9 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 portfolio::history(ui, &files, None, false, by_application)?;
             }
             "9" => {
-                let key = ui.prompt("Profile key:")?;
-                check(ui, &key, false)?;
+                if let Some(key) = discovery::profile(ui, &entries, &[])? {
+                    check(ui, &key, false)?;
+                }
             }
             "28" => {
                 let _ = portfolio::check_all(ui, false, portfolio::ScheduleFiles::default())?;
@@ -3477,9 +3484,9 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             "30" => guided_jetbrains(ui)?,
             "31" => discovery::compare_connector(ui)?,
             "10" => {
-                let key = ui.prompt("Profile key (Enter to cancel):")?;
-                if !key.is_empty() {
+                if let Some(key) = discovery::profile(ui, &entries, &[])? {
                     wizard::edit(ui, &key)?;
+                    entries = profiles()?;
                 }
             }
             "11" => handoff::guided_verify(ui, handoff::Check::Observed)?,
@@ -3488,7 +3495,18 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             "27" => handoff::guided_verify(ui, handoff::Check::Snapshot)?,
             "34" => super::history::batches::guided(ui)?,
             "35" => handoff::submit::guided(ui)?,
-            "13" => guided_import(ui)?,
+            "13" => {
+                if let Some(key) = discovery::profile(
+                    ui,
+                    &entries,
+                    &[
+                        (":formats", "Compare collector CSV formats"),
+                        (":collector", "Check a signals-v2 request or response"),
+                    ],
+                )? {
+                    guided_import(ui, key)?;
+                }
+            }
             "14" => handoff::guided_portfolio(ui)?,
             "24" | "26" => handoff::decisions::guided(ui, choice == "26")?,
             "25" => handoff::decisions::guided_editor(ui)?,
@@ -3582,17 +3600,19 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             }
             "21" => grants::guided(ui)?,
             "23" => {
-                let key = ui.prompt("Profile key or * for all profiles (Enter to cancel):")?;
-                if !key.is_empty() {
-                    let path =
-                        ui.prompt("New private follow-up report (.json, Enter for screen only):")?;
-                    let export = (!path.is_empty()).then(|| PathBuf::from(path));
-                    audit_profile(
-                        ui,
-                        (key != "*").then_some(key),
-                        export,
-                        ReportDetails::FollowUps,
-                    )?;
+                let Some(key) = discovery::profile(ui, &entries, &[("*", "All profiles")])? else {
+                    continue;
+                };
+                if key == "*" && !portfolio_configured(ui, &entries)? {
+                    continue;
+                }
+                let path =
+                    ui.prompt("New private follow-up report (.json, Enter for screen only):")?;
+                let export = (!path.is_empty()).then(|| PathBuf::from(path));
+                if key == "*" {
+                    audit_profile(ui, None, export, ReportDetails::FollowUps, None)?;
+                } else {
+                    guided_audit(ui, key, export, ReportDetails::FollowUps)?;
                 }
             }
             "12" => {
@@ -3611,7 +3631,10 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             }
             _ => {
                 let key = if matches!(choice.as_str(), "2" | "4") {
-                    ui.prompt("Profile key:")?
+                    let Some(key) = discovery::profile(ui, &entries, &[])? else {
+                        continue;
+                    };
+                    key
                 } else {
                     choice.clone()
                 };
@@ -3623,17 +3646,73 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                 } else {
                     None
                 };
-                if let Some(file) = export.as_deref() {
-                    let profile = load(&key)?;
-                    if profile.policy.is_some() {
-                        handoff::guided(ui, &key, &profile, file)?;
-                        continue;
-                    }
-                }
-                audit_profile(ui, Some(key), export, ReportDetails::Records)?;
+                guided_audit(ui, key, export, ReportDetails::Records)?;
             }
         }
     }
+}
+
+fn portfolio_configured(ui: &mut Terminal<'_>, entries: &[(String, Profile)]) -> Result<bool> {
+    if entries.is_empty() || entries.iter().any(|(_, p)| p.inventory_source().is_none()) {
+        writeln!(
+            ui.out,
+            "Portfolio audit not started. Every profile needs a saved inventory source."
+        )?;
+        overview(ui, entries)?;
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+fn guided_audit(
+    ui: &mut Terminal<'_>,
+    key: String,
+    export: Option<PathBuf>,
+    level: ReportDetails,
+) -> Result<()> {
+    let profile = load(&key)?;
+    let one_off = if profile.inventory_source().is_none() {
+        let path = loop {
+            let path = ui.prompt(if profile.policy.is_some() {
+                "One-time inventory CSV path, :prepare for import options (Enter to cancel):"
+            } else {
+                "One-time Figma People CSV path (Enter to cancel):"
+            })?;
+            if path.is_empty() {
+                return Ok(());
+            }
+            if path == ":prepare" && profile.policy.is_some() {
+                writeln!(
+                    ui.out,
+                    "Audit cancelled. Prepare evidence for {key}, then start a new audit."
+                )?;
+                return guided_import(ui, key);
+            }
+            match fs::metadata(&path) {
+                Ok(meta) if meta.is_file() => break PathBuf::from(path),
+                Ok(_) => writeln!(ui.out, "Choose a CSV file, not a directory or device.")?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    writeln!(
+                        ui.out,
+                        "CSV not found. Check the path or press Enter to cancel."
+                    )?;
+                }
+                Err(e) => return Err(format!("cannot inspect inventory CSV: {e}").into()),
+            }
+        };
+        let Some(date) = super::prompt_export_date(ui, true)? else {
+            return Ok(());
+        };
+        Some((path, date))
+    } else {
+        None
+    };
+    if let (ReportDetails::Records, Some(file), Some(_)) =
+        (level, export.as_deref(), &profile.policy)
+    {
+        return handoff::guided(ui, &key, &profile, file, one_off);
+    }
+    audit_profile(ui, Some(key), export, level, one_off)
 }
 
 fn report_period(input: &str, source: &apps::Source<'_>, graph_usage: bool) -> Result<u32> {
@@ -3674,11 +3753,7 @@ fn choose_roster<'a>(
     }
 }
 
-fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
-    let profile = ui.prompt("Profile key, :formats to compare collector CSVs or :collector to check a signals-v2 request or response (Enter to cancel):")?;
-    if profile.is_empty() {
-        return Ok(());
-    }
+fn guided_import(ui: &mut Terminal<'_>, profile: String) -> Result<()> {
     if profile == ":formats" {
         return discovery::collector_formats(ui, false);
     }
@@ -3783,35 +3858,40 @@ fn guided_import(ui: &mut Terminal<'_>) -> Result<()> {
     if let Some((_, source)) = inventory {
         writeln!(ui.out, "9  Import {}", source_label(source.kind))?;
     }
-    let choice = ui.prompt("Choose a number (Enter to cancel):")?;
-    let selected = if choice == "9" { inventory } else { native };
-    let (format, source) = match (choice.as_str(), collector, selected, bound) {
-        ("", ..) => return Ok(()),
-        ("1", Some(s), ..) => (None, s),
-        ("2", Some(s), ..) => (Some(ImportFormat::SignalsV1), s),
-        ("3" | "9", _, Some((format, s)), _) => (Some(native_import(format)), s),
-        ("4", ..) if suite => return suite_reader::guided(ui, &profile, &p),
-        ("4", ..) if reader => return reader::Reader::new(&profile, &p)?.guided(ui),
-        ("5", ..) => {
-            let Some(source) = choose_roster(ui, &sources)? else {
-                return Ok(());
-            };
-            let out = ui.prompt("New private roster .csv path (Enter to cancel):")?;
-            if out.is_empty() {
-                return Ok(());
+    let (format, source) = loop {
+        let choice = ui.prompt("Choose a number (Enter to cancel):")?;
+        let selected = if choice == "9" { inventory } else { native };
+        break match (choice.as_str(), collector, selected, bound) {
+            ("", ..) => return Ok(()),
+            ("1", Some(s), ..) => (None, s),
+            ("2", Some(s), ..) => (Some(ImportFormat::SignalsV1), s),
+            ("3" | "9", _, Some((format, s)), _) => (Some(native_import(format)), s),
+            ("4", ..) if suite => return suite_reader::guided(ui, &profile, &p),
+            ("4", ..) if reader => return reader::Reader::new(&profile, &p)?.guided(ui),
+            ("5", ..) => {
+                let Some(source) = choose_roster(ui, &sources)? else {
+                    return Ok(());
+                };
+                let out = ui.prompt("New private roster .csv path (Enter to cancel):")?;
+                if out.is_empty() {
+                    return Ok(());
+                }
+                return write_roster(ui, source, Path::new(&out));
             }
-            return write_roster(ui, source, Path::new(&out));
-        }
-        ("6", .., Some(_)) => {
-            let out = ui.prompt("New private specification .json path (Enter to cancel):")?;
-            if out.is_empty() {
-                return Ok(());
+            ("6", .., Some(_)) => {
+                let out = ui.prompt("New private specification .json path (Enter to cancel):")?;
+                if out.is_empty() {
+                    return Ok(());
+                }
+                return save_collector_spec(ui, &p, Path::new(&out));
             }
-            return save_collector_spec(ui, &p, Path::new(&out));
-        }
-        ("7", .., Some(s)) => (None, s),
-        ("8", .., Some(s)) => (Some(ImportFormat::SignalsV2), s),
-        _ => return Err("choose an available activity source".into()),
+            ("7", .., Some(s)) => (None, s),
+            ("8", .., Some(s)) => (Some(ImportFormat::SignalsV2), s),
+            _ => {
+                writeln!(ui.out, "Choose an available activity source.")?;
+                continue;
+            }
+        };
     };
     show_source(ui, source)?;
     let graph_usage = if !source.graph_usage_periods.is_empty()
@@ -4109,7 +4189,9 @@ pub(super) fn audit_profile(
     key: Option<String>,
     export: Option<PathBuf>,
     level: ReportDetails,
+    one_off: Option<(PathBuf, Date)>,
 ) -> Result<()> {
+    let (csv, as_of) = one_off.unzip();
     let code = super::execute(
         &Cli {
             config: crate::config::DEFAULT_FILE_NAME.into(),
@@ -4127,8 +4209,8 @@ pub(super) fn audit_profile(
                 all: key.is_none(),
                 only: vec![],
                 app: key,
-                csv: None,
-                as_of: None,
+                csv,
+                as_of,
                 inbox: None,
                 show: (level == ReportDetails::FollowUps).then_some(Show::FollowUps),
                 report_details: export.as_ref().map(|_| level),
