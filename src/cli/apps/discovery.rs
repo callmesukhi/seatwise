@@ -1,12 +1,14 @@
 //! Offline application and task selection for interactive sessions.
 
+use std::path::PathBuf;
+
 use super::{
     CATALOG, CheckCollector, CompareConnector, Profile, Result, Terminal, load, matches_query,
-    parse_date, roster_key, show_source,
+    parse_date, prompt_evidence_date, prompt_file, roster_key, show_source,
 };
 use crate::apps::{
-    Application, Collection, ConnectorComparison, NativeReport, Source, SourceKind, collector,
-    find, grants::schema, graph,
+    Application, Collection, ConnectorComparison, EvidenceDate, NativeReport, Source, SourceKind,
+    collector, find, grants::schema, graph,
 };
 
 // Keep the short menu labels separate from the hints shown in search results.
@@ -388,6 +390,7 @@ pub(super) fn compare_connector(
     };
     let profile = load(&key)?;
     if let Some(args) = comparison(ui, key, &profile)? {
+        super::check_collection_profile(Some(&profile), &load(&args.profile)?)?;
         if args.run(ui, &profile)? == std::process::ExitCode::SUCCESS {
             writeln!(
                 ui.out,
@@ -401,6 +404,34 @@ pub(super) fn compare_connector(
         }
     }
     Ok(())
+}
+
+fn prompt_export(ui: &mut Terminal<'_>, prompt: &str, folder: bool) -> Result<Option<PathBuf>> {
+    if !folder {
+        return prompt_file(ui, prompt, None);
+    }
+    loop {
+        let answer = ui.prompt(prompt)?;
+        if answer.is_empty() {
+            return Ok(None);
+        }
+        let path: PathBuf = std::path::Path::new(&answer).components().collect();
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => return Ok(Some(path)),
+            Err(e)
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Err(format!("cannot inspect export folder: {e}").into());
+            }
+            _ => writeln!(
+                ui.out,
+                "Choose an existing export folder, not a file or link."
+            )?,
+        }
+    }
 }
 
 fn comparison(
@@ -473,33 +504,40 @@ fn comparison(
     for (index, (_, label)) in options.iter().enumerate() {
         writeln!(ui.out, "{}  {label}", index + 1)?;
     }
-    let choice = ui.prompt(
-        "Source number, :pin to capture a reference pin, :check to require one (Enter to cancel):",
-    )?;
-    let show_reference_pin = choice == ":pin";
-    let expect_reference_pin = if choice == ":check" {
-        let pin = ui.prompt("Previously reviewed reference SHA-256 (Enter to cancel):")?;
-        if pin.is_empty() {
+    let mut show_reference_pin = false;
+    let mut expect_reference_pin = None;
+    let format = loop {
+        let pinned = show_reference_pin || expect_reference_pin.is_some();
+        let choice = ui.prompt(if pinned {
+            "Source number (Enter to cancel):"
+        } else {
+            "Source number, :pin to capture a reference pin, :check to require one (Enter to cancel):"
+        })?;
+        if choice.is_empty() {
             return Ok(None);
         }
-        Some(pin)
-    } else {
-        None
+        if !pinned && choice == ":pin" {
+            show_reference_pin = true;
+            continue;
+        }
+        if !pinned && choice == ":check" {
+            let pin = ui.prompt("Previously reviewed reference SHA-256 (Enter to cancel):")?;
+            if pin.is_empty() {
+                return Ok(None);
+            }
+            expect_reference_pin = Some(pin);
+            continue;
+        }
+        if let Some(&(format, _)) = choice
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|n| options.get(n))
+        {
+            break format;
+        }
+        writeln!(ui.out, "Choose an available connector source number.")?;
     };
-    let choice = if show_reference_pin || expect_reference_pin.is_some() {
-        ui.prompt("Source number (Enter to cancel):")?
-    } else {
-        choice
-    };
-    if choice.is_empty() {
-        return Ok(None);
-    }
-    let &(format, _) = choice
-        .parse::<usize>()
-        .ok()
-        .and_then(|n| n.checked_sub(1))
-        .and_then(|n| options.get(n))
-        .ok_or("choose an available connector source")?;
     let folders = format == schema::DIRECTORY;
     let graph_usage = format == graph::SUITE_USAGE;
     let native_to_api = format == ConnectorComparison::NATIVE_TO_API;
@@ -514,7 +552,7 @@ fn comparison(
     } else {
         sources.iter().find(|s| roster_key(s.kind) == format)
     };
-    let period = if let Some(reader) = source.filter(|s| s.kind == SourceKind::Api) {
+    let report = if let Some(reader) = source.filter(|s| s.kind == SourceKind::Api) {
         writeln!(
             ui.out,
             "Use the original input roster and both saved reader outputs, not vendor reports."
@@ -529,10 +567,7 @@ fn comparison(
             show_source(ui, source)?;
             "Continuous days covered by both reports (Enter to cancel):"
         };
-        let Some(days) = super::prompt_period(ui, prompt, source, graph_usage)? else {
-            return Ok(None);
-        };
-        Some(days)
+        Some((source, prompt))
     } else {
         if folders {
             let files = profile
@@ -557,21 +592,41 @@ fn comparison(
         }
         None
     };
-    let date = ui.prompt("Roster date matching both sources (UTC YYYY-MM-DD, Enter to cancel):")?;
-    if date.is_empty() {
-        return Ok(None);
-    }
-    let as_of = parse_date(&date)?;
-    let roster = ui.prompt("Trusted roster CSV (Enter to cancel):")?;
-    if roster.is_empty() {
-        return Ok(None);
-    }
-    let licenses = if graph_usage {
-        let path = ui.prompt("Shared Microsoft 365 licensing JSON (Enter to cancel):")?;
-        if path.is_empty() {
+    // Saved reader exports need not satisfy today's live collection window.
+    let (period, as_of) = loop {
+        let (period, rule) = if let Some((source, prompt)) = report {
+            let Some(days) = super::prompt_period(ui, prompt, source, graph_usage)? else {
+                return Ok(None);
+            };
+            (Some(days), source.date)
+        } else {
+            (None, EvidenceDate::Export)
+        };
+        let Some(date) = prompt_evidence_date(ui, rule, "UTC roster date matching both sources")?
+        else {
             return Ok(None);
+        };
+        if let (Some(SourceKind::Native(native)), Some(days)) = (source.map(|s| s.kind), period) {
+            if let Err(message) = native.check_window(date, days) {
+                writeln!(ui.out, "{message}. Check both the date and coverage.")?;
+                continue;
+            }
         }
-        Some(path.into())
+        break (period, date);
+    };
+    let Some(roster) = prompt_file(ui, "Trusted roster CSV (Enter to cancel):", None)? else {
+        return Ok(None);
+    };
+    let licenses = if graph_usage {
+        let Some(path) = prompt_file(
+            ui,
+            "Shared Microsoft 365 licensing JSON (Enter to cancel):",
+            None,
+        )?
+        else {
+            return Ok(None);
+        };
+        Some(path)
     } else {
         None
     };
@@ -586,27 +641,33 @@ fn comparison(
     } else {
         ("file", "file")
     };
-    let reference = ui.prompt(&format!(
-        "Independently checked reference {reference_kind} (Enter to cancel):"
-    ))?;
-    if reference.is_empty() {
+    let Some(reference) = prompt_export(
+        ui,
+        &format!("Independently checked reference {reference_kind} (Enter to cancel):"),
+        folders,
+    )?
+    else {
         return Ok(None);
-    }
-    let candidate = ui.prompt(&format!(
-        "Separate candidate {candidate_kind} (Enter to cancel):"
-    ))?;
-    if candidate.is_empty() {
-        return Ok(None);
-    }
+    };
+    let prompt = format!("Separate candidate {candidate_kind} (Enter to cancel):");
+    let candidate = loop {
+        let Some(path) = prompt_export(ui, &prompt, folders)? else {
+            return Ok(None);
+        };
+        if path.canonicalize()? != reference.canonicalize()? {
+            break path;
+        }
+        writeln!(ui.out, "Choose a candidate separate from the reference.")?;
+    };
     Ok(Some(CompareConnector {
         profile: key,
         format: format.into(),
         period,
         as_of,
-        roster: roster.into(),
+        roster,
         licenses,
-        reference: reference.into(),
-        candidate: candidate.into(),
+        reference,
+        candidate,
         show_reference_pin,
         expect_reference_pin,
         json: false,
@@ -1324,12 +1385,33 @@ mod tests {
 
     #[test]
     fn comparisons_use_profile_sources_and_only_ask_for_coverage_on_reports() {
+        super::super::reader::tests::reader_workspace("comparison-inputs", check_comparison_inputs);
+    }
+
+    fn check_comparison_inputs() {
+        use std::fs;
+
+        fs::create_dir("ref").unwrap();
+        fs::create_dir("incoming").unwrap();
+        for path in [
+            "roster.csv",
+            "paid.csv",
+            "sku.json",
+            "ref.csv",
+            "new.csv",
+            "old.csv",
+            "reader.csv",
+            "incoming/memberships.csv",
+        ] {
+            fs::write(path, "not opened during setup").unwrap();
+        }
         let choose = |settings: &str, answers: &str| {
             let profile = Profile::parse("ops", settings).unwrap();
             let mut screen = Vec::new();
+            let mut input = answers.as_bytes();
             let request = comparison(
                 &mut Terminal {
-                    input: Some(&mut answers.as_bytes()),
+                    input: Some(&mut input),
                     out: &mut screen,
                     color: false,
                 },
@@ -1337,6 +1419,7 @@ mod tests {
                 &profile,
             )
             .unwrap();
+            assert!(input.is_empty());
             (request, String::from_utf8(screen).unwrap())
         };
         let workshop = include_str!("../../../examples/connector.toml");
@@ -1351,14 +1434,21 @@ mod tests {
         );
         assert!(!report.show_reference_pin && report.expect_reference_pin.is_none());
         let files = "2\n2026-01-31\nroster.csv\nref.csv\nnew.csv\n";
-        let (capture, _) = choose(workshop, &format!(":pin\n{files}"));
+        let (capture, _) = choose(workshop, &format!("bad\n:pin\n0\n{files}"));
         assert!(capture.unwrap().show_reference_pin);
         let pin = "a".repeat(64);
-        let (check, _) = choose(workshop, &format!(":check\n{pin}\n{files}"));
+        let (check, _) = choose(workshop, &format!(":check\n{pin}\n:pin\n99\n{files}"));
         assert_eq!(check.unwrap().expect_reference_pin, Some(pin));
         assert!(choose(workshop, ":check\n\n").0.is_none());
         assert!(choose(workshop, ":pin\n\n").0.is_none());
         assert!(screen.contains("last_export") && !screen.contains("demo-team"));
+        let (corrected, screen) = choose(
+            workshop,
+            "0\n1\n120\nbad\n2099-01-01\n2026-01-31\nmissing.csv\nref\nroster.csv\n\
+             absent.csv\nref.csv\n./ref.csv\nincoming\nnew.csv\n",
+        );
+        assert_eq!(corrected.unwrap(), report);
+        assert!(screen.contains("separate from the reference") && !screen.contains("missing.csv"));
         let (upgrade, screen) = choose(
             workshop,
             "4\n120\n2026-01-31\nroster.csv\nold.csv\nnew.csv\n",
@@ -1388,10 +1478,14 @@ mod tests {
             "version=1\napplication='custom'\nworkspace='ops'\n\
              grants={assignments='roles.csv',memberships='effective.csv',group_links='groups.csv'}\n\
              [policy]\nowner='hybrid'\nlicenses.pro.inactive='keep'",
-            "2\n2026-01-31\nroster.csv\nref\nnew\n",
+            "2\n2026-01-31\nroster.csv\nmissing\nref.csv\nref\n./ref\nincoming\n",
         );
         assert_eq!(directory.unwrap().format, "directory");
         assert!(screen.contains("assignments.csv, memberships.csv, group-links.csv"));
+        assert!(
+            screen.contains("existing export folder")
+                && screen.contains("separate from the reference")
+        );
         assert!(!screen.contains("Bound grants") && !screen.contains("roles.csv"));
         assert!(!screen.contains("Graph activity CSVs"));
         let suite = "version=1\napplication='microsoft-365'\nworkspace='ops'\n\
@@ -1400,7 +1494,7 @@ mod tests {
             signals=['last_exchange','last_teams','last_sharepoint','last_onedrive','last_other_use']";
         let prefix = "3\n120\n180\n2026-12-20\nroster.csv\n";
         assert!(choose(suite, &format!("{prefix}\n")).0.is_none());
-        let (usage, screen) = choose(suite, &format!("{prefix}sku.json\nref.csv\nnew.csv\n"));
+        let (usage, screen) = choose(suite, &format!("{prefix}ref\nsku.json\nref.csv\nnew.csv\n"));
         let usage = usage.unwrap();
         assert_eq!(usage.format, "microsoft-usage");
         assert_eq!(usage.licenses.unwrap().to_str(), Some("sku.json"));
@@ -1413,6 +1507,7 @@ mod tests {
         let (request, screen) = choose(miro, "5\n2026-01-31\nroster.csv\nold.csv\nnew.csv\n");
         let request = request.unwrap();
         assert_eq!((request.format.as_str(), request.period), ("api", None));
+        assert_eq!(request.as_of.to_string(), "2026-01-31");
         assert!(screen.contains("last_miro_activity") && screen.contains("last_active"));
         assert!(!screen.contains("Continuous days") && !screen.contains("987654321"));
         assert!(!screen.contains("Native report vs"));
@@ -1451,6 +1546,16 @@ mod tests {
         let (_, screen) = choose(offline, "\n");
         assert!(screen.contains("Native report vs saved app fetch CSV (offline)"));
         assert!(!screen.contains("00D000000000001EAA"));
+        let claude = "version=1\napplication='claude'\nworkspace='ops'\n\
+            account='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'\n[policy]\nplan='enterprise-usage'\n\
+            coverage_days=180\nsignals=['last_claude_activity','last_other_use']\n\
+            licenses.seat.inactive='review'";
+        let (request, screen) = choose(
+            claude,
+            "2\n180\n2026-01-05\n180\n2026-12-20\nroster.csv\nref.csv\nnew.csv\n",
+        );
+        assert!(screen.contains("2026-01-01"));
+        assert_eq!(request.unwrap().as_of.to_string(), "2026-12-20");
     }
 
     #[test]

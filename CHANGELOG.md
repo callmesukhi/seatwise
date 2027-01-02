@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- Correct source choices, dates and paths in [guided connector comparisons](docs/applications.md#compare-connector-outputs) without dropping a required reference pin. Historical reader exports stay offline.
 - Choose [**`:use`**](docs/applications.md#save-the-first-inventory) after a guided import or activity read to preview a first inventory and save it for portfolio audits. Confirmation creates a private CSV and a profile backup. An existing CSV or inbox is never replaced.
 - The [guided picker](docs/applications.md#find-a-saved-subscription) now lists compatible subscriptions for peak charges, evidence imports, ownership checks, inventory deliveries and connector comparisons. Searches never narrow a whole-portfolio check.
 - Correct paths, dates and coverage during guided file imports and optional reader setup without restarting. A change to the selected profile during setup stops the import. Live reads still require separate confirmation.
