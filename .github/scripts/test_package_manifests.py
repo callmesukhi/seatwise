@@ -51,6 +51,22 @@ class InstallationRehearsal(unittest.TestCase):
             sidecar.write_bytes(b"stale")
             with self.assertRaisesRegex(ValueError, "checksum file"):
                 check_install.rehearse(directory, "1.0.0", revision, pin, previous, old_pin, sample)
+            sidecar.write_bytes(f"{pin}  {candidate.name}\n".encode("ascii"))
+            examples = Path(__file__).resolve().parents[2] / "examples"
+            sample = examples / "people.sample.csv"
+            (directory / "examples").mkdir()
+            for name in check_install.WORKSHOP:
+                data = (examples / name).read_bytes().replace(b"\r\n", b"\n")
+                (directory / "examples" / name).write_bytes(data.replace(b"\n", b"\r\n"))
+            self.assertEqual(check_install.workshop_inputs(directory),
+                             check_install.workshop_inputs(examples.parent))
+            fixture = directory / "examples/connector.grants.csv"
+            fixture.write_bytes(fixture.read_bytes().replace(b"assignment-9", b"other-9"))
+            with self.assertRaisesRegex(ValueError, "workshop contents"):
+                check_install.rehearse(directory, "1.0.0", revision, pin, previous, old_pin, sample)
+            fixture.unlink()
+            with self.assertRaisesRegex(ValueError, "workshop file"):
+                check_install.rehearse(directory, "1.0.0", revision, pin, previous, old_pin, sample)
             run.assert_not_called()
 
 
@@ -70,6 +86,7 @@ class PackageDrafts(unittest.TestCase):
         self.archives = {}
         self.sources = {name: f"fixture {name}\n".encode() for name in review.SOURCES}
         self.sources["Cargo.toml"] = f'[package]\nversion = "{self.version}"\n'.encode()
+        self.sources["src/apps.rs"] = b"pub const CATALOG_VERSION: u32 = 74;\n"
         self.headers = {
             packages.MAC_ARM: bytes.fromhex("cffaedfe0c000001"),
             packages.MAC_INTEL: bytes.fromhex("cffaedfe07000001"),
@@ -218,8 +235,14 @@ class PackageDrafts(unittest.TestCase):
                 "os": host, "machine": machine, "revision": self.revision, "candidate": self.version,
                 "binary_sha256": hashlib.sha256(self.headers[target] + bytes(8192)).hexdigest(),
                 "baseline": "0.2.0", "baseline_sha256": baseline, "kind": "installation_rehearsal",
-                "version": 2, "audit": {"audited": 12, "changes": 3, "keeps": 5, "reviews": 4, "quarantined": 0},
+                "version": 3, "audit": {"audited": 12, "changes": 3, "keeps": 5, "reviews": 4, "quarantined": 0},
                 "removal": {"fresh": True, "preserved_upgrade": True, "reinstalled": True},
+                "connectors": {
+                    "catalog_version": 74, "assignments": 4, "outputs": check_install.WORKSHOP_OUTPUTS,
+                    "activity_reference": "e1492f40ee49393ca6a3288069d2198b4cd9afef584da7eb2852e4b5302bdab1",
+                    "grants_reference": "c59a144b9b573a3e44821ca9b5ce247b662f628e51ebac09b346b1b4bffbc114",
+                    "changed_assignments": 1, "changed_authorities": 1, "substitutions_refused": 2,
+                },
             }
             (self.evidence / f"{target}.json").write_text(json.dumps(result), encoding="ascii")
         (self.evidence / "pins.json").write_text(json.dumps(pins), encoding="ascii")
@@ -253,6 +276,12 @@ class PackageDrafts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "rehearsal"):
             self.prepare()
         legacy = json.loads(original)
+        legacy.pop("connectors")
+        for version in [3, 2]:
+            legacy["version"] = version
+            receipt.write_text(json.dumps(legacy), encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "rehearsal"):
+                self.prepare()
         legacy.pop("removal")
         legacy["version"] = 1
         receipt.write_text(json.dumps(legacy), encoding="ascii")
@@ -261,10 +290,22 @@ class PackageDrafts(unittest.TestCase):
         receipt.write_bytes(original.replace(b'"preserved_upgrade": true', b'"preserved_upgrade": false'))
         with self.assertRaisesRegex(ValueError, "rehearsal"):
             self.prepare()
-        receipt.write_bytes(original.replace(b'"version": 2', b'"version": 2,"version": 1'))
+        receipt.write_bytes(original.replace(b'"version": 3', b'"version": 3,"version": 1'))
         with self.assertRaisesRegex(ValueError, "Duplicate field"):
             self.prepare()
+        for key, value in [("changed_assignments", True), ("changed_authorities", 0),
+                           ("substitutions_refused", 1), ("outputs", {}), ("catalog_version", 73),
+                           ("activity_reference", "a" * 64), ("grants_reference", "b" * 64)]:
+            result = json.loads(original)
+            result["connectors"][key] = value
+            receipt.write_text(json.dumps(result), encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "rehearsal"):
+                self.prepare()
         receipt.write_bytes(original)
+        self.sources["src/apps.rs"] = b"pub const CATALOG_VERSION: u32 = 75;\n"
+        with self.assertRaisesRegex(ValueError, "rehearsal"):
+            self.prepare()
+        self.sources["src/apps.rs"] = b"pub const CATALOG_VERSION: u32 = 74;\n"
         self.bundle(packages.LINUX, header=self.headers[packages.LINUX] + b"rebuilt")
         with self.assertRaisesRegex(ValueError, "independently supplied"):
             self.prepare()

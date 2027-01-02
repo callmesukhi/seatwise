@@ -4,6 +4,7 @@
 
 This is a development build, not a published 1.0 release. The 0.3–0.9 milestones are development commits, not separate downloads.
 
+- The [clean-machine rehearsal](docs/releasing.md#rehearse-on-a-clean-machine) now checks activity collectors and assignment exports against frozen examples. Preparing release checksums requires v3 results from all four targets.
 - Catalog v74 [compares disabled Microsoft 365 services](docs/applications.md#compare-connector-outputs) on each direct and group assignment, even when the roster's `services_disabled` flag stays the same. Recheck the originals before replacing earlier reference pins.
 - Catalog v73 adds [Microsoft 365 license collection](docs/applications.md#collect-microsoft-365-license-assignments) for SPE_E3 and SPE_E5. Use `app microsoft-licenses` or task **13** to check today's roster offline or explicitly read Graph. Only the selected SKU is saved. No activity or access changes.
 - [Remove an archive installation](docs/install.md#update-or-remove) with `install --remove SHA256` from the same verified archive. Keep rollback copies and private data. Native installation rehearsals now require removal and reinstall evidence before preparing checksums.

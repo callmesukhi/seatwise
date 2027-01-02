@@ -49,7 +49,8 @@ FILES = (
     "examples/seatwise.toml",
     "examples/workspace.rs",
 )
-SOURCES = (*FILES, "Cargo.toml", "install.cmd", "install.command")
+# The manifest and catalog revision are reviewed inputs, not archive members.
+SOURCES = (*FILES, "Cargo.toml", "src/apps.rs", "install.cmd", "install.command")
 
 
 def reviewed_files(revision):

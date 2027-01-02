@@ -8,7 +8,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-from check_install import SAMPLE_COUNTS
+from check_install import SAMPLE_COUNTS, checked_object, connector_evidence
 from verify_archive import reviewed_files, source_version, verify
 from verify_download import MAC_ARM, MAC_INTEL, LINUX, WINDOWS, TARGETS, checksums, regular, require_release
 
@@ -22,26 +22,24 @@ HOSTS = {
 
 
 def read_record(path):
-    def unique(pairs):
-        obj = dict(pairs)
-        if len(obj) != len(pairs):
-            raise ValueError(f"Duplicate field in {path.name}")
-        return obj
-
     with regular(path).open("rb") as file:
         data = file.read(4097)
     if len(data) > 4096:
         raise ValueError(f"Oversized record: {path.name}")
-    record = json.loads(data, object_pairs_hook=unique)
-    if not isinstance(record, dict):
-        raise ValueError(f"Expected one object in {path.name}")
-    return record
+    try:
+        return checked_object(data)
+    except ValueError as error:
+        raise ValueError(f"{path.name}: {error}") from error
 
 
 def prepare(directory, revision, evidence):
     sources = reviewed_files(revision)
     version = source_version(sources)
     require_release(version)
+    revisions = re.findall(rb"^pub const CATALOG_VERSION: u32 = ([0-9]+);\r?$", sources["src/apps.rs"], re.M)
+    if len(revisions) != 1:
+        raise ValueError("Expected one reviewed application catalog revision")
+    connectors = connector_evidence(version, int(revisions[0]))
     if evidence.resolve().is_relative_to(directory.resolve()):
         raise ValueError("Keep independent evidence outside the download")
     if {p.name for p in evidence.glob("*.json")} != {"pins.json", *(f"{t}.json" for t in TARGETS)}:
@@ -58,10 +56,11 @@ def prepare(directory, revision, evidence):
         _, digest, _, binary = verify(directory, revision, target, sources, pin["archive_sha256"])
         host, machine = HOSTS[target]
         expected = {
-            "kind": "installation_rehearsal", "version": 2, "os": host, "machine": machine,
+            "kind": "installation_rehearsal", "version": 3, "os": host, "machine": machine,
             "revision": revision, "candidate": version, "binary_sha256": binary,
             "baseline": "0.2.0", "baseline_sha256": pin["baseline_sha256"], "audit": SAMPLE_COUNTS,
             "removal": {"fresh": True, "preserved_upgrade": True, "reinstalled": True},
+            "connectors": connectors,
         }
         report = read_record(evidence / f"{target}.json")
         # Compare JSON types too: Python treats false as equal to a count of zero.

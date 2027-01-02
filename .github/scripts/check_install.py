@@ -18,6 +18,19 @@ BASELINE = "fa7a88445b5ed92648a5b6d87fd1fd788bedf433"
 # The v0.2.0 synthetic People export, with LF line endings.
 SAMPLE_SHA256 = "f3179dc771e4b19021d0c0318bbe84495a2d7d8cc5be30e092acc7bed6b2874f"
 SAMPLE_COUNTS = {"audited": 12, "changes": 3, "reviews": 4, "keeps": 5, "quarantined": 0}
+# Frozen workshop inputs from 4b0fa26, normalized to LF on every platform.
+WORKSHOP = {
+    "connector.toml": "b7f29fc0cb8fd89f52bc89407b6475ee56fee6bd19d076ac3f177bfcfbdbd031",
+    "connector.roster.csv": "46f9d21420c0072ea7d3b710c47aa2cc5feb5d0e1e3ef469f90e72f1b538841e",
+    "connector.signals.csv": "903a112652f0a42ed92fca8c72611987d9c94927c9f0386fe24b316d9fa91472",
+    "connector.signals-v2.csv": "708b7063e6462a8fbe3e7c28353f48e5023406086d1c3d615a4db7bf8e8ddbc1",
+    "connector.grants.csv": "ad0f6c3bd1104ee8c910b4da43f9a75398cf5a29283d84671a5661a3b2624ebb",
+}
+WORKSHOP_OUTPUTS = {
+    "joined.csv": "1f801363499291314b76e58779c7a8050991bd66ba4523588ca21bcb20ec893a",
+    "collector.json": "76d1ff545db6ac5315c5a123bead644b3011c9a3165f32cc224d58c5bb7f2ee7",
+    "blank-v2.csv": "888490ba0c8bd5329938673fbdf49e54d12b9d5ad35359e5f02702b9fc6d5383",
+}
 
 
 def check_file(path, expected):
@@ -37,14 +50,134 @@ def environment(home):
     return env, folder / BINARY
 
 
-def run(binary, workspace, env, *args, refusal=None):
+def run(binary, workspace, env, *args, refusal=None, expected=0):
     result = subprocess.run([binary, *args], cwd=workspace, env=env, stdin=subprocess.DEVNULL,
                             capture_output=True, encoding="utf-8", timeout=60)
-    if result.returncode != (1 if refusal else 0) or (refusal and refusal not in result.stderr):
+    if result.returncode != (1 if refusal else expected) or (refusal and refusal not in result.stderr):
         raise ValueError(f"Unexpected result for {args[0]} (exit {result.returncode})")
     if args[0] != "install" and "@" in result.stdout + result.stderr:
         raise ValueError("Unexpected identity in redirected output")
+    if args[:2] == ("app", "compare-connector") and (
+            (not refusal and result.stderr) or (refusal and result.stdout)
+            or any(s in result.stderr for s in ("demo-", "app-", "assignment-", "2025-"))):
+        raise ValueError("Unexpected connector diagnostics or disclosure")
     return result.stdout
+
+
+def checked_object(data):
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("Duplicate field in evidence")
+        return obj
+
+    record = json.loads(data, object_pairs_hook=unique)
+    if not isinstance(record, dict):
+        raise ValueError("Expected one evidence object")
+    return record
+
+
+def workshop_inputs(directory):
+    files = {}
+    for name, expected in WORKSHOP.items():
+        path = directory / "examples" / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 2048:
+            raise ValueError(f"Expected the synthetic workshop file {name}")
+        data = path.read_bytes().replace(b"\r\n", b"\n")
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(f"Unexpected workshop contents: {name}")
+        files[name] = data
+    return files
+
+
+def connector_evidence(version, catalog):
+    # Independent v1 reference vectors. Only the release and catalog vary.
+    if type(catalog) is not int or not 1 <= catalog <= 0xffffffff:
+        raise ValueError("Invalid workshop catalog revision")
+    policy = {
+        "plan": "unknown", "owner": "hybrid", "max_changes": 25, "coverage_days": 120,
+        "email": "email", "license": "license", "protected": "protected", "assigned": "assigned_on",
+        "signals": ["last_use", "last_login"], "days": 90, "grace_days": 30,
+        "licenses": {
+            "basic": {"inactive": "keep", "target": None, "premium_activity": None},
+            "pro": {"inactive": "downgrade", "target": "basic", "premium_activity": "last_export"},
+        },
+    }
+
+    def reference(key, period, name):
+        context = ["seatwise-connector-reference-v1", version, catalog,
+                   [1, "custom", "workshop", "demo-team"], policy, ["bound-flat"], {}, None, None,
+                   key, "2026-01-31", period, WORKSHOP["connector.roster.csv"], None, WORKSHOP[name]]
+        return hashlib.sha256(json.dumps(context, separators=(",", ":")).encode("ascii")).hexdigest()
+
+    return {
+        "catalog_version": catalog, "assignments": 4, "outputs": WORKSHOP_OUTPUTS,
+        "activity_reference": reference("signals-v1-to-v2", 120, "connector.signals.csv"),
+        "grants_reference": reference("bound-flat", None, "connector.grants.csv"),
+        "changed_assignments": 1, "changed_authorities": 1, "substitutions_refused": 2,
+    }
+
+
+def check_connectors(installed, workspace, env, version, files):
+    (workspace / "seatwise.d").mkdir(parents=True)
+    (workspace / "examples").mkdir()
+    profile = workspace / "seatwise.d/workshop.toml"
+    profile.write_bytes(files["connector.toml"])
+    for name, data in files.items():
+        (workspace / "examples" / name).write_bytes(data)
+
+    def app(*args, **kwargs):
+        return run(installed, workspace, env, "app", *args, **kwargs)
+
+    catalog = checked_object(app("check", "workshop", "--json"))["catalog_version"]
+    evidence = connector_evidence(version, catalog)
+    common = ("workshop", "--roster", "examples/connector.roster.csv", "--as-of", "2026-01-31")
+    period = ("--period", "120")
+    app("import", *common, *period, "--format", "signals-v1", "--report", "examples/connector.signals.csv",
+        "--out", "joined.csv")
+    app("check", "workshop", "--collector-spec", "collector.json")
+    app("template", *common, *period, "--format", "signals-v2", "--out", "blank-v2.csv")
+    for name, digest in WORKSHOP_OUTPUTS.items():
+        path = workspace / name
+        if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Workshop output changed: {name}")
+
+    for key, original, candidate, field, pin, change in (
+        ("signals-v1-to-v2", "connector.signals.csv", "connector.signals-v2.csv",
+         "changed_assignments", evidence["activity_reference"], (b"2025-10-09", b"2025-10-08")),
+        ("bound-flat", "connector.grants.csv", "connector.grants.csv",
+         "changed_authorities", evidence["grants_reference"], (b"assignment-9", b"other-9")),
+    ):
+        grants = key == "bound-flat"
+        args = ("compare-connector", *common, "--json", "--format", key, "--candidate", "candidate.csv")
+        if not grants:
+            args += period
+        reference = ("--reference", f"examples/{original}")
+        guard = ("--expect-reference-pin", pin)
+        expected = {
+            "kind": "connector_comparison", "version": 2, "seatwise_version": version,
+            "catalog_version": catalog, "as_of": "2026-01-31", "period": None if grants else 120,
+            "format": key, "assignments": 4, "reference_pin": pin,
+        }
+        if grants:
+            expected.update(format="grants-v1", layout=key, candidate_reconciled=True)
+        for changed in (False, True):
+            data = files[candidate]
+            if changed:
+                data = data.replace(*change)
+            (workspace / "candidate.csv").write_bytes(data)
+            output = app(*args, *reference, *(guard if changed else ("--show-reference-pin",)),
+                         expected=3 if changed else 0)
+            expected.update(reference_checked=changed, matches=not changed,
+                            candidate_sha256=hashlib.sha256(data).hexdigest())
+            expected[field] = int(changed)
+            if json.dumps(checked_object(output), sort_keys=True) != json.dumps(expected, sort_keys=True):
+                raise ValueError(f"Unexpected workshop comparison: {key}")
+        (workspace / "replacement.csv").write_bytes(files[original].replace(*change))
+        app(*args, "--reference", "replacement.csv", *guard, refusal="connector reference changed")
+    if workshop_inputs(workspace) != files or profile.read_bytes() != files["connector.toml"]:
+        raise ValueError("Workshop reference files changed during comparison")
+    return evidence
 
 
 def check_upgrade(home, candidate, pin, previous, old_pin, people):
@@ -124,6 +257,7 @@ def rehearse(directory, version, revision, pin, previous, old_pin, sample):
     people = sample.read_bytes()
     if hashlib.sha256(people.replace(b"\r\n", b"\n")).hexdigest() != SAMPLE_SHA256:
         raise ValueError("Expected the v0.2.0 synthetic People sample")
+    files = workshop_inputs(directory)
 
     with TemporaryDirectory(prefix="seatwise clean ") as temp:
         home = Path(temp).resolve()
@@ -138,6 +272,7 @@ def rehearse(directory, version, revision, pin, previous, old_pin, sample):
         if ("17 assignments | 5 proposals | 5 need review | 7 kept" not in demo
                 or "raise next month's bill by USD 4.50" not in demo or any(empty.iterdir())):
             raise ValueError("Installed CLI failed the offline portfolio demo")
+        connectors = check_connectors(installed, home / "connector workshop", env, version, files)
         run(candidate, home, env, "install", refusal="without overwriting")
         run(candidate, home, env, "install", "--remove", old_pin, refusal="SHA-256 for --remove")
         check_file(installed, pin)
@@ -147,10 +282,11 @@ def rehearse(directory, version, revision, pin, previous, old_pin, sample):
     with TemporaryDirectory(prefix="seatwise upgrade ") as temp:
         counts = check_upgrade(Path(temp).resolve(), candidate, pin, previous, old_pin, people)
     return {
-        "kind": "installation_rehearsal", "version": 2, "os": sys.platform,
+        "kind": "installation_rehearsal", "version": 3, "os": sys.platform,
         "machine": platform.machine(), "revision": revision, "candidate": version,
         "binary_sha256": pin.lower(), "baseline": "0.2.0", "baseline_sha256": old_pin.lower(),
         "audit": counts, "removal": {"fresh": True, "preserved_upgrade": True, "reinstalled": True},
+        "connectors": connectors,
     }
 
 
