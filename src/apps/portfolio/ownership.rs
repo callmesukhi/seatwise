@@ -100,7 +100,7 @@ impl PortfolioOwnership {
             let grants = source
                 .read_export(Some((scope, as_of)), |path| file(path, None))
                 .map_err(at)?;
-            p.require_direct(&grants, bytes, |path, limit| file(path, Some(limit)))
+            p.require_directory(&grants, bytes, |path, limit| file(path, Some(limit)))
                 .map_err(at)?;
             let (evaluated, keys) =
                 evidence::inspect(bytes, policy, as_of, Some(scope), Some(&grants)).map_err(at)?;

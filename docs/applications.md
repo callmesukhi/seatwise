@@ -830,7 +830,28 @@ Save the minimized Seatwise `entra_groups` v1 envelope as `art-groups.json` (16 
 
 Run `seatwise app ownership art --entra-groups art-map.toml art-groups.json --json` or choose **20**, then `:entra-groups`. The example matches both users. `entra_group_comparison` v1 counts each user once: `matched`, `different_group` (even if the role also changed), `different_role`, `missing` or `unexpected`. `missing_groups` and `unexpected_groups` count group IDs separately, including empty groups. Missing and unexpected are relative to the directory CSVs.
 
-Exit 3 means valid evidence disagrees. Wait for replication and reconcile before proceeding. Invalid evidence, mixed assignments, inconsistent grant directions, nested, dynamic, synced or shared groups and overlapping users fail without a summary (exit 1). This optional comparison checks supplied files only. It cannot authenticate an export, prove isolation or effective access, detect a replaced assignment with the same group and role in both Graph views, or approve a change. It does not run automatically in audits or replace independent before and after observations.
+Exit 3 means valid evidence disagrees. Wait for replication and reconcile before proceeding. Invalid evidence, mixed assignments, inconsistent grant directions, nested, dynamic, synced or shared groups and overlapping users fail without a summary (exit 1). This comparison checks supplied files only. It cannot authenticate an export, prove isolation or effective access, detect a replaced assignment with the same group and role in both Graph views, or approve a change. It runs during audits only if you [require group evidence](#require-entra-group-evidence-for-audits). It never replaces independent before and after observations.
+
+### Require Entra group evidence for audits
+
+For an Entra-managed subscription using the [group example](#compare-entra-assignment-groups), run `seatwise app edit art` and choose **19**. Supply the role map, its independently reviewed lowercase SHA-256 and the group report. The editor checks the saved inventory, directory exports and report before offering to save. Alternatively, append this table to `seatwise.d/art.toml` after replacing the placeholder:
+
+```toml
+[group_check]
+map = "art-map.toml"
+map_sha256 = "REPLACE_WITH_REVIEWED_DIGEST"
+report = "art-groups.json"
+```
+
+Keep the reviewed map separate from daily deliveries. Calculate its digest over the exact approved bytes, for example with `shasum -a 256 art-map.toml`. Replace the report for each inventory date. Use **either** `group_check` **or** [direct_check](#require-direct-idp-evidence-for-audits), never both. `app check art --json` shows `group_check: true` without paths or pins; it checks settings, not report contents.
+
+Missing, stale, incomplete or disagreeing evidence blocks ownership checks, inbox delivery, audits and reviews, including a base license that depends on this add-on. `app check --all` exits 3 and withholds new pins. Scheduled audits save no forecast. To diagnose the saved files, choose **20** then `:saved-groups` or run:
+
+```sh
+seatwise app ownership art --saved-groups --json
+```
+
+Add `--csv complete.csv --as-of YYYY-MM-DD` to inspect a rejected delivery outside the inbox. Use `--entra-groups art-map.toml replacement.json` instead of `--saved-groups` to check a replacement report with the same pinned map. Neither diagnostic changes the saved inputs. Even formatting changes to the report invalidate previous reviews. Use the [scheduled settings pin](#check-scheduled-settings) to detect removal of the requirement and the ownership pin to detect replacement group IDs in the directory. To remove the check, enter `-` at the map prompt in setting **19**, then confirm removal and profile replacement.
 
 ### Compare direct Okta app users
 
@@ -913,7 +934,7 @@ Incomplete pages, pages over 500 users, conflicting IDs, unknown tiers, extra fi
 
 ### Require direct IdP evidence for audits
 
-By default the two comparisons above are separate diagnostics. To stop an audit when a linked account, assignment or tier disagrees, use `seatwise app edit PROFILE`, setting **18**. This option requires a mapped account, license rules, separate directory assignments and memberships, and `owner = "okta"` or `"entra"`. Use it only when every person has a direct assignment under the same authority. It is not for Figma, Microsoft 365 licensing or groups.
+By default the direct Entra and Okta comparisons are separate diagnostics. To stop an audit when a linked account, assignment or tier disagrees, use `seatwise app edit PROFILE`, setting **18**. This option requires a mapped account, license rules, separate directory assignments and memberships, and `owner = "okta"` or `"entra"`. Use it only when every person has a direct assignment under the same authority. It is not for Figma, Microsoft 365 licensing or groups.
 
 1. Run the [Okta](#compare-direct-okta-app-users) or [Entra](#compare-direct-entra-app-roles) example with your own private files. Check the account, organization, instance and mapping independently. Keep the map outside `seatwise.d/` and separate from daily deliveries.
 2. Calculate the SHA-256 of the exact reviewed TOML file, for example with `shasum -a 256 desk-map.toml` or `(Get-FileHash desk-map.toml -Algorithm SHA256).Hash.ToLowerInvariant()`. Keep the lowercase digest in a trusted location. Never derive the expected value from an unreviewed delivery.

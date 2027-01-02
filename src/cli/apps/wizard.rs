@@ -10,7 +10,7 @@ use crate::apps::contracts::{
     Band, Basis, Commitment, Contract, Frequency, Meter, PeakRate, Proration, Renewal, Tier, TrueUp,
 };
 use crate::apps::evidence::{Action, Owner, Rule};
-use crate::apps::grants::DirectCheck;
+use crate::apps::grants::DirectoryCheck;
 use crate::apps::{Application, Collection, Support, usage::Adapter, valid_key};
 use crate::config::BillingModel;
 
@@ -553,11 +553,14 @@ fn grant_source(
 }
 
 fn edit_authority(ui: &mut Terminal<'_>, profile: &mut Profile) -> Result<()> {
+    let guarded = profile.requires_directory_check();
     let p = profile.policy.as_mut().ok_or("missing mapped policy")?;
     ui.step("Choose one authority per entitlement. These settings route manual reviews only.")?;
     let owner = choose_owner(ui, p.owner)?;
-    if profile.direct_check.is_some() && owner != p.owner {
-        return Err("remove the direct IdP check in setting 18 before switching owners".into());
+    if guarded && owner != p.owner {
+        return Err(
+            "remove the required IdP check in setting 18 or 19 before switching owners".into(),
+        );
     }
     let grants =
         ui.prompt("Complete assignment or dependency CSV (Enter to keep current source):")?;
@@ -696,9 +699,9 @@ fn rebind(
 ) -> Result<()> {
     let app = profile.validate()?;
     ui.step("Set up a replacement subscription from scratch. No evidence, policies or commercial terms will transfer.")?;
-    if profile.direct_check.is_some()
+    if profile.requires_directory_check()
         && !ui.confirm(
-            "The replacement will not require the current direct IdP check. Continue?",
+            "The replacement will not require the current IdP check. Continue?",
             false,
         )?
     {
@@ -964,7 +967,9 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
         ui.out,
         " 17  Set the required UTC inventory day for scheduled audits"
     )?;
-    if DirectCheck::eligible(&profile) {
+    let direct_eligible = DirectoryCheck::direct_eligible(&profile);
+    let group_eligible = DirectoryCheck::group_eligible(&profile);
+    if direct_eligible {
         if profile.direct_check.is_some() {
             writeln!(
                 ui.out,
@@ -972,6 +977,16 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
             )?;
         } else {
             writeln!(ui.out, " 18  Require direct IdP evidence for every audit")?;
+        }
+    }
+    if group_eligible {
+        if profile.group_check.is_some() {
+            writeln!(
+                ui.out,
+                " 19  Replace or remove the required Entra group check"
+            )?;
+        } else {
+            writeln!(ui.out, " 19  Require Entra group evidence for every audit")?;
         }
     }
     let setting = ui.prompt("Choose a setting (Enter to cancel):")?;
@@ -1211,10 +1226,16 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 day => Some(super::parse_scheduled_day(day)?),
             };
         }
-        "18" if DirectCheck::eligible(&profile) => {
+        "18" | "19" if (setting == "18" && direct_eligible) || (setting == "19" && group_eligible) => {
             let owner = profile.policy.as_ref().ok_or("missing mapped policy")?.owner;
-            writeln!(ui.out, "Check every direct {owner:?} assignment, including protected people, against the saved inventory. Keep the reviewed map separate from deliveries.")?;
-            let clear = profile.direct_check.is_some();
+            let check = if setting == "19" {
+                writeln!(ui.out, "Check each dedicated Entra group's role and direct members, including protected people. Verify service principal coverage separately. Keep the reviewed map separate from deliveries.")?;
+                &mut profile.group_check
+            } else {
+                writeln!(ui.out, "Check every direct {owner:?} assignment, including protected people, against the saved inventory. Keep the reviewed map separate from deliveries.")?;
+                &mut profile.direct_check
+            };
+            let clear = check.is_some();
             let map = ui.prompt(if clear {
                 "Reviewed map TOML (Enter to cancel, - to remove the requirement):"
             } else {
@@ -1227,7 +1248,7 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 if !ui.confirm("Allow audits without this IdP report, including scheduled audits?", false)? {
                     return Ok(());
                 }
-                profile.direct_check = None;
+                *check = None;
             } else {
                 let map_sha256 = ui.prompt("Independently reviewed map SHA-256 (Enter to cancel):")?;
                 if map_sha256.is_empty() {
@@ -1237,14 +1258,14 @@ fn edit_file(ui: &mut Terminal<'_>, key: &str, path: &Path) -> Result<()> {
                 if report.is_empty() {
                     return Ok(());
                 }
-                profile.direct_check = Some(DirectCheck {
+                *check = Some(DirectoryCheck {
                     map: map.into(),
                     map_sha256,
                     report: report.into(),
                 });
                 profile.validate()?;
-                super::portfolio::check_direct(&profile)?;
-                writeln!(ui.out, "All direct assignments matched. No changes authorized.")?;
+                super::portfolio::check_directory(&profile)?;
+                writeln!(ui.out, "All directory assignments matched. No changes authorized.")?;
             }
         }
         _ => return Err("choose an available subscription setting".into()),

@@ -88,6 +88,7 @@ pub(super) fn guided(ui: &mut Terminal<'_>) -> Result<()> {
 pub(super) enum Check<'a> {
     Owners(bool),
     SavedDirect,
+    SavedGroups,
     Entra(&'a Path, &'a Path),
     EntraGroups(&'a Path, &'a Path),
     Okta(&'a Path, &'a Path),
@@ -277,7 +278,7 @@ impl Exports {
         let Some(grants) = self.read(profile, date, Some(digest))? else {
             return Ok(None);
         };
-        self.require_direct(profile, &grants, inventory, Some(digest))?;
+        self.require_directory(profile, &grants, inventory, Some(digest))?;
         Ok(Some(match &profile.access_checks {
             Some(path) => {
                 let checks = fs::read(path).map_err(|_| "cannot read access impact evidence")?;
@@ -288,14 +289,14 @@ impl Exports {
         }))
     }
 
-    pub(super) fn require_direct(
+    pub(super) fn require_directory(
         &mut self,
         profile: &Profile,
         grants: &Grants,
         inventory: &[u8],
         mut digest: Option<&mut ReviewId>,
     ) -> Result<()> {
-        Ok(profile.require_direct(grants, inventory, |path, limit| {
+        Ok(profile.require_directory(grants, inventory, |path, limit| {
             self.dependency(path, Some(limit), digest.as_deref_mut())
         })?)
     }
@@ -309,11 +310,11 @@ impl Exports {
         let input = match limit_mib {
             Some(limit) => crate::cli::managed::read_artifact(
                 path,
-                "direct assignment evidence",
+                "directory assignment evidence",
                 limit,
             )
             .map_err(
-                |_| "check direct assignment evidence (map up to 1 MiB, report up to 16 MiB)",
+                |_| "check directory assignment evidence (map up to 1 MiB, report up to 16 MiB)",
             )?,
             None => fs::read(path).map_err(|_| "cannot read assignment dependency export")?,
         };

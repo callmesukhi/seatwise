@@ -154,6 +154,8 @@ pub(in crate::cli::apps) fn publish(
     .map_err(|_| {
         if profile.direct_check.is_some() {
             "inventory check failed; check the completed CSV with `seatwise app ownership PROFILE --saved-direct --csv INVENTORY --as-of YYYY-MM-DD` and audit it privately"
+        } else if profile.group_check.is_some() {
+            "inventory check failed; check the completed CSV with `seatwise app ownership PROFILE --saved-groups --csv INVENTORY --as-of YYYY-MM-DD` and audit it privately"
         } else {
             "inventory check failed; audit the CSV privately with this profile and date"
         }

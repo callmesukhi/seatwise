@@ -1,4 +1,4 @@
-//! Shared checks for independent, paged exports of personal app assignments.
+//! Shared checks for independent, paged exports of directory assignments.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -8,14 +8,14 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    EntraRoles, Finding, GrantKind, Grants, OktaUsers, Owner, Policy, Scope, Source, Subject,
-    distinct_ids, valid_user_id,
+    EntraGroupComparison, EntraRoles, Finding, GrantKind, Grants, OktaUsers, Owner, Policy, Scope,
+    Source, Subject, distinct_ids, valid_user_id,
 };
 use crate::apps::{Profile, collector::identities};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct DirectCheck {
+pub(crate) struct DirectoryCheck {
     pub map: PathBuf,
     pub map_sha256: String,
     pub report: PathBuf,
@@ -50,7 +50,7 @@ pub(super) fn supports(application: &str) -> bool {
     )
 }
 
-impl DirectCheck {
+impl DirectoryCheck {
     // Require named settings, not a positional list of paths and a digest.
     pub(crate) fn from_table<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Self>, D::Error> {
         toml::Table::deserialize(d)?
@@ -59,7 +59,7 @@ impl DirectCheck {
             .map_err(serde::de::Error::custom)
     }
 
-    pub(crate) fn eligible(profile: &Profile) -> bool {
+    fn eligible(profile: &Profile) -> bool {
         profile.account.is_some()
             && supports(&profile.application)
             && matches!(profile.grants, Some(Source::Directory { .. }))
@@ -68,55 +68,97 @@ impl DirectCheck {
             })
     }
 
-    pub(crate) fn validate(&self, profile: &Profile) -> Result<(), &'static str> {
-        if !Self::eligible(profile) {
-            return Err(
-                "direct_check requires an eligible account, license rules, directory exports and an Okta or Entra owner",
-            );
-        }
+    pub(crate) fn direct_eligible(profile: &Profile) -> bool {
+        profile.group_check.is_none() && Self::eligible(profile)
+    }
+
+    pub(crate) fn group_eligible(profile: &Profile) -> bool {
+        profile.direct_check.is_none()
+            && Self::eligible(profile)
+            && profile
+                .policy
+                .as_ref()
+                .is_some_and(|p| p.owner == Owner::Entra)
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
         if !crate::valid_pin(&self.map_sha256)
             || self.map.as_os_str().is_empty()
             || self.report.as_os_str().is_empty()
             || self.map == self.report
         {
-            return Err(
-                "use separate direct_check map and report paths and a lowercase map_sha256",
-            );
+            return Err("use separate directory map and report paths and a lowercase map_sha256");
         }
         Ok(())
+    }
+
+    fn check_map(&self, bytes: &[u8]) -> Result<(), &'static str> {
+        if bytes.len() > 1024 * 1024 {
+            return Err("directory map exceeds 1 MiB");
+        }
+        if crate::hex_digest(Sha256::digest(bytes)) != self.map_sha256 {
+            return Err("directory map differs from the reviewed SHA-256");
+        }
+        Ok(())
+    }
+
+    fn inputs<B: AsRef<[u8]>>(
+        &self,
+        mut read: impl FnMut(&Path, u64) -> Result<B, &'static str>,
+    ) -> Result<(B, B), &'static str> {
+        let map = read(&self.map, 1)?;
+        self.check_map(map.as_ref())?;
+        Ok((map, read(&self.report, 16)?))
     }
 }
 
 impl Profile {
+    pub(crate) fn requires_directory_check(&self) -> bool {
+        self.direct_check.is_some() || self.group_check.is_some()
+    }
+
     pub(crate) fn check_direct_map(&self, bytes: &[u8]) -> Result<(), &'static str> {
-        if bytes.len() > 1024 * 1024 {
-            return Err("direct assignment map exceeds 1 MiB");
+        if self.group_check.is_some() {
+            return Err("a direct comparison cannot replace group_check");
         }
-        if self
-            .direct_check
+        self.direct_check
             .as_ref()
-            .is_some_and(|check| crate::hex_digest(Sha256::digest(bytes)) != check.map_sha256)
-        {
-            return Err("direct assignment map differs from the reviewed SHA-256");
+            .map_or(Ok(()), |c| c.check_map(bytes))
+    }
+
+    pub(crate) fn check_group_map(&self, bytes: &[u8]) -> Result<(), &'static str> {
+        if self.direct_check.is_some() {
+            return Err("a group comparison cannot replace direct_check");
         }
-        Ok(())
+        self.group_check
+            .as_ref()
+            .map_or(Ok(()), |c| c.check_map(bytes))
     }
 
     // Use the same bytes for the comparison and the review binding. The map
     // stays pinned across deliveries; the report must match each inventory day.
-    pub(crate) fn require_direct<B: AsRef<[u8]>>(
+    pub(crate) fn require_directory<B: AsRef<[u8]>>(
         &self,
         grants: &Grants,
         inventory: &[u8],
         read: impl FnMut(&Path, u64) -> Result<B, &'static str>,
     ) -> Result<(), &'static str> {
-        if self.direct_check.is_some()
-            && !self
+        if self.direct_check.is_some() {
+            if !self
                 .compare_saved_direct(grants, inventory, read)?
+                .reconciled()
+            {
+                return Err(
+                    "direct assignments disagree; run `seatwise app ownership PROFILE --saved-direct` to compare the saved evidence",
+                );
+            }
+        } else if self.group_check.is_some()
+            && !self
+                .compare_saved_groups(grants, inventory, read)?
                 .reconciled()
         {
             return Err(
-                "direct assignments disagree; run `seatwise app ownership PROFILE --saved-direct` to compare the saved evidence",
+                "Entra groups disagree; run `seatwise app ownership PROFILE --saved-groups` to compare the saved evidence",
             );
         }
         Ok(())
@@ -126,15 +168,13 @@ impl Profile {
         &self,
         grants: &Grants,
         inventory: impl Read,
-        mut read: impl FnMut(&Path, u64) -> Result<B, &'static str>,
+        read: impl FnMut(&Path, u64) -> Result<B, &'static str>,
     ) -> Result<DirectComparison, &'static str> {
         let check = self.direct_check.as_ref().ok_or(
             "no saved direct IdP check; configure it with `seatwise app edit PROFILE` setting 18",
         )?;
         let policy = self.policy.as_ref().ok_or("expected a mapped policy")?;
-        let map = read(&check.map, 1)?;
-        self.check_direct_map(map.as_ref())?;
-        let report = read(&check.report, 16)?;
+        let (map, report) = check.inputs(read)?;
         let (map, report) = (map.as_ref(), report.as_ref());
         match policy.owner {
             Owner::Entra => grants
@@ -145,6 +185,27 @@ impl Profile {
                 .map(DirectComparison::Okta),
             _ => Err("unsupported direct assignment owner"),
         }
+    }
+
+    pub(crate) fn compare_saved_groups<B: AsRef<[u8]>>(
+        &self,
+        grants: &Grants,
+        inventory: impl Read,
+        read: impl FnMut(&Path, u64) -> Result<B, &'static str>,
+    ) -> Result<EntraGroupComparison, &'static str> {
+        let check = self.group_check.as_ref().ok_or(
+            "no saved Entra group check; configure it with `seatwise app edit PROFILE` setting 19",
+        )?;
+        let policy = self.policy.as_ref().ok_or("expected a mapped policy")?;
+        let (map, report) = check.inputs(read)?;
+        grants.compare_entra_groups(
+            self.scope(),
+            inventory,
+            policy,
+            grants.date,
+            map.as_ref(),
+            report.as_ref(),
+        )
     }
 }
 
@@ -200,7 +261,7 @@ impl Grants {
             (Owner::Okta, GrantKind::Direct) => {
                 "reconcile one direct Okta directory assignment per person, including protected users"
             }
-            _ => return Err("unsupported direct assignment comparison"),
+            _ => return Err("unsupported directory assignment comparison"),
         };
         let rows = scope.evaluate(inventory, policy, date, Some(self))?;
         let users = identities(&rows)?;

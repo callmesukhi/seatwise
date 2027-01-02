@@ -1475,10 +1475,16 @@ pub(crate) struct Profile {
     pub grants: Option<grants::Source>,
     #[serde(
         default,
-        deserialize_with = "grants::DirectCheck::from_table",
+        deserialize_with = "grants::DirectoryCheck::from_table",
         skip_serializing_if = "Option::is_none"
     )]
-    pub direct_check: Option<grants::DirectCheck>,
+    pub direct_check: Option<grants::DirectoryCheck>,
+    #[serde(
+        default,
+        deserialize_with = "grants::DirectoryCheck::from_table",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub group_check: Option<grants::DirectoryCheck>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_checks: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1578,8 +1584,22 @@ impl Profile {
         if self.access_checks.is_some() && self.grants.is_none() {
             return Err("access checks require independent assignment evidence");
         }
-        if let Some(check) = &self.direct_check {
-            check.validate(self)?;
+        match (&self.direct_check, &self.group_check) {
+            (Some(_), Some(_)) => {
+                return Err("choose either direct_check or group_check, not both");
+            }
+            (Some(_), None) if !grants::DirectoryCheck::direct_eligible(self) => {
+                return Err(
+                    "direct_check requires an eligible account, license rules, directory exports and an Okta or Entra owner",
+                );
+            }
+            (None, Some(_)) if !grants::DirectoryCheck::group_eligible(self) => {
+                return Err(
+                    "group_check requires an eligible account, license rules, directory exports and an Entra owner",
+                );
+            }
+            (Some(check), None) | (None, Some(check)) => check.validate()?,
+            (None, None) => {}
         }
         if self.account.is_none() && self.grants.as_ref().is_some_and(grants::Source::bound) {
             return Err("bound-flat grants require a vendor account ID on the profile");

@@ -239,14 +239,14 @@ def write_direct_example(directory, guide, heading, key, assignments, report):
             (directory / path).write_text(block.split("```", 1)[0], encoding="ascii")
 
 
-def require_direct_evidence(directory, run, key, report):
+def require_directory_evidence(directory, run, key, report, setting="direct_check"):
     mapping = f"{key}-map.toml"
     pin = hashlib.sha256((directory / mapping).read_bytes()).hexdigest()
     with (directory / f"seatwise.d/{key}.toml").open("a", encoding="ascii") as profile:
-        profile.write(f'\n[direct_check]\nmap="{mapping}"\nmap_sha256="{pin}"\nreport="{report}"\n')
+        profile.write(f'\n[{setting}]\nmap="{mapping}"\nmap_sha256="{pin}"\nreport="{report}"\n')
     output = run("app", "check", key, "--json")
-    if not json.loads(output).get("direct_check") or any(v in output for v in (pin, mapping, report)):
-        raise SystemExit("Missing or over-disclosed direct assignment settings")
+    if not json.loads(output).get(setting) or any(v in output for v in (pin, mapping, report)):
+        raise SystemExit("Missing or over-disclosed directory assignment settings")
     run("audit", "--app", key)
 
 
@@ -258,7 +258,7 @@ def check_entra_roles(directory, run, guide):
     result = json.loads(output)
     if result["kind"] != "entra_role_comparison" or not result["reconciled"] or result["counts"] != expected:
         raise SystemExit("Expected two independently matched direct Entra grants")
-    require_direct_evidence(directory, run, "art", "art-graph.json")
+    require_directory_evidence(directory, run, "art", "art-graph.json")
     saved = ("app", "ownership", "art", "--saved-direct", "--json")
     if run(*saved) != output:
         raise SystemExit("Saved and explicit Entra comparisons disagree")
@@ -294,13 +294,20 @@ def check_entra_groups(directory, run, guide):
     if result["kind"] != "entra_group_comparison" or not result["reconciled"] or result["counts"] != expected:
         raise SystemExit("Expected two independently matched Entra group members")
     run("app", "ownership", "art", "--entra-roles", "art-map.toml", "art-graph.json", expected=1)
+    require_directory_evidence(directory, run, "art", report.name, "group_check")
+    saved = ("app", "ownership", "art", "--saved-groups", "--json")
+    if run(*saved) != output:
+        raise SystemExit("Saved and explicit Entra group comparisons disagree")
+    run("app", "ownership", "art", "--saved-direct", expected=1)
     data = json.loads(report.read_bytes())
     first, second = (group["pages"][0]["value"][0] for group in data["groups"])
     first["id"], second["id"] = second["id"], first["id"]
     report.write_bytes(json.dumps(data).encode("ascii"))
     drift = run(*args, expected=3)
-    if json.loads(drift)["counts"] != dict(expected, matched=0, different_group=2):
+    if run(*saved, expected=3) != drift or json.loads(drift)["counts"] != dict(expected, matched=0, different_group=2):
         raise SystemExit("Missed swapped Entra group members")
+    run("audit", "--app", "art", expected=1)
+    run("app", "ownership", "art", "--json", expected=1)
     if any(private in output + drift for private in ("@", "art42", "link-B", "cccccccc-", "eeeeeeee-", "Studio.")):
         raise SystemExit("Private Entra group evidence in aggregate output")
     grants = data["groups"][0]["appRoleAssignments"]
@@ -318,7 +325,7 @@ def check_okta_users(directory, run, guide):
     result = json.loads(output)
     if result["kind"] != "okta_user_comparison" or not result["reconciled"] or result["counts"] != expected:
         raise SystemExit("Expected two independent Okta account and tier matches")
-    require_direct_evidence(directory, run, "desk", "desk-users.json")
+    require_directory_evidence(directory, run, "desk", "desk-users.json")
     saved = ("app", "ownership", "desk", "--saved-direct", "--json")
     if run(*saved) != output:
         raise SystemExit("Saved and explicit Okta comparisons disagree")

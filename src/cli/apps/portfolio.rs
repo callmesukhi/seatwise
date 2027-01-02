@@ -695,14 +695,14 @@ impl Inventory {
     }
 }
 
-pub(super) fn check_direct(profile: &Profile) -> Result<()> {
+pub(super) fn check_directory(profile: &Profile) -> Result<()> {
     let input = Inventory::read(profile, today(), InventoryWindow::Historical)
         .map_err(|(_, error)| error)?;
     let mut exports = super::grants::Exports::default();
     let grants = exports
         .read(profile, input.as_of, None)?
         .ok_or("missing grant evidence")?;
-    exports.require_direct(profile, &grants, &input.bytes, None)
+    exports.require_directory(profile, &grants, &input.bytes, None)
 }
 
 pub(super) fn ownership_all(

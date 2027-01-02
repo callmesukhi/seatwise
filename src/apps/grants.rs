@@ -8,8 +8,8 @@ mod okta;
 pub mod schema;
 mod snapshots;
 
-pub(crate) use direct::DirectCheck;
 pub use direct::DirectComparison;
+pub(crate) use direct::DirectoryCheck;
 pub use entra::{EntraGroupComparison, EntraRoles};
 pub use okta::OktaUsers;
 pub(crate) use snapshots::Authorities;

@@ -251,6 +251,9 @@ pub enum AppCommand {
         /// Diagnose the pinned map and report configured in this profile's direct_check.
         #[arg(long, requires = "profile", conflicts_with_all = ["all", "show_records", "entra_roles", "okta_users"])]
         saved_direct: bool,
+        /// Diagnose the pinned role map and Entra report configured in this profile's group_check.
+        #[arg(long, requires = "profile", conflicts_with_all = ["all", "show_records", "entra_roles", "entra_groups", "okta_users", "saved_direct"])]
+        saved_groups: bool,
     },
     /// Update a saved subscription in a terminal, retaining a private backup.
     Edit {
@@ -2056,6 +2059,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         if profile.direct_check.is_some() {
             report["direct_check"] = json!(true);
         }
+        if profile.group_check.is_some() {
+            report["group_check"] = json!(true);
+        }
         if let Some(terms) = &shared {
             report["agreement_members"] = json!(terms.members.len());
         }
@@ -2114,6 +2120,12 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 ui.out,
                 "  Direct assignment check required: reviewed map and same-day {:?} report. Run `app ownership {key} --saved-direct` for counts.",
                 p.owner
+            )?;
+        }
+        if profile.group_check.is_some() {
+            writeln!(
+                ui.out,
+                "  Entra group check required: reviewed role map and same-day group report. Run `app ownership {key} --saved-groups` for counts."
             )?;
         }
         if profile.grants.as_ref().is_some_and(GrantSource::bound) {
@@ -2483,6 +2495,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             entra_groups,
             okta_users,
             saved_direct,
+            saved_groups,
             all,
         }) => {
             if let Some(key) = profile {
@@ -2491,18 +2504,23 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     entra_groups.as_slice(),
                     okta_users.as_slice(),
                     saved_direct,
+                    saved_groups,
                 ) {
-                    ([], [], [], true) => grants::Check::SavedDirect,
-                    ([], [], [], false) => grants::Check::Owners(*show_records),
-                    ([map, report], [], [], false) => grants::Check::Entra(map, report),
-                    ([], [map, report], [], false) => grants::Check::EntraGroups(map, report),
-                    ([], [], [map, report], false) => grants::Check::Okta(map, report),
+                    ([], [], [], true, false) => grants::Check::SavedDirect,
+                    ([], [], [], false, true) => grants::Check::SavedGroups,
+                    ([], [], [], false, false) => grants::Check::Owners(*show_records),
+                    ([map, report], [], [], false, false) => grants::Check::Entra(map, report),
+                    ([], [map, report], [], false, false) => {
+                        grants::Check::EntraGroups(map, report)
+                    }
+                    ([], [], [map, report], false, false) => grants::Check::Okta(map, report),
                     _ => return Err("provide one map and one report for a single directory".into()),
                 };
                 return ownership(ui, key, csv.as_deref(), *as_of, *json, check);
             }
             if !all
                 || *saved_direct
+                || *saved_groups
                 || !entra_roles.is_empty()
                 || !entra_groups.is_empty()
                 || !okta_users.is_empty()
@@ -2780,6 +2798,7 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
                     inbox: inbox.clone(),
                     scheduled_day: *scheduled_day,
                     direct_check: None,
+                    group_check: None,
                     grants: match (assignments, memberships) {
                         (Some(assignments), Some(memberships)) => Some(GrantSource::Directory {
                             assignments: assignments.clone(),
@@ -3171,13 +3190,17 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             }
             "16" | "19" => invoices::guided(ui, choice == "19")?,
             "20" => {
-                let key = ui.prompt("Profile with independent grants, * for all, :saved for the required IdP report, :entra, :entra-groups or :okta for separate files (Enter to cancel):")?;
-                if key == ":saved" {
+                let key = ui.prompt("Profile with independent grants, * for all, :saved for direct checks, :saved-groups for group checks, :entra, :entra-groups or :okta for separate files (Enter to cancel):")?;
+                if matches!(key.as_str(), ":saved" | ":saved-groups") {
+                    let check = if key == ":saved" {
+                        grants::Check::SavedDirect
+                    } else {
+                        grants::Check::SavedGroups
+                    };
                     let profile =
-                        ui.prompt("Profile with a direct IdP check (Enter to cancel):")?;
+                        ui.prompt("Profile with the required IdP check (Enter to cancel):")?;
                     if !profile.is_empty() {
-                        let _ =
-                            ownership(ui, &profile, None, None, false, grants::Check::SavedDirect)?;
+                        let _ = ownership(ui, &profile, None, None, false, check)?;
                     }
                 } else if matches!(key.as_str(), ":entra" | ":entra-groups" | ":okta") {
                     let prompts = if key == ":entra-groups" {
@@ -3728,6 +3751,7 @@ fn new_profile(app: &apps::Application, workspace: String, config: Option<PathBu
         scheduled_day: None,
         grants: None,
         direct_check: None,
+        group_check: None,
         access_checks: None,
         usage: None,
         required_by: Default::default(),
@@ -4094,16 +4118,21 @@ fn ownership(
             })?;
             return grants::Comparison::from(counts).show(ui, &profile, date, json);
         }
+        grants::Check::SavedGroups => {
+            let counts = profile.compare_saved_groups(&grants, inventory, |path, limit| {
+                exports.dependency(path, Some(limit), None)
+            })?;
+            return grants::Comparison::EntraGroups(counts).show(ui, &profile, date, json);
+        }
         grants::Check::EntraGroups(mapping, report) => {
-            if profile.direct_check.is_some() {
-                return Err("a group comparison cannot replace direct_check".into());
-            }
+            let mapping = super::managed::read_artifact(mapping, "Entra role map", 1)?;
+            profile.check_group_map(&mapping)?;
             let counts = grants.compare_entra_groups(
                 profile.scope(),
                 inventory,
                 policy,
                 date,
-                &super::managed::read_artifact(mapping, "Entra role map", 1)?,
+                &mapping,
                 &super::managed::read_artifact(report, "Entra groups", 16)?,
             )?;
             return grants::Comparison::EntraGroups(counts).show(ui, &profile, date, json);
@@ -4136,11 +4165,11 @@ fn ownership(
         }
         grants::Check::Owners(show_records) => show_records,
     };
-    let (counts, records) = if profile.direct_check.is_some() {
+    let (counts, records) = if profile.requires_directory_check() {
         use std::io::Read;
         let mut bytes = Vec::new();
         inventory.read_to_end(&mut bytes)?;
-        exports.require_direct(&profile, &grants, &bytes, None)?;
+        exports.require_directory(&profile, &grants, &bytes, None)?;
         grants.compare_records(profile.scope(), bytes.as_slice(), policy, date)?
     } else {
         grants.compare_records(profile.scope(), inventory, policy, date)?
@@ -4223,7 +4252,7 @@ fn evaluate_bytes(
         }
         let input = fs::read(path).map_err(|_| "cannot read linked add-on inventory")?;
         let snapshot = coverage.snapshot(key, &addon, stamp, &input)?;
-        if addon.direct_check.is_some() {
+        if addon.requires_directory_check() {
             coverage
                 .grants
                 .audit(&addon, stamp, &input, &mut digest)

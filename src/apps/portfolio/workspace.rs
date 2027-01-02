@@ -306,9 +306,7 @@ impl<'a> Workspace<'a> {
         report_json: &[u8],
     ) -> Result<EntraGroupComparison, &'static str> {
         let inputs = self.directory_inputs(key, today)?;
-        if inputs.profile.direct_check.is_some() {
-            return Err("a group comparison cannot replace direct_check");
-        }
+        inputs.profile.check_group_map(mapping_toml)?;
         inputs.grants.compare_entra_groups(
             inputs.profile.scope(),
             inputs.inventory,
@@ -352,6 +350,20 @@ impl<'a> Workspace<'a> {
         inputs
             .profile
             .compare_saved_direct(&inputs.grants, inputs.inventory, |path, _| self.file(path))
+    }
+
+    /// Diagnose a saved `group_check` using the pinned role map and same-day
+    /// Entra group report. Return counts even when disagreement blocks an audit.
+    /// As with [`Self::compare_entra_groups`], supply all profiles and grant sources.
+    pub fn compare_saved_groups(
+        &self,
+        key: &str,
+        today: Date,
+    ) -> Result<EntraGroupComparison, &'static str> {
+        let inputs = self.directory_inputs(key, today)?;
+        inputs
+            .profile
+            .compare_saved_groups(&inputs.grants, inputs.inventory, |path, _| self.file(path))
     }
 
     fn directory_inputs(
@@ -1069,7 +1081,7 @@ impl<'a> Workspace<'a> {
             Ok(bytes)
         };
         let grants = source.read_export(Some((p.scope(), date)), &mut dependency)?;
-        p.require_direct(&grants, inventory, |path, _| dependency(path))?;
+        p.require_directory(&grants, inventory, |path, _| dependency(path))?;
         Ok(Some(match &p.access_checks {
             Some(path) => grants.with_access_checks(dependency(path)?)?,
             None => grants,
@@ -1173,7 +1185,7 @@ impl<'a> Workspace<'a> {
                 p.dependent_policy(link, dependent).map_err(at)?;
                 if let Some(id) = &mut binding {
                     let (stamp, bytes) = inventories[addon.as_str()];
-                    if dependent.direct_check.is_some() {
+                    if dependent.requires_directory_check() {
                         self.grants(dependent, stamp, bytes, Some(id)).map_err(at)?;
                     }
                     let settings = serde_json::to_vec(dependent)

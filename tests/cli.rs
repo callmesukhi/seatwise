@@ -9601,7 +9601,7 @@ fn a_dependent_addon_keeps_its_base_out_of_worklists_and_savings() {
 }
 
 #[test]
-fn saved_direct_diagnostics_require_one_profile_and_no_other_comparison() {
+fn saved_directory_diagnostics_require_one_profile_and_no_other_comparison() {
     for args in [
         &[][..],
         &["--all"],
@@ -9611,11 +9611,21 @@ fn saved_direct_diagnostics_require_one_profile_and_no_other_comparison() {
         &["desk", "--entra-groups", "map.toml", "report.json"],
         &["desk", "--csv", "pending.csv"],
     ] {
-        let mut command = vec!["app", "ownership", "--saved-direct"];
-        command.extend_from_slice(args);
-        let output = seatwise(&command);
-        assert_eq!(output.status.code(), Some(2), "{command:?}");
+        for saved in ["--saved-direct", "--saved-groups"] {
+            let mut command = vec!["app", "ownership", saved];
+            command.extend_from_slice(args);
+            let output = seatwise(&command);
+            assert_eq!(output.status.code(), Some(2), "{command:?}");
+        }
     }
+    let both = seatwise(&[
+        "app",
+        "ownership",
+        "art",
+        "--saved-direct",
+        "--saved-groups",
+    ]);
+    assert_eq!(both.status.code(), Some(2));
 }
 
 #[test]
