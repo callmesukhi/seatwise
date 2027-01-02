@@ -1,4 +1,4 @@
-//! Bind the checked reference independently of a replacement connector's output.
+//! Bind a reference for upgrades or the entire comparison for exact replay.
 
 use std::collections::BTreeMap;
 
@@ -67,8 +67,40 @@ impl ConnectorReplay {
     }
 }
 
+/// A frozen comparison, including the candidate and the observed result.
+/// A reproduced difference is still a difference; check `replay.comparison.matches()`.
+#[derive(Debug)]
+pub struct ConnectorEvidence {
+    /// The reference pin, candidate digest and normalized comparison.
+    pub replay: ConnectorReplay,
+    /// Included for both reader formats, even when every date is unknown.
+    pub reader_coverage: Option<ReaderCoverage>,
+    /// SHA-256 of the reference pin, candidate digest and aggregate findings.
+    pub comparison_pin: String,
+    /// Whether this comparison reproduced a separately supplied pin.
+    pub comparison_checked: bool,
+}
+
+impl ConnectorEvidence {
+    /// The opt-in `connector_comparison` v4 JSON, including applicable reader counts.
+    pub fn json(&self) -> Value {
+        let mut result = self.replay.json();
+        result["version"] = json!(4);
+        result["comparison_pin"] = json!(self.comparison_pin);
+        result["comparison_checked"] = json!(self.comparison_checked);
+        if let Some(coverage) = self.reader_coverage {
+            result["reader_coverage"] = json!(coverage);
+        }
+        result
+    }
+}
+
 fn digest(bytes: &[u8]) -> String {
     crate::hex_digest(Sha256::digest(bytes))
+}
+
+fn invalid_pin(pin: &str) -> bool {
+    pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn directory_digest(files: &BTreeMap<&str, Vec<u8>>) -> Result<String, &'static str> {
@@ -82,6 +114,44 @@ fn directory_digest(files: &BTreeMap<&str, Vec<u8>>) -> Result<String, &'static 
 }
 
 impl ConnectorExports<'_> {
+    pub(crate) fn evidence(
+        &self,
+        profile: &Profile,
+        roster: &[u8],
+        date: Date,
+        expected_reference: Option<&str>,
+        expected_comparison: Option<&str>,
+    ) -> Result<ConnectorEvidence, &'static str> {
+        if expected_comparison.is_some_and(invalid_pin) {
+            return Err("provide the full reviewed comparison SHA-256");
+        }
+        let (replay, reader_coverage) = self.replay(profile, roster, date, expected_reference)?;
+        // Bind findings independently of display flags and capture vs check mode.
+        let mut evidence = json!([
+            "seatwise-connector-comparison-v1",
+            replay.reference_pin,
+            replay.candidate_sha256,
+            replay.comparison.json(),
+            reader_coverage,
+        ]);
+        evidence.sort_all_objects();
+        let comparison_pin = digest(
+            &serde_json::to_vec(&evidence)
+                .map_err(|_| "cannot encode connector comparison evidence")?,
+        );
+        if expected_comparison.is_some_and(|pin| !comparison_pin.eq_ignore_ascii_case(pin)) {
+            return Err(
+                "connector comparison changed; check the original inputs, candidate and findings",
+            );
+        }
+        Ok(ConnectorEvidence {
+            replay,
+            reader_coverage,
+            comparison_pin,
+            comparison_checked: expected_comparison.is_some(),
+        })
+    }
+
     pub(crate) fn compare(
         &self,
         profile: &Profile,
@@ -173,9 +243,7 @@ impl ConnectorExports<'_> {
         if date > crate::people::today() {
             return Err("use a non-future export date");
         }
-        if expected
-            .is_some_and(|pin| pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
+        if expected.is_some_and(invalid_pin) {
             return Err("provide the full reviewed reference SHA-256");
         }
         let (format, period, licenses, reference_sha256, candidate_sha256) = match *self {

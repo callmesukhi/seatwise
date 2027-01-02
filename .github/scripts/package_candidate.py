@@ -949,6 +949,17 @@ def check_evidence(directory, binary, run):
                     "same_date": known - changed, "different_dates": 0, "reference_only": changed,
                     "candidate_only": 0, "both_unknown": len(dates) - known, "protection_changes": 0}}:
                 raise SystemExit(f"Reader date coverage differs from the source assignments for {profile}")
+            code = 3 if changed else 0
+            frozen = json.loads(run(*command, "--show-comparison-pin", expected=code))
+            context = ["seatwise-connector-comparison-v1", frozen["reference_pin"],
+                       hashlib.sha256(saved.read_bytes()).hexdigest(), result, coverage["reader_coverage"]]
+            pin = hashlib.sha256(json.dumps(context, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            if (frozen["comparison_pin"] != pin or frozen["comparison_checked"]
+                    or frozen["reader_coverage"] != coverage["reader_coverage"]):
+                raise SystemExit(f"Incorrect frozen reader findings for {profile}")
+            replay = json.loads(run(*command, "--reader-coverage", "--expect-comparison-pin", pin, expected=code))
+            if replay != dict(frozen, comparison_checked=True):
+                raise SystemExit(f"Could not reproduce reader findings for {profile}")
 
     plans = json.loads(run("app", "plans", "miro", "--json"))
     selected = json.loads(run("app", "plans", "miro", "--plan", "enterprise-flp", "--json"))
@@ -3083,8 +3094,16 @@ def check_connector(directory, run):
         if (baseline["version"] != 2 or baseline["reference_checked"] or not baseline["matches"]
                 or baseline["candidate_sha256"] != hashlib.sha256(candidate.read_bytes()).hexdigest()):
             raise SystemExit("Missing connector reference or incorrect candidate digest")
-        candidate.write_text(reordered.replace(*change), encoding="ascii")
         guard = ("--expect-reference-pin", pin)
+        frozen = json.loads(run(*args, *guard, "--show-comparison-pin"))
+        exact = ("--expect-comparison-pin", frozen["comparison_pin"])
+        if (frozen["version"] != 4 or not frozen["reference_checked"] or frozen["comparison_checked"]
+                or json.loads(run(*args, *exact)) != dict(frozen, reference_checked=False, comparison_checked=True)):
+            raise SystemExit("Could not reproduce the reviewed connector comparison")
+        shutil.copyfile(directory / reference, candidate)
+        if not json.loads(run(*args, *guard))["matches"] or run(*args, *exact, expected=1):
+            raise SystemExit("Reordered evidence must fail only the exact comparison check")
+        candidate.write_text(reordered.replace(*change), encoding="ascii")
         drift = run(*args, *guard, expected=3)
         result = json.loads(drift)
         if (not result["reference_checked"] or result["reference_pin"] != pin

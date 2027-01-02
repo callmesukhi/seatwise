@@ -673,11 +673,17 @@ pub struct CompareConnector {
     )]
     period: Option<u32>,
     /// Show a pin for the reviewed reference, roster, policy and shared evidence.
-    #[arg(long, conflicts_with = "expect_reference_pin")]
+    #[arg(long, conflicts_with_all = ["expect_reference_pin", "show_comparison_pin", "expect_comparison_pin"])]
     show_reference_pin: bool,
     /// Require the original reference pin. Only the candidate may change.
     #[arg(long, value_name = "SHA256")]
     expect_reference_pin: Option<String>,
+    /// Freeze both exports and the findings, including any reader coverage.
+    #[arg(long, conflicts_with = "expect_comparison_pin")]
+    show_comparison_pin: bool,
+    /// Require the exact frozen comparison. Reproduced differences still exit 3.
+    #[arg(long, value_name = "SHA256")]
+    expect_comparison_pin: Option<String>,
     /// Include date coverage and protection differences in JSON for api or native-to-api.
     #[arg(long, requires = "json")]
     reader_coverage: bool,
@@ -687,6 +693,10 @@ pub struct CompareConnector {
 }
 
 impl CompareConnector {
+    fn exact(&self) -> bool {
+        self.show_comparison_pin || self.expect_comparison_pin.is_some()
+    }
+
     fn read_directory(
         path: &Path,
         inputs: &[apps::grants::schema::Input],
@@ -765,14 +775,20 @@ impl CompareConnector {
                 candidate: &candidate,
             }
         };
-        if self.show_reference_pin || self.expect_reference_pin.is_some() {
-            let (replay, coverage) = exports.replay(
+        if self.exact() || self.show_reference_pin || self.expect_reference_pin.is_some() {
+            let evidence = exports.evidence(
                 profile,
                 &roster,
                 self.as_of,
                 self.expect_reference_pin.as_deref(),
+                self.expect_comparison_pin.as_deref(),
             )?;
-            self.display(ui, &replay.comparison, Some(&replay), coverage)
+            self.display(
+                ui,
+                &evidence.replay.comparison,
+                Some(&evidence),
+                evidence.reader_coverage,
+            )
         } else {
             let (comparison, coverage) = exports.compare(profile, &roster, self.as_of)?;
             self.display(ui, &comparison, None, coverage)
@@ -783,13 +799,17 @@ impl CompareConnector {
         &self,
         ui: &mut Terminal<'_>,
         result: &apps::ConnectorComparison,
-        replay: Option<&apps::ConnectorReplay>,
+        evidence: Option<&apps::ConnectorEvidence>,
         coverage: Option<apps::ReaderCoverage>,
     ) -> Result<ExitCode> {
         use apps::ConnectorComparison;
         if self.json {
-            let mut report = replay.map_or_else(|| result.json(), apps::ConnectorReplay::json);
-            if self.reader_coverage {
+            let mut report = match evidence {
+                Some(e) if self.exact() => e.json(),
+                Some(e) => e.replay.json(),
+                None => result.json(),
+            };
+            if self.reader_coverage && !self.exact() {
                 report["version"] = 3.into();
                 report["reader_coverage"] =
                     serde_json::to_value(coverage.ok_or("expected reader coverage")?)?;
@@ -846,19 +866,41 @@ impl CompareConnector {
                     writeln!(ui.out, "Matching blanks do not establish inactivity.")?;
                 }
             }
-            if let Some(replay) = replay {
+            if let Some(evidence) = evidence {
+                let replay = &evidence.replay;
                 let status = if replay.reference_checked {
                     "matched"
+                } else if evidence.comparison_checked {
+                    "within reproduced comparison"
                 } else {
                     "captured, verify separately"
                 };
                 writeln!(ui.out, "Reference pin ({status}): {}", replay.reference_pin)?;
                 writeln!(ui.out, "Candidate SHA-256: {}", replay.candidate_sha256)?;
+                if self.exact() {
+                    let status = if evidence.comparison_checked {
+                        "reproduced"
+                    } else {
+                        "captured, verify separately"
+                    };
+                    writeln!(
+                        ui.out,
+                        "Comparison pin ({status}): {}",
+                        evidence.comparison_pin
+                    )?;
+                }
             }
-            writeln!(
-                ui.out,
-                "Compared normalized evidence only. No files or licenses changed."
-            )?;
+            if self.exact() {
+                writeln!(
+                    ui.out,
+                    "The comparison pin covers both exports and the findings. No files or licenses changed."
+                )?;
+            } else {
+                writeln!(
+                    ui.out,
+                    "Compared normalized evidence only. No files or licenses changed."
+                )?;
+            }
             if self.format == apps::collector::UPGRADE {
                 writeln!(
                     ui.out,

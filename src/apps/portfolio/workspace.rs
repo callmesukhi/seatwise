@@ -18,8 +18,8 @@ use crate::apps::collector::Scope;
 use crate::apps::contracts::invoices::Subscription;
 use crate::apps::verification::{ProviderHandoff, Snapshot, snapshot::DirectoryMode};
 use crate::apps::{
-    ConnectorComparison, ConnectorExports, ConnectorInput, ConnectorReplay, Profile,
-    ReaderCoverage, Source, SourceKind,
+    ConnectorComparison, ConnectorEvidence, ConnectorExports, ConnectorInput, ConnectorReplay,
+    Profile, ReaderCoverage, Source, SourceKind,
     evidence::Policy,
     grants::{
         Authorities, DirectComparison, EntraGroupComparison, EntraRoles, Grants, GroupComparison,
@@ -651,6 +651,29 @@ impl<'a> Workspace<'a> {
     ) -> Result<(ConnectorReplay, Option<ReaderCoverage>), &'static str> {
         let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
         exports.replay(profile, roster, date, expected_reference)
+    }
+
+    /// Capture or check the exact connector inputs **and** aggregate findings.
+    /// To freeze a new candidate, pass a reviewed reference pin if available and
+    /// `None` for `expected_comparison`. To reproduce it, pass the independently
+    /// retained comparison pin. A match does not authenticate either export.
+    pub fn connector_evidence(
+        &self,
+        key: &str,
+        roster: &[u8],
+        exports: ConnectorExports<'_>,
+        date: Date,
+        expected_reference: Option<&str>,
+        expected_comparison: Option<&str>,
+    ) -> Result<ConnectorEvidence, &'static str> {
+        let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        exports.evidence(
+            profile,
+            roster,
+            date,
+            expected_reference,
+            expected_comparison,
+        )
     }
 
     /// Compare two saved `app fetch` CSVs from the same snapshot and original

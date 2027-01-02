@@ -103,7 +103,7 @@ const EVIDENCE: &[Task] = &[
     (
         "31",
         "Compare connector outputs",
-        "Collector, native report or saved API results (:pin or :check)",
+        "Collector, native report or saved API results (:pin or :check; :freeze or :replay for exact comparisons)",
     ),
     (
         "30",
@@ -506,26 +506,40 @@ fn comparison(
     }
     let mut show_reference_pin = false;
     let mut expect_reference_pin = None;
+    let mut show_comparison_pin = false;
+    let mut expect_comparison_pin = None;
     let format = loop {
-        let pinned = show_reference_pin || expect_reference_pin.is_some();
+        let pinned = show_reference_pin
+            || expect_reference_pin.is_some()
+            || show_comparison_pin
+            || expect_comparison_pin.is_some();
         let choice = ui.prompt(if pinned {
             "Source number (Enter to cancel):"
         } else {
-            "Source number, :pin to capture a reference pin, :check to require one (Enter to cancel):"
+            "Reference only: :pin to capture, :check to verify.\nBoth exports and findings: :freeze to capture, :replay to verify.\nSource number or command (Enter to cancel):"
         })?;
         if choice.is_empty() {
             return Ok(None);
         }
-        if !pinned && choice == ":pin" {
-            show_reference_pin = true;
+        if !pinned && matches!(choice.as_str(), ":pin" | ":freeze") {
+            show_reference_pin = choice == ":pin";
+            show_comparison_pin = choice == ":freeze";
             continue;
         }
-        if !pinned && choice == ":check" {
-            let pin = ui.prompt("Previously reviewed reference SHA-256 (Enter to cancel):")?;
+        if !pinned && matches!(choice.as_str(), ":check" | ":replay") {
+            let pin = ui.prompt(if choice == ":check" {
+                "Previously reviewed reference SHA-256 (Enter to cancel):"
+            } else {
+                "Previously reviewed comparison SHA-256 (Enter to cancel):"
+            })?;
             if pin.is_empty() {
                 return Ok(None);
             }
-            expect_reference_pin = Some(pin);
+            if choice == ":check" {
+                expect_reference_pin = Some(pin);
+            } else {
+                expect_comparison_pin = Some(pin);
+            }
             continue;
         }
         if let Some(&(format, _)) = choice
@@ -675,6 +689,8 @@ fn comparison(
         candidate,
         show_reference_pin,
         expect_reference_pin,
+        show_comparison_pin,
+        expect_comparison_pin,
         reader_coverage: false,
         json: false,
     }))
@@ -1582,7 +1598,15 @@ mod tests {
         assert!(capture.unwrap().show_reference_pin);
         let pin = "a".repeat(64);
         let (check, _) = choose(workshop, &format!(":check\n{pin}\n:pin\n99\n{files}"));
-        assert_eq!(check.unwrap().expect_reference_pin, Some(pin));
+        assert_eq!(check.unwrap().expect_reference_pin.as_ref(), Some(&pin));
+        let (freeze, _) = choose(workshop, &format!(":freeze\n0\n{files}"));
+        assert!(freeze.unwrap().show_comparison_pin);
+        let (replay, _) = choose(workshop, &format!(":replay\n{pin}\n:pin\n99\n{files}"));
+        let replay = replay.unwrap();
+        assert_eq!(replay.expect_comparison_pin, Some(pin));
+        assert!(!replay.show_reference_pin && replay.expect_reference_pin.is_none());
+        assert!(choose(workshop, ":replay\n\n").0.is_none());
+        assert!(choose(workshop, ":freeze\n\n").0.is_none());
         assert!(choose(workshop, ":check\n\n").0.is_none());
         assert!(choose(workshop, ":pin\n\n").0.is_none());
         assert!(screen.contains("last_export") && !screen.contains("demo-team"));

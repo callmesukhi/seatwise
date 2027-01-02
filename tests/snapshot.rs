@@ -2168,6 +2168,55 @@ fn connector_replay_binds_frozen_evidence_and_policy_not_the_candidate_or_paths(
 }
 
 #[test]
+fn frozen_connector_evidence_requires_the_same_candidate_and_comparison_context() {
+    use seatwise::apps::{ConnectorExports, portfolio::Workspace};
+
+    let settings = include_str!("../examples/connector.toml");
+    let roster = include_bytes!("../examples/connector.roster.csv");
+    let legacy = include_bytes!("../examples/connector.signals.csv");
+    let bound = include_str!("../examples/connector.signals-v2.csv");
+    let check = |settings: &str, data: &str, reference: Option<&str>, expected: Option<&str>| {
+        Workspace::from_files([("seatwise.d/workshop.toml", settings.as_bytes())])
+            .unwrap()
+            .connector_evidence(
+                "workshop",
+                roster,
+                ConnectorExports::Files {
+                    format: "signals-v1-to-v2",
+                    period: Some(120),
+                    licenses: None,
+                    reference: legacy,
+                    candidate: data.as_bytes(),
+                },
+                "2026-01-31".parse().unwrap(),
+                reference,
+                expected,
+            )
+    };
+    let frozen = check(settings, bound, None, None).unwrap();
+    let pin = Some(frozen.comparison_pin.as_str());
+    let reference = Some(frozen.replay.reference_pin.as_str());
+    let relocated = settings.replace("joined.csv", "archived.csv");
+    let repeated = check(&relocated, bound, reference, pin).unwrap();
+    assert!(repeated.comparison_checked && repeated.replay.reference_checked);
+    assert!(repeated.replay.comparison.matches());
+    assert_eq!(repeated.json()["comparison_pin"], frozen.comparison_pin);
+    let reformatted = bound.trim_end();
+    assert_ne!(bound, reformatted);
+    assert!(
+        check(settings, reformatted, reference, None)
+            .unwrap()
+            .replay
+            .comparison
+            .matches()
+    );
+    assert!(check(settings, reformatted, reference, pin).is_err());
+    let changed = settings.replace("days = 90", "days = 100");
+    assert!(check(&changed, bound, None, pin).is_err());
+    assert!(check(settings, bound, pin, pin).is_err());
+}
+
+#[test]
 fn collector_upgrade_compares_all_dates_but_never_relaxes_a_reviewed_mapping() {
     use seatwise::apps::{ConnectorComparison, collector, portfolio::Workspace};
 

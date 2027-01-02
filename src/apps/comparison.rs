@@ -13,7 +13,7 @@ use super::{
 use grants::{Grants, schema};
 
 mod replay;
-pub use replay::{ConnectorExports, ConnectorReplay};
+pub use replay::{ConnectorEvidence, ConnectorExports, ConnectorReplay};
 
 /// Reader-supplied activity dates by assignment, including protected tiers.
 /// The first five counts partition the roster. Protection differences overlap.

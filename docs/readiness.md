@@ -26,6 +26,8 @@ Before replacing a collector or assignment connector, [replay a frozen snapshot]
 
 Keep the [reference pin](applications.md#pin-a-connector-reference) outside the candidate's workspace. Replacing both exports or relaxing the common protection policy must fail a pinned replay. Retain the candidate digest, exact build revision and scope of the exercise. Synthetic matches do not certify tenant access, coverage or permissions.
 
+[Freeze a comparison](applications.md#reproduce-a-reviewed-comparison) with **31** and `:freeze`. Reorder only candidate rows: `:check` with the reference pin should allow the change, while `:replay` with the comparison pin must refuse it. Restore the candidate and repeat. Also freeze a known difference and confirm exact replay still flags the difference.
+
 For [saved reader comparisons](applications.md#compare-saved-reader-output), use the same original roster and two independent `app fetch` CSVs from one frozen source. Change only a protected user's date and expect exit 3 with one difference. Change an original roster field in **both** outputs and expect exit 1 without a result. Neither operation should prompt for credentials. Confirm vendor coverage separately.
 
 For [native report comparisons](applications.md#compare-a-vendor-report-with-a-saved-reader), start with the native roster. Check a changed protected Slack owner date and an Outreach UTC date that crosses midnight. Reject incomplete pages, unknown Copilot cancellation status and supplemental Workspace events instead of silently ignoring them. Two blank observations are still insufficient evidence: confirm `--json --reader-coverage` counts them as `both_unknown`, not `same_date`. Blank only the reader's date and check for a `reference_only` difference.

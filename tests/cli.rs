@@ -4295,6 +4295,47 @@ fn connector_comparison_is_private_and_distinguishes_drift_from_invalid_inputs()
         expected["period"] = serde_json::json!((!options.is_empty()).then_some(120));
         expected["candidate_sha256"] = sha256(original.as_bytes()).into();
         assert_eq!(captured, expected);
+        let frozen = pinned(&["--expect-reference-pin", pin, "--show-comparison-pin"]);
+        assert!(frozen.status.success(), "{}", text(&frozen.stderr));
+        let mut exact: serde_json::Value = serde_json::from_slice(&frozen.stdout).unwrap();
+        let comparison_pin = exact["comparison_pin"].as_str().unwrap().to_owned();
+        assert_eq!(exact["version"], 4);
+        assert_eq!(exact["comparison_checked"], false);
+        assert_eq!(exact["reference_checked"], true);
+        assert!(exact.get("reader_coverage").is_none());
+        let guard = ["--expect-comparison-pin", comparison_pin.as_str()];
+        let repeated = pinned(&guard);
+        assert!(repeated.status.success(), "{}", text(&repeated.stderr));
+        exact["comparison_checked"] = true.into();
+        exact["reference_checked"] = false.into();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&repeated.stdout).unwrap(),
+            exact
+        );
+        for flag in ["--show-comparison-pin", "--show-reference-pin"] {
+            assert_eq!(pinned(&[flag, guard[0], guard[1]]).status.code(), Some(2));
+        }
+        for wrong in [
+            pin,
+            "incomplete",
+            captured["candidate_sha256"].as_str().unwrap(),
+        ] {
+            let refused = pinned(&[guard[0], wrong]);
+            assert_eq!(refused.status.code(), Some(1));
+            assert!(refused.stdout.is_empty() && !text(&refused.stderr).contains(wrong));
+        }
+        // A change in row order is fine for upgrades but not for exact reproduction.
+        let mut lines = original.lines();
+        let reordered = format!(
+            "{}\n{}\n",
+            lines.next().unwrap(),
+            lines.rev().collect::<Vec<_>>().join("\n")
+        );
+        fs::write(dir.0.join("candidate.csv"), reordered).unwrap();
+        assert!(pinned(&["--expect-reference-pin", pin]).status.success());
+        let refused = pinned(&guard);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(refused.stdout.is_empty() && !text(&refused.stderr).contains(&comparison_pin));
         assert_eq!(
             pinned(&["--show-reference-pin", "--expect-reference-pin", pin])
                 .status
@@ -4321,6 +4362,18 @@ fn connector_comparison_is_private_and_distinguishes_drift_from_invalid_inputs()
         assert_eq!(result["assignments"], 4);
         let checked = pinned(&["--expect-reference-pin", &pin.to_uppercase()]);
         assert_eq!(checked.status.code(), Some(3), "{}", text(&checked.stderr));
+        assert_eq!(pinned(&guard).status.code(), Some(1));
+        let different = pinned(&["--show-comparison-pin"]);
+        assert_eq!(different.status.code(), Some(3));
+        let report: serde_json::Value = serde_json::from_slice(&different.stdout).unwrap();
+        let repeated = pinned(&[
+            guard[0],
+            &report["comparison_pin"].as_str().unwrap().to_uppercase(),
+        ]);
+        assert_eq!(repeated.status.code(), Some(3));
+        let reproduced: serde_json::Value = serde_json::from_slice(&repeated.stdout).unwrap();
+        assert_eq!(reproduced["comparison_checked"], true);
+        assert_eq!(reproduced["matches"], false);
         expected["reference_checked"] = true.into();
         expected["matches"] = false.into();
         expected[field] = 1.into();
@@ -4509,6 +4562,15 @@ fn saved_reader_comparison_finds_evidence_drift_hidden_by_equal_audit_totals() {
     );
     let covered = compare("candidate.csv", &["--json", "--reader-coverage"]);
     assert!(covered.status.success());
+    let frozen = compare("candidate.csv", &["--json", "--show-comparison-pin"]);
+    let evidence: serde_json::Value = serde_json::from_slice(&frozen.stdout).unwrap();
+    assert_eq!(evidence["reader_coverage"]["both_unknown"], 1);
+    let pin = evidence["comparison_pin"].as_str().unwrap();
+    let repeated = compare("candidate.csv", &["--expect-comparison-pin", pin]);
+    assert!(repeated.status.success());
+    let output = text(&repeated.stdout);
+    assert!(output.contains("Comparison pin (reproduced)") && output.contains("1 unknown on both"));
+    assert!(!output.contains("jo@example.com"));
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&covered.stdout).unwrap(),
         serde_json::json!({
@@ -4686,27 +4748,27 @@ fn directory_connector_uses_only_explicit_complete_export_folders() {
         lee@example.com,pro,2025-01-01,true,idp,d1,2025-03-01\n",
     )
     .unwrap();
-    let compare = |candidate| {
-        run_in(
-            &dir.0,
-            &[
-                "app",
-                "compare-connector",
-                "ops",
-                "--format",
-                "directory",
-                "--as-of",
-                "2026-01-31",
-                "--roster",
-                "roster.csv",
-                "--reference",
-                "reference",
-                "--candidate",
-                candidate,
-                "--json",
-            ],
-        )
+    let with_options = |candidate, options: &[&str]| {
+        let mut args = vec![
+            "app",
+            "compare-connector",
+            "ops",
+            "--format",
+            "directory",
+            "--as-of",
+            "2026-01-31",
+            "--roster",
+            "roster.csv",
+            "--reference",
+            "reference",
+            "--candidate",
+            candidate,
+            "--json",
+        ];
+        args.extend_from_slice(options);
+        run_in(&dir.0, &args)
     };
+    let compare = |candidate| with_options(candidate, &[]);
     let assignments = "as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
         2026-01-31,idp,engineering,okta,group,custom,ops,pro\n";
     for folder in ["reference", "candidate"] {
@@ -4724,6 +4786,22 @@ fn directory_connector_uses_only_explicit_complete_export_folders() {
     assert!(result.status.success(), "{}", text(&result.stderr));
     assert_eq!(compare("./reference").status.code(), Some(1));
     let candidate = dir.0.join("candidate");
+    let capture = with_options("candidate", &["--show-comparison-pin"]);
+    let frozen: serde_json::Value = serde_json::from_slice(&capture.stdout).unwrap();
+    let guard = [
+        "--expect-comparison-pin",
+        frozen["comparison_pin"].as_str().unwrap(),
+    ];
+    assert!(with_options("candidate", &guard).status.success());
+    fs::write(
+        candidate.join("assignments.csv"),
+        assignments.replace('\n', "\r\n"),
+    )
+    .unwrap();
+    assert!(compare("candidate").status.success());
+    let blocked = with_options("candidate", &guard);
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(blocked.stdout.is_empty());
     fs::write(
         candidate.join("assignments.csv"),
         format!("{assignments}2026-01-31,idp,engineering,okta,group,gong,sales,paid\n"),

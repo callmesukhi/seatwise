@@ -15,7 +15,8 @@ pub mod capacity;
 pub mod collector;
 mod comparison;
 pub use comparison::{
-    ConnectorComparison, ConnectorExports, ConnectorInput, ConnectorReplay, ReaderCoverage,
+    ConnectorComparison, ConnectorEvidence, ConnectorExports, ConnectorInput, ConnectorReplay,
+    ReaderCoverage,
 };
 pub mod contracts;
 pub mod evidence;

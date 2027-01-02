@@ -131,6 +131,8 @@ Before switching readers, [compare two saved `app fetch` outputs](docs/applicati
 
 Matching files can both lack activity dates. Check the [date counts](docs/applications.md#distinguish-agreement-from-missing-dates) in the terminal or use `--json --reader-coverage` for either comparison.
 
+Use a [reference pin](docs/applications.md#pin-a-connector-reference) to evaluate a replacement connector. To [reproduce the exact exports and findings](docs/applications.md#reproduce-a-reviewed-comparison), choose **31** and `:freeze`, then `:replay` with the separately retained comparison pin.
+
 For repeat comparisons, [pin the reviewed reference](docs/applications.md#pin-a-connector-reference) with `--show-reference-pin`, then require it with `--expect-reference-pin SHA256`. This catches changes to the common roster or policy even when both outputs still match.
 
 To [stop conflicting data before use](docs/applications.md#require-a-report-during-collection), add `--require-report FILE --period DAYS` to `app fetch` for those sources. Start with `--check-only` to validate both files offline.

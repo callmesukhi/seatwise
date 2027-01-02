@@ -2388,6 +2388,23 @@ Both flags request `connector_comparison` JSON v2 with `--json`. It adds `seatwi
 
 A malformed or mismatched pin stops with exit **1** and no comparison or replacement pin. Candidate differences still return **3**. A matching pin proves neither source authenticity nor vendor certification.
 
+### Reproduce a reviewed comparison
+
+Use a **reference pin** to try a new connector. Use a **comparison pin** to reproduce a particular run, including the candidate. For example, reordering candidate rows can preserve every activity date. That should pass the reference check but fail exact replay.
+
+```sh
+seatwise app compare-connector workshop --format signals-v1 --period 120 \
+  --as-of 2026-01-31 --roster examples/connector.roster.csv \
+  --reference examples/connector.signals.csv --candidate candidate.signals.csv \
+  --show-comparison-pin --json
+```
+
+If you have a reviewed reference pin, also pass `--expect-reference-pin SHA256` so you don't freeze the wrong baseline. Review the evidence, then keep `comparison_pin` in separate trusted storage with the build revision. To repeat the check, replace `--show-comparison-pin` with `--expect-comparison-pin SHA256` using that **comparison** pin. In **31**, use `:freeze` to capture or `:replay` to verify it. No files are saved.
+
+The pin covers everything in the reference pin, the candidate's exact bytes (every named layout for directory grants), the normalized findings and any reader date and protection counts. Moving files is fine; changing line endings is not. A mismatch stops with exit **1** and no result. Don't automatically replace the pin.
+
+`connector_comparison` JSON v4 includes the v2 fields, `comparison_pin`, `comparison_checked` and, for reader comparisons, [coverage](#distinguish-agreement-from-missing-dates) even without `--reader-coverage`. Each `*_checked` flag indicates that its corresponding `--expect-*` value was supplied and matched. **Reproduced does not mean equivalent**: a reviewed difference still returns `matches: false` and exit **3**. A reproduced match returns exit **0**. Neither outcome establishes vendor coverage or authorizes changes.
+
 ### Compare saved reader output
 
 Use **31 > Saved app fetch CSVs** when `app check PROFILE` offers an optional API reader. This compares two saved inventories offline. It doesn't read credentials, contact the vendor or require a fresh delivery. Use the **original roster before enrichment** and the actual UTC snapshot date, not the date you're running the comparison.
@@ -2423,7 +2440,7 @@ seatwise app compare-connector boards --format api --as-of 2026-01-31 \
 
 `protection_changes` is a separate, overlapping count. A date difference and a protection change on one assignment count only once toward `changed_assignments`. Missing dates on both sides alone do not change `matches` or the exit code. These counts describe only the compared signal, not independent roster activity or the completeness of vendor reporting.
 
-Without `--reader-coverage`, JSON remains v1 or v2. In v3, [reference pins and candidate digests](#pin-a-connector-reference) are still included only when requested. The additional counts don't change the pin.
+Outside [exact replay](#reproduce-a-reviewed-comparison), JSON remains v1 or v2 without `--reader-coverage`. In v3, [reference pins and candidate digests](#pin-a-connector-reference) are still included only when requested. The additional counts don't change the reference pin.
 
 ### Compare a vendor report with a saved reader
 
