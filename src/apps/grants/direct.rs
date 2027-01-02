@@ -181,20 +181,23 @@ pub(super) fn records<T>(pages: Vec<Page<T>>, total: usize) -> Option<impl Itera
 }
 
 impl Grants {
-    pub(super) fn direct_users(
+    pub(super) fn directory_users(
         &self,
         scope: Scope<'_>,
         inventory: impl Read,
         policy: &Policy,
         date: Date,
-        owner: Owner,
+        route: (Owner, GrantKind),
         authority: &str,
     ) -> Result<Vec<(Finding, &Subject)>, &'static str> {
-        let invalid = match owner {
-            Owner::Entra => {
+        let invalid = match route {
+            (Owner::Entra, GrantKind::Group) => {
+                "reconcile one dedicated Entra group per person, including protected users"
+            }
+            (Owner::Entra, GrantKind::Direct) => {
                 "reconcile one direct Entra directory assignment per person, including protected users"
             }
-            Owner::Okta => {
+            (Owner::Okta, GrantKind::Direct) => {
                 "reconcile one direct Okta directory assignment per person, including protected users"
             }
             _ => return Err("unsupported direct assignment comparison"),
@@ -209,7 +212,7 @@ impl Grants {
             let Some(("directory", subject)) = self.bound_grant(&row) else {
                 return Err(invalid);
             };
-            if row.corroborated_route() != Some((owner, GrantKind::Direct))
+            if row.corroborated_route() != Some(route)
                 || subject.authority_id != authority
                 || !valid_user_id(&subject.grant_id)
             {

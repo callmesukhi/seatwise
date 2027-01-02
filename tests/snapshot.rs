@@ -6,6 +6,74 @@ use seatwise::apps::portfolio::decisions::{Decision, DecisionSheet};
 use seatwise::apps::verification::{Coverage, Snapshot};
 
 #[test]
+fn entra_group_export_matches_two_pages_by_object_id_instead_of_roster_order() {
+    use seatwise::apps::portfolio::Workspace;
+
+    let profile = b"version=1\napplication='custom'\nworkspace='studio'\naccount='studio1'\n\
+        csv='people.csv'\nas_of='2026-12-20'\ngrants={assignments='groups.csv',memberships='members.csv'}\n\
+        [policy]\nowner='entra'\nlicenses.pro.inactive='review'";
+    let people = b"account,user_id,email,license,assigned_on,protected,authority_id,directory_user_id,last_active\n\
+        studio1,u1,rae@example.org,pro,2025-01-01,true,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb,\n\
+        studio1,u2,jo@example.org,pro,2025-01-01,false,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,cccccccc-cccc-cccc-cccc-cccccccccccc,2026-12-01\n";
+    let groups = b"as_of,authority_id,grant_id,owner,kind,application,workspace,license\n\
+        2026-12-20,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee,entra,group,custom,studio,pro\n";
+    let members = b"as_of,authority_id,grant_id,user_id,email,inherited\n\
+        2026-12-20,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb,rae@example.org,false\n\
+        2026-12-20,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee,cccccccc-cccc-cccc-cccc-cccccccccccc,jo@example.org,false\n";
+    let host = Workspace::from_files([
+        ("seatwise.d/studio.toml", profile.as_slice()),
+        ("people.csv", people.as_slice()),
+        ("groups.csv", groups.as_slice()),
+        ("members.csv", members.as_slice()),
+    ])
+    .unwrap();
+    let map = b"version=1\napplication='custom'\nworkspace='studio'\naccount='studio1'\n\
+        tenant_id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'\nservice_principal_id='dddddddd-dddd-dddd-dddd-dddddddddddd'\n\
+        roles.pro={id='11111111-1111-1111-1111-111111111111',value='Studio.Pro'}";
+    let report = r##"{
+        "kind":"entra_groups","version":1,
+        "roles":{"kind":"entra_app_roles","version":1,"as_of":"2026-12-20","complete":true,"total":1,
+            "tenant_id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "service_principal":{"id":"dddddddd-dddd-dddd-dddd-dddddddddddd","servicePrincipalType":"Application",
+                "accountEnabled":true,"appRoleAssignmentRequired":true,
+                "appRoles":[{"id":"11111111-1111-1111-1111-111111111111","value":"Studio.Pro","isEnabled":true,"allowedMemberTypes":["User"]}]},
+            "pages":[{"has_more":false,"value":[{"id":"role1","principalType":"Group","principalId":"eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee","resourceId":"dddddddd-dddd-dddd-dddd-dddddddddddd","appRoleId":"11111111-1111-1111-1111-111111111111","deletedDateTime":null}]}]},
+        "groups":[{
+            "properties":{"id":"eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee","securityEnabled":true,"mailEnabled":false,
+                "groupTypes":[],"assignedLicenses":[],"isAssignableToRole":null,"isManagementRestricted":false,
+                "visibility":"Private","onPremisesSyncEnabled":null,"onPremisesSecurityIdentifier":null,
+                "membershipRule":null,"membershipRuleProcessingState":null},
+            "appRoleAssignments":[{"id":"role1","principalType":"Group","principalId":"eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee","resourceId":"dddddddd-dddd-dddd-dddd-dddddddddddd","appRoleId":"11111111-1111-1111-1111-111111111111","deletedDateTime":null}],
+            "memberOf":[],"dedicated":true,"service_principals_checked":true,"complete":true,"total":2,
+            "pages":[{"has_more":true,"value":[{"@odata.type":"#microsoft.graph.user","id":"cccccccc-cccc-cccc-cccc-cccccccccccc"}]},
+                     {"has_more":false,"value":[{"@odata.type":"#microsoft.graph.user","id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}]}]
+        }]
+    }"##;
+    let check = |data: &str| {
+        host.compare_entra_groups(
+            "studio",
+            "2026-12-20".parse().unwrap(),
+            map,
+            data.as_bytes(),
+        )
+    };
+    let counts = check(report).unwrap();
+    assert!(counts.reconciled());
+    assert_eq!(counts.matched, 2);
+    let changed = report.replace(
+        "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        "ffffffff-ffff-ffff-ffff-ffffffffffff",
+    );
+    let counts = check(&changed).unwrap();
+    assert!(!counts.reconciled());
+    assert_eq!(
+        (counts.matched, counts.missing, counts.unexpected),
+        (1, 1, 1)
+    );
+    assert!(check(&report.replace("\"has_more\":true", "\"has_more\":false")).is_err());
+}
+
+#[test]
 fn capacity_history_binds_both_credit_readings_to_the_same_pool() {
     use seatwise::apps::capacity::{Batch, Movement};
 

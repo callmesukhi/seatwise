@@ -30,6 +30,7 @@ pub mod config;
 mod directory;
 #[cfg(feature = "cli")]
 mod entra;
+mod entra_group;
 #[cfg(feature = "cli")]
 mod figma;
 #[cfg(feature = "cli")]

@@ -10,7 +10,7 @@ mod snapshots;
 
 pub(crate) use direct::DirectCheck;
 pub use direct::DirectComparison;
-pub use entra::EntraRoles;
+pub use entra::{EntraGroupComparison, EntraRoles};
 pub use okta::OktaUsers;
 pub(crate) use snapshots::Authorities;
 use snapshots::Records;

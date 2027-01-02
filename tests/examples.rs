@@ -9426,6 +9426,7 @@ fn external_collector_v1_keeps_authority_and_costs_bound_to_the_roster() {
 const GROUP_EXAMPLE: &str = "### Verify a directory group downgrade";
 const DIRECT_EXAMPLE: &str = "### Verify a direct IdP downgrade";
 const ENTRA_EXAMPLE: &str = "### Compare direct Entra app roles";
+const ENTRA_GROUPS: &str = "### Compare Entra assignment groups";
 const OKTA_EXAMPLE: &str = "### Compare direct Okta app users";
 
 fn group_csvs() -> [&'static str; 5] {
@@ -9480,6 +9481,190 @@ fn entra_comparison(
         map.as_bytes(),
         export.as_bytes(),
     )
+}
+
+fn compare_entra_groups(
+    report: &str,
+    assignments: &str,
+    memberships: &str,
+) -> Result<seatwise::apps::grants::EntraGroupComparison, &'static str> {
+    let [people, _, _] = directory_csvs(ENTRA_EXAMPLE);
+    let host = workspace(&[
+        (
+            "seatwise.d/art.toml",
+            documented_block(ENTRA_EXAMPLE, "```toml"),
+        ),
+        ("art.csv", people),
+        ("art-roles.csv", assignments),
+        ("art-members.csv", memberships),
+    ])
+    .unwrap();
+    host.compare_entra_groups(
+        "art",
+        jiff::civil::date(2026, 12, 20),
+        documented_block("Save `art-map.toml`", "```toml").as_bytes(),
+        report.as_bytes(),
+    )
+}
+
+#[test]
+fn entra_groups_check_protected_members_roles_and_empty_groups_independently() {
+    use serde_json::{Value, json};
+    let [assignments, memberships] = directory_csvs(ENTRA_GROUPS);
+    let mut graph: Value = serde_json::from_str(documented_block(ENTRA_GROUPS, "```json")).unwrap();
+    let compare =
+        |data: &Value| compare_entra_groups(&data.to_string(), assignments, memberships).unwrap();
+    graph["groups"][1]["pages"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"value":[], "has_more":true}));
+    let counts = compare(&graph);
+    assert!(counts.reconciled());
+    assert_eq!(counts.matched, 2);
+    let mut changed = graph.clone();
+    let role = graph["roles"]["service_principal"]["appRoles"][0]["id"].clone();
+    changed["roles"]["pages"][0]["value"][0]["appRoleId"] = role.clone();
+    changed["groups"][1]["appRoleAssignments"][0]["appRoleId"] = role;
+    let counts = compare(&changed);
+    assert!(!counts.reconciled());
+    assert_eq!((counts.matched, counts.different_role), (1, 1));
+
+    let mut moved = graph.clone();
+    let member = moved["groups"][1]["pages"][1]["value"][0].take();
+    moved["groups"][1]["pages"][1]["value"] = json!([]);
+    moved["groups"][1]["total"] = json!(0);
+    assert_eq!(compare(&moved).missing, 1);
+    moved["groups"][0]["pages"][0]["value"]
+        .as_array_mut()
+        .unwrap()
+        .push(member);
+    moved["groups"][0]["total"] = json!(2);
+    let counts = compare(&moved);
+    assert_eq!(
+        (
+            counts.matched,
+            counts.different_group,
+            counts.different_role
+        ),
+        (1, 1, 0)
+    );
+    moved["groups"][0]["pages"][0]["value"][1]["id"] =
+        json!("99999999-9999-9999-9999-999999999999");
+    let counts = compare(&moved);
+    assert_eq!(
+        (counts.matched, counts.missing, counts.unexpected),
+        (1, 1, 1)
+    );
+    moved["groups"].as_array_mut().unwrap().pop();
+    moved["roles"]["pages"][0]["value"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    moved["roles"]["total"] = json!(1);
+    assert_eq!(compare(&moved).missing_groups, 1);
+
+    let mut extra = graph["groups"][0].clone();
+    let id = json!("77777777-7777-7777-7777-777777777777");
+    extra["properties"]["id"] = id.clone();
+    extra["appRoleAssignments"][0]["principalId"] = id;
+    extra["appRoleAssignments"][0]["id"] = json!("other-assignment");
+    extra["total"] = json!(0);
+    extra["pages"][0]["value"] = json!([]);
+    graph["roles"]["pages"][0]["value"]
+        .as_array_mut()
+        .unwrap()
+        .push(extra["appRoleAssignments"][0].clone());
+    graph["roles"]["total"] = json!(3);
+    graph["groups"].as_array_mut().unwrap().push(extra);
+    let counts = compare(&graph);
+    assert_eq!((counts.matched, counts.unexpected_groups), (2, 1));
+    assert!(!counts.reconciled());
+}
+
+#[test]
+fn entra_groups_reject_shared_indirect_incomplete_and_contradictory_evidence() {
+    use serde_json::{Value, json};
+    let [assignments, memberships] = directory_csvs(ENTRA_GROUPS);
+    let export = documented_block(ENTRA_GROUPS, "```json");
+    let graph: Value = serde_json::from_str(export).unwrap();
+    let group = &graph["groups"][0];
+    let grant = &group["appRoleAssignments"][0];
+    for (pointer, bad) in [
+        ("/roles/complete", json!(false)),
+        ("/roles/total", json!(1)),
+        ("/roles/as_of", json!("2026-12-19")),
+        ("/roles/pages/0/value/1/principalType", json!("User")),
+        ("/groups", json!([group])),
+        ("/groups/1", group.clone()),
+        ("/groups/0/complete", json!(false)),
+        ("/groups/0/service_principals_checked", json!(false)),
+        ("/groups/0/dedicated", json!(false)),
+        ("/groups/0/memberOf", json!([{"id":"parent"}])),
+        ("/groups/0/properties/assignedLicenses", json!([{}])),
+        (
+            "/groups/0/properties/groupTypes",
+            json!(["DynamicMembership"]),
+        ),
+        ("/groups/0/properties/isAssignableToRole", json!(true)),
+        ("/groups/0/properties/onPremisesSyncEnabled", json!(false)),
+        ("/groups/0/properties/visibility", json!("HiddenMembership")),
+        ("/groups/0/appRoleAssignments", json!([grant, grant])),
+        ("/groups/0/appRoleAssignments/0/id", json!("changed")),
+        (
+            "/groups/0/appRoleAssignments/0/appRoleId",
+            graph["groups"][1]["appRoleAssignments"][0]["appRoleId"].clone(),
+        ),
+        ("/groups/0/total", json!(0)),
+        ("/groups/0/pages/0/has_more", json!(true)),
+        (
+            "/groups/0/pages/0/value/0/@odata.type",
+            json!("#microsoft.graph.group"),
+        ),
+        (
+            "/groups/0/pages/0/value/0/id",
+            group["properties"]["id"].clone(),
+        ),
+        (
+            "/groups/0/pages/0/value/0",
+            graph["groups"][1]["pages"][0]["value"][0].clone(),
+        ),
+        (
+            "/groups/0/pages/0/value/0",
+            json!([
+                "#microsoft.graph.user",
+                "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+            ]),
+        ),
+    ] {
+        let mut altered = graph.clone();
+        *altered.pointer_mut(pointer).unwrap() = bad;
+        assert!(
+            compare_entra_groups(&altered.to_string(), assignments, memberships).is_err(),
+            "{pointer}"
+        );
+    }
+    for altered in [
+        export.replace(
+            "\"dedicated\":true",
+            "\"dedicated\":false,\"dedicated\":true",
+        ),
+        export.replace("\"visibility\":null,", ""),
+        export.replace(
+            "\"visibility\":null",
+            "\"visibility\":null,\"unknown\":null",
+        ),
+    ] {
+        assert!(compare_entra_groups(&altered, assignments, memberships).is_err());
+    }
+    let [_, direct, users] = directory_csvs(ENTRA_EXAMPLE);
+    assert!(compare_entra_groups(export, direct, users).is_err());
+    assert!(
+        compare_entra_groups(export, assignments, &memberships.replace(",false", ",true")).is_err()
+    );
+    let shared = format!(
+        "{assignments}2026-12-20,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee,entra,group,custom,other,pro\n"
+    );
+    assert!(compare_entra_groups(export, &shared, memberships).is_err());
 }
 
 #[test]

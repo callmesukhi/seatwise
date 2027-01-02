@@ -756,6 +756,82 @@ Unreconciled CSVs, inconsistent page markers or totals, a disabled or optional-a
 
 Seatwise cannot detect omissions shared by all exports. Agreement does not establish effective access, a paid license, permission to change a grant or support for an in-place role change. This report cannot replace independent before or after observations.
 
+### Compare Entra assignment groups
+
+For enterprise apps where one static security group grants each tier, check the directory CSVs against an independent Graph export. This is **not** the direct user check, a Microsoft 365 SKU check or a Figma workflow. [Group-based app assignment](https://learn.microsoft.com/entra/identity/enterprise-apps/assign-user-or-group-access-portal) requires Entra ID P1 or P2. Only direct user members inherit the role, not users in nested groups.
+
+In a separate example workspace reuse **only** `seatwise.d/art.toml`, `art.csv` and `art-map.toml` from [the direct example](#compare-direct-entra-app-roles). Do not configure `direct_check`. Supply these `art-roles.csv` and `art-members.csv` files instead. The grant ID is now the **group object ID**, not the role or assignment ID. Use lowercase GUIDs, one group per tier and one group per person. Include protected users and all dependencies.
+
+```csv
+as_of,authority_id,grant_id,owner,kind,application,workspace,license
+2026-12-20,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee,entra,group,custom,art,pro
+2026-12-20,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,ffffffff-ffff-ffff-ffff-ffffffffffff,entra,group,custom,art,basic
+```
+
+```csv
+as_of,authority_id,grant_id,user_id,email,inherited
+2026-12-20,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb,lea@example.com,false
+2026-12-20,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,ffffffff-ffff-ffff-ffff-ffffffffffff,cccccccc-cccc-cccc-cccc-cccccccccccc,ira@example.com,false
+```
+
+Collect the following independently in the same tenant and UTC day. Have an authorized directory owner supply the evidence; Seatwise needs no credentials. Use approved read access only. Graph v1.0 lists `Directory.Read.All` for group app role assignments, a broad permission. Check delegated role requirements separately. Follow every page, including empty pages. Never filter away an unsupported member, assignment or dependency.
+
+1. In `roles`, use the same counted `entra_app_roles` layout as above, but require **only** `Group` principals in the application's incoming assignments. Include **every** assigned group, even if empty.
+2. For each group, select the [group properties](https://learn.microsoft.com/graph/api/resources/group?view=graph-rest-1.0) below explicitly. Preserve nulls. Flatten all pages of [appRoleAssignments](https://learn.microsoft.com/graph/api/group-list-approleassignments?view=graph-rest-1.0) and [memberOf](https://learn.microsoft.com/graph/api/group-list-memberof?view=graph-rest-1.0) separately. The group must have exactly the incoming grant and no parent. Do not copy the incoming grant into the outgoing list. Check dynamic rules referencing this group, provisioning, external automation and other uses separately. Set `dedicated` only after ruling out shared use.
+3. Record counted [direct members](https://learn.microsoft.com/graph/api/group-list-members?view=graph-rest-1.0) with `@odata.type` and `id`. **Graph v1.0 `/members` can omit service principals.** Independently check for them using a complete additional source before setting `service_principals_checked`. A truncated expansion or user-only query is not enough. Stop if coverage is uncertain. Set `complete` only after checking all pages, totals, dependencies and visibility.
+
+Save the minimized Seatwise `entra_groups` v1 envelope as `art-groups.json` (16 MiB maximum):
+
+```json
+{
+  "kind":"entra_groups","version":1,
+  "roles":{
+    "kind":"entra_app_roles","version":1,"as_of":"2026-12-20",
+    "tenant_id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","complete":true,"total":2,
+    "service_principal":{
+      "id":"dddddddd-dddd-dddd-dddd-dddddddddddd","servicePrincipalType":"Application",
+      "accountEnabled":true,"appRoleAssignmentRequired":true,
+      "appRoles":[
+        {"id":"11111111-1111-1111-1111-111111111111","value":"Studio.Pro","isEnabled":true,"allowedMemberTypes":["User"]},
+        {"id":"22222222-2222-2222-2222-222222222222","value":"Studio.Basic","isEnabled":true,"allowedMemberTypes":["User"]}
+      ]
+    },
+    "pages":[{"has_more":false,"value":[
+      {"id":"link-B","principalType":"Group","principalId":"ffffffff-ffff-ffff-ffff-ffffffffffff","resourceId":"dddddddd-dddd-dddd-dddd-dddddddddddd","appRoleId":"22222222-2222-2222-2222-222222222222","deletedDateTime":null},
+      {"id":"link-A","principalType":"Group","principalId":"eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee","resourceId":"dddddddd-dddd-dddd-dddd-dddddddddddd","appRoleId":"11111111-1111-1111-1111-111111111111","deletedDateTime":null}
+    ]}]
+  },
+  "groups":[
+    {
+      "properties":{
+        "id":"eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee","securityEnabled":true,"mailEnabled":false,
+        "groupTypes":[],"assignedLicenses":[],"isAssignableToRole":false,"isManagementRestricted":null,
+        "visibility":null,"onPremisesSyncEnabled":null,"onPremisesSecurityIdentifier":null,
+        "membershipRule":null,"membershipRuleProcessingState":null
+      },
+      "appRoleAssignments":[{"id":"link-A","principalType":"Group","principalId":"eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee","resourceId":"dddddddd-dddd-dddd-dddd-dddddddddddd","appRoleId":"11111111-1111-1111-1111-111111111111","deletedDateTime":null}],
+      "memberOf":[],"dedicated":true,"service_principals_checked":true,"complete":true,"total":1,
+      "pages":[{"has_more":false,"value":[{"@odata.type":"#microsoft.graph.user","id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}]}]
+    },
+    {
+      "properties":{
+        "id":"ffffffff-ffff-ffff-ffff-ffffffffffff","securityEnabled":true,"mailEnabled":false,
+        "groupTypes":[],"assignedLicenses":[],"isAssignableToRole":false,"isManagementRestricted":null,
+        "visibility":null,"onPremisesSyncEnabled":null,"onPremisesSecurityIdentifier":null,
+        "membershipRule":null,"membershipRuleProcessingState":null
+      },
+      "appRoleAssignments":[{"id":"link-B","principalType":"Group","principalId":"ffffffff-ffff-ffff-ffff-ffffffffffff","resourceId":"dddddddd-dddd-dddd-dddd-dddddddddddd","appRoleId":"22222222-2222-2222-2222-222222222222","deletedDateTime":null}],
+      "memberOf":[],"dedicated":true,"service_principals_checked":true,"complete":true,"total":1,
+      "pages":[{"has_more":false,"value":[{"@odata.type":"#microsoft.graph.user","id":"cccccccc-cccc-cccc-cccc-cccccccccccc"}]}]
+    }
+  ]
+}
+```
+
+Run `seatwise app ownership art --entra-groups art-map.toml art-groups.json --json` or choose **20**, then `:entra-groups`. The example matches both users. `entra_group_comparison` v1 counts each user once: `matched`, `different_group` (even if the role also changed), `different_role`, `missing` or `unexpected`. `missing_groups` and `unexpected_groups` count group IDs separately, including empty groups. Missing and unexpected are relative to the directory CSVs.
+
+Exit 3 means valid evidence disagrees. Wait for replication and reconcile before proceeding. Invalid evidence, mixed assignments, inconsistent grant directions, nested, dynamic, synced or shared groups and overlapping users fail without a summary (exit 1). This optional comparison checks supplied files only. It cannot authenticate an export, prove isolation or effective access, detect a replaced assignment with the same group and role in both Graph views, or approve a change. It does not run automatically in audits or replace independent before and after observations.
+
 ### Compare direct Okta app users
 
 An application roster and a directory export can agree on the person and license even when Okta links that person to a different account in the application. Check this offline for a mapped subscription with one direct, synchronized app assignment per person and one string profile attribute that determines the tier. Confirm that mapping with the application owner. Do not use this for SSO-only assignments, groups, Figma or Microsoft 365 licensing.

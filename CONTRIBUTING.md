@@ -184,6 +184,8 @@ Use `workspace.ownership(today)?` to [compare every saved mapped subscription](d
 
 For a separate [direct Entra role check](docs/applications.md#compare-direct-entra-app-roles), call `grants.compare_entra_roles(scope, inventory, &policy, date, map_toml, report_json)?` on the complete `Grants::from_directory` result. Confirm the UTC export day, tenant and service principal independently. Inspect `EntraRoles::reconciled()` before using the counts. A role match does not establish in-place support.
 
+For [Entra assignment groups](docs/applications.md#compare-entra-assignment-groups), use `grants.compare_entra_groups` with the same arguments or `Workspace::compare_entra_groups(key, today, map_toml, report_json)`. Check `EntraGroupComparison::reconciled()`. Inspect both directions of the grant and verify complete, direct member coverage independently, including service principals. A dedicated-group declaration is not proof of isolation.
+
 For [direct Okta app users](docs/applications.md#compare-direct-okta-app-users), use `grants.compare_okta_users` with the same argument order and inspect `OktaUsers::reconciled()`. Confirm the org, app, attribute and day independently. Compare `externalId` with the application account, not the directory principal. The app user endpoint does not corroborate a separate grant ID.
 
 Prefer `workspace.compare_entra_roles(key, today, map_toml, report_json)?` or `workspace.compare_okta_users(key, today, map_toml, report_json)?` for saved profiles. Pass the actual UTC day, all profiles and all grant exports. Like the CLI, these methods check other sources for conflicting or omitted authorities without reading unrelated inventories. A fixed CSV can be historical; an inbox needs a delivery from today or yesterday.

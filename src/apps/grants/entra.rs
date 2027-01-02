@@ -1,4 +1,7 @@
-//! Compare direct Entra grants with independently collected Graph v1.0 app roles.
+//! Compare Entra grants with independently collected Graph v1.0 app roles.
+
+mod groups;
+pub use groups::EntraGroupComparison;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -6,7 +9,7 @@ use std::io::Read;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use super::{Grants, Owner, Policy, Scope, direct, distinct_ids};
+use super::{GrantKind, Grants, Owner, Policy, Scope, direct, distinct_ids};
 use crate::config::ObjectId;
 use crate::user::lowercase_uuid;
 
@@ -93,7 +96,7 @@ struct Definition {
     allowed_member_types: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Assignment {
     id: String,
@@ -132,15 +135,18 @@ impl EntraRoles {
 }
 
 impl Export {
+    fn named(raw: &serde_json::Value) -> bool {
+        raw["service_principal"]["appRoles"]
+            .as_array()
+            .is_some_and(|roles| roles.iter().all(|role| role.is_object()))
+            && direct::named_pages(raw)
+    }
+
     fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
         // Reject positional records at every level, then check duplicate fields
         // against the original bytes, not a reserialized JSON object.
         let raw: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
-        if !raw["service_principal"]["appRoles"]
-            .as_array()
-            .is_some_and(|roles| roles.iter().all(|role| role.is_object()))
-            || !direct::named_pages(&raw)
-        {
+        if !Self::named(&raw) {
             return Err(INVALID);
         }
         drop(raw);
@@ -151,6 +157,7 @@ impl Export {
         self,
         mapping: &Mapping,
         date: Date,
+        principal_type: &str,
     ) -> Result<BTreeMap<String, Assignment>, &'static str> {
         let resource = self.service_principal;
         if self.kind != "entra_app_roles"
@@ -194,7 +201,7 @@ impl Export {
         }
         let mut observed = BTreeMap::new();
         for grant in direct::records(self.pages, self.total).ok_or(INVALID)? {
-            if grant.principal_type != "User"
+            if grant.principal_type != principal_type
                 || grant.resource_id != resource.id
                 || grant.principal_id == resource.id
                 || grant.principal_id == self.tenant_id
@@ -204,7 +211,7 @@ impl Export {
                     .is_some()
             {
                 return Err(
-                    "expected unique direct user grants for the mapped enterprise application",
+                    "expected one grant per principal of the selected type for the mapped enterprise application",
                 );
             }
         }
@@ -233,15 +240,15 @@ impl Grants {
             return Err("maximum Entra role map 1 MiB and report 16 MiB");
         }
         let mapping = Mapping::parse(mapping_toml, scope, policy)?;
-        let rows = self.direct_users(
+        let rows = self.directory_users(
             scope,
             inventory,
             policy,
             date,
-            Owner::Entra,
+            (Owner::Entra, GrantKind::Direct),
             mapping.tenant_id.as_str(),
         )?;
-        let mut observed = Export::parse(report_json)?.assignments(&mapping, date)?;
+        let mut observed = Export::parse(report_json)?.assignments(&mapping, date, "User")?;
         let mut result = EntraRoles::default();
         for (row, subject) in rows {
             if !lowercase_uuid(&subject.user_id)

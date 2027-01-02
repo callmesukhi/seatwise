@@ -7,15 +7,15 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use jiff::civil::Date;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::{Profile, ROOT, Result, Terminal, path, profile_keys};
 use crate::apps::evidence::Owner;
-pub(super) use crate::apps::grants::DirectComparison as Comparison;
 use crate::apps::grants::{
-    Authorities, GrantRecord, Grants, Ownership, OwnershipRecords, Source, schema,
+    Authorities, DirectComparison, EntraGroupComparison, EntraRoles, GrantRecord, Grants,
+    OktaUsers, Ownership, OwnershipRecords, Source, schema,
 };
 use crate::apps::portfolio::document::ReviewId;
 
@@ -89,7 +89,25 @@ pub(super) enum Check<'a> {
     Owners(bool),
     SavedDirect,
     Entra(&'a Path, &'a Path),
+    EntraGroups(&'a Path, &'a Path),
     Okta(&'a Path, &'a Path),
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(super) enum Comparison {
+    Entra(EntraRoles),
+    EntraGroups(EntraGroupComparison),
+    Okta(OktaUsers),
+}
+
+impl From<DirectComparison> for Comparison {
+    fn from(value: DirectComparison) -> Self {
+        match value {
+            DirectComparison::Entra(c) => Self::Entra(c),
+            DirectComparison::Okta(c) => Self::Okta(c),
+        }
+    }
 }
 
 impl Comparison {
@@ -100,10 +118,22 @@ impl Comparison {
         date: Date,
         json: bool,
     ) -> Result<ExitCode> {
-        let reconciled = self.reconciled();
-        let (kind, label) = match self {
-            Self::Entra(_) => ("entra_role_comparison", "Direct Entra app roles"),
-            Self::Okta(_) => ("okta_user_comparison", "Direct Okta app users"),
+        let (kind, label, reconciled) = match self {
+            Self::Entra(c) => (
+                "entra_role_comparison",
+                "Direct Entra app roles",
+                c.reconciled(),
+            ),
+            Self::EntraGroups(c) => (
+                "entra_group_comparison",
+                "Entra group assignments",
+                c.reconciled(),
+            ),
+            Self::Okta(c) => (
+                "okta_user_comparison",
+                "Direct Okta app users",
+                c.reconciled(),
+            ),
         };
         if json {
             let report = json!({
@@ -124,6 +154,17 @@ impl Comparison {
                     "{} matched | {} replaced | {} different role | {} missing from Graph | {} unexpected in Graph",
                     c.matched, c.replaced, c.different_role, c.missing, c.unexpected
                 )?,
+                Self::EntraGroups(c) => writeln!(
+                    ui.out,
+                    "{} matched | {} different group | {} different role | {} missing users | {} unexpected users | {} missing groups | {} unexpected groups",
+                    c.matched,
+                    c.different_group,
+                    c.different_role,
+                    c.missing,
+                    c.unexpected,
+                    c.missing_groups,
+                    c.unexpected_groups
+                )?,
                 Self::Okta(c) => writeln!(
                     ui.out,
                     "{} matched | {} different account | {} different tier | {} missing from Okta | {} unexpected in Okta",
@@ -132,6 +173,7 @@ impl Comparison {
             }
             let (delay, comparison) = match self {
                 Self::Entra(_) => ("replication", "Role comparison"),
+                Self::EntraGroups(_) => ("replication", "Group and role comparison"),
                 Self::Okta(_) => ("synchronization", "Account and tier comparison"),
             };
             if !reconciled {

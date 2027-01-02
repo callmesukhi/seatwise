@@ -7,7 +7,7 @@ use jiff::civil::Date;
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
-use super::{Grants, Owner, Policy, Scope, direct, distinct_ids};
+use super::{GrantKind, Grants, Owner, Policy, Scope, direct, distinct_ids};
 use crate::config::{valid_okta_domain, valid_okta_id};
 
 const INVALID: &str =
@@ -206,7 +206,14 @@ impl Grants {
             return Err("maximum Okta profile map 1 MiB and report 16 MiB");
         }
         let map = Mapping::parse(mapping_toml, scope, policy)?;
-        let rows = self.direct_users(scope, inventory, policy, date, Owner::Okta, &map.domain)?;
+        let rows = self.directory_users(
+            scope,
+            inventory,
+            policy,
+            date,
+            (Owner::Okta, GrantKind::Direct),
+            &map.domain,
+        )?;
         let mut observed = Export::users(report_json, &map, date)?;
         let mut result = OktaUsers::default();
         for (row, subject) in rows {

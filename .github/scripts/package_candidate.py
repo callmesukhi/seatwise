@@ -278,6 +278,38 @@ def check_entra_roles(directory, run, guide):
     (directory / "seatwise.d/art.toml").unlink()
 
 
+def check_entra_groups(directory, run, guide):
+    write_direct_example(directory, guide, "Entra app roles", "art", "art-roles.csv", "art-graph.json")
+    example = guide.split("### Compare Entra assignment groups\n", 1)[1].split("\n### ", 1)[0]
+    roles, members = (part.split("```", 1)[0] for part in example.split("```csv\n")[1:])
+    (directory / "art-roles.csv").write_text(roles, encoding="ascii")
+    (directory / "art-members.csv").write_text(members, encoding="ascii")
+    report = directory / "art-groups.json"
+    report.write_text(example.split("```json\n", 1)[1].split("```", 1)[0], encoding="ascii")
+    args = ("app", "ownership", "art", "--entra-groups", "art-map.toml", report.name, "--json")
+    expected = {"matched": 2, "different_group": 0, "different_role": 0, "missing": 0,
+                "unexpected": 0, "missing_groups": 0, "unexpected_groups": 0}
+    output = run(*args)
+    result = json.loads(output)
+    if result["kind"] != "entra_group_comparison" or not result["reconciled"] or result["counts"] != expected:
+        raise SystemExit("Expected two independently matched Entra group members")
+    run("app", "ownership", "art", "--entra-roles", "art-map.toml", "art-graph.json", expected=1)
+    data = json.loads(report.read_bytes())
+    first, second = (group["pages"][0]["value"][0] for group in data["groups"])
+    first["id"], second["id"] = second["id"], first["id"]
+    report.write_bytes(json.dumps(data).encode("ascii"))
+    drift = run(*args, expected=3)
+    if json.loads(drift)["counts"] != dict(expected, matched=0, different_group=2):
+        raise SystemExit("Missed swapped Entra group members")
+    if any(private in output + drift for private in ("@", "art42", "link-B", "cccccccc-", "eeeeeeee-", "Studio.")):
+        raise SystemExit("Private Entra group evidence in aggregate output")
+    grants = data["groups"][0]["appRoleAssignments"]
+    grants.append(dict(grants[0], id="other", resourceId="99999999-9999-9999-9999-999999999999"))
+    report.write_bytes(json.dumps(data).encode("ascii"))
+    run(*args, expected=1)
+    (directory / "seatwise.d/art.toml").unlink()
+
+
 def check_okta_users(directory, run, guide):
     write_direct_example(directory, guide, "Okta app users", "desk", "desk-grants.csv", "desk-users.json")
     args = ("app", "ownership", "desk", "--okta-users", "desk-map.toml", "desk-users.json", "--json")
@@ -664,6 +696,7 @@ def check_evidence(directory, binary, run):
     check_directory_groups(directory, run, guide)
     check_directory_direct(directory, run, guide)
     check_entra_roles(directory, run, guide)
+    check_entra_groups(directory, run, guide)
     check_okta_users(directory, run, guide)
     schema = json.loads(run("app", "grant-formats", "--json"))
     if schema["format"] != "grants-v1" or "attribute" not in schema["flat_routes"]["okta"]:

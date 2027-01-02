@@ -9608,6 +9608,7 @@ fn saved_direct_diagnostics_require_one_profile_and_no_other_comparison() {
         &["desk", "--show-records"],
         &["desk", "--okta-users", "map.toml", "report.json"],
         &["desk", "--entra-roles", "map.toml", "report.json"],
+        &["desk", "--entra-groups", "map.toml", "report.json"],
         &["desk", "--csv", "pending.csv"],
     ] {
         let mut command = vec!["app", "ownership", "--saved-direct"];

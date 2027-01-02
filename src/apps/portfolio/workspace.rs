@@ -19,7 +19,9 @@ use crate::apps::contracts::invoices::Subscription;
 use crate::apps::{
     ConnectorComparison, ConnectorInput, Profile, Source, SourceKind,
     evidence::Policy,
-    grants::{Authorities, DirectComparison, EntraRoles, Grants, OktaUsers, schema},
+    grants::{
+        Authorities, DirectComparison, EntraGroupComparison, EntraRoles, Grants, OktaUsers, schema,
+    },
     valid_key,
 };
 use crate::people::{InventoryWindow, delivery_date, fresh_export, parse_export_date};
@@ -148,7 +150,7 @@ pub struct Workspace<'a> {
     profiles: Bindings,
 }
 
-struct DirectInputs<'a> {
+struct DirectoryInputs<'a> {
     profile: &'a Profile,
     inventory: &'a [u8],
     policy: &'a Policy,
@@ -281,9 +283,33 @@ impl<'a> Workspace<'a> {
         mapping_toml: &[u8],
         report_json: &[u8],
     ) -> Result<EntraRoles, &'static str> {
-        let inputs = self.direct_inputs(key, today)?;
+        let inputs = self.directory_inputs(key, today)?;
         inputs.profile.check_direct_map(mapping_toml)?;
         inputs.grants.compare_entra_roles(
+            inputs.profile.scope(),
+            inputs.inventory,
+            inputs.policy,
+            inputs.grants.date,
+            mapping_toml,
+            report_json,
+        )
+    }
+
+    /// Check [Entra group assignments](Grants::compare_entra_groups) and direct
+    /// members. The same scope and freshness rules as [`Self::compare_entra_roles`]
+    /// apply. A group report cannot replace a required personal assignment check.
+    pub fn compare_entra_groups(
+        &self,
+        key: &str,
+        today: Date,
+        mapping_toml: &[u8],
+        report_json: &[u8],
+    ) -> Result<EntraGroupComparison, &'static str> {
+        let inputs = self.directory_inputs(key, today)?;
+        if inputs.profile.direct_check.is_some() {
+            return Err("a group comparison cannot replace direct_check");
+        }
+        inputs.grants.compare_entra_groups(
             inputs.profile.scope(),
             inputs.inventory,
             inputs.policy,
@@ -302,7 +328,7 @@ impl<'a> Workspace<'a> {
         mapping_toml: &[u8],
         report_json: &[u8],
     ) -> Result<OktaUsers, &'static str> {
-        let inputs = self.direct_inputs(key, today)?;
+        let inputs = self.directory_inputs(key, today)?;
         inputs.profile.check_direct_map(mapping_toml)?;
         inputs.grants.compare_okta_users(
             inputs.profile.scope(),
@@ -322,13 +348,17 @@ impl<'a> Workspace<'a> {
         key: &str,
         today: Date,
     ) -> Result<DirectComparison, &'static str> {
-        let inputs = self.direct_inputs(key, today)?;
+        let inputs = self.directory_inputs(key, today)?;
         inputs
             .profile
             .compare_saved_direct(&inputs.grants, inputs.inventory, |path, _| self.file(path))
     }
 
-    fn direct_inputs(&self, key: &str, today: Date) -> Result<DirectInputs<'_>, &'static str> {
+    fn directory_inputs(
+        &self,
+        key: &str,
+        today: Date,
+    ) -> Result<DirectoryInputs<'_>, &'static str> {
         let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
         let policy = profile
             .policy
@@ -351,7 +381,7 @@ impl<'a> Workspace<'a> {
             index.record(&other.read_export(None, |path| self.file(path))?);
         }
         index.check(scope, Some(&grants))?;
-        Ok(DirectInputs {
+        Ok(DirectoryInputs {
             profile,
             inventory,
             policy,

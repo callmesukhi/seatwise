@@ -240,6 +240,10 @@ pub enum AppCommand {
         #[arg(long, num_args = 2, value_names = ["MAP_TOML", "REPORT_JSON"], action = clap::ArgAction::Set,
             requires = "profile", conflicts_with_all = ["all", "show_records"])]
         entra_roles: Vec<PathBuf>,
+        /// Cross-check static Entra assignment groups, their app roles and all direct members.
+        #[arg(long, num_args = 2, value_names = ["MAP_TOML", "REPORT_JSON"], action = clap::ArgAction::Set,
+            requires = "profile", conflicts_with_all = ["all", "show_records", "entra_roles", "okta_users", "saved_direct"])]
+        entra_groups: Vec<PathBuf>,
         /// Cross-check direct Okta users, linked app accounts and one mapped profile attribute.
         #[arg(long, num_args = 2, value_names = ["MAP_TOML", "REPORT_JSON"], action = clap::ArgAction::Set,
             requires = "profile", conflicts_with_all = ["all", "show_records", "entra_roles"])]
@@ -2476,22 +2480,34 @@ pub(super) fn run(ui: &mut Terminal<'_>, config: &Path, menu: &AppMenu) -> Resul
             json,
             show_records,
             entra_roles,
+            entra_groups,
             okta_users,
             saved_direct,
             all,
         }) => {
             if let Some(key) = profile {
-                let check = match (entra_roles.as_slice(), okta_users.as_slice()) {
-                    ([], []) if *saved_direct => grants::Check::SavedDirect,
-                    ([], []) => grants::Check::Owners(*show_records),
-                    ([map, report], []) => grants::Check::Entra(map, report),
-                    ([], [map, report]) => grants::Check::Okta(map, report),
+                let check = match (
+                    entra_roles.as_slice(),
+                    entra_groups.as_slice(),
+                    okta_users.as_slice(),
+                    saved_direct,
+                ) {
+                    ([], [], [], true) => grants::Check::SavedDirect,
+                    ([], [], [], false) => grants::Check::Owners(*show_records),
+                    ([map, report], [], [], false) => grants::Check::Entra(map, report),
+                    ([], [map, report], [], false) => grants::Check::EntraGroups(map, report),
+                    ([], [], [map, report], false) => grants::Check::Okta(map, report),
                     _ => return Err("provide one map and one report for a single directory".into()),
                 };
                 return ownership(ui, key, csv.as_deref(), *as_of, *json, check);
             }
-            if !all || *saved_direct || !entra_roles.is_empty() || !okta_users.is_empty() {
-                return Err("choose one profile for direct directory comparisons".into());
+            if !all
+                || *saved_direct
+                || !entra_roles.is_empty()
+                || !entra_groups.is_empty()
+                || !okta_users.is_empty()
+            {
+                return Err("choose one profile for directory comparisons".into());
             }
             if config != Path::new(crate::config::DEFAULT_FILE_NAME) {
                 return Err("portfolio ownership uses each profile's own settings".into());
@@ -3155,7 +3171,7 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
             }
             "16" | "19" => invoices::guided(ui, choice == "19")?,
             "20" => {
-                let key = ui.prompt("Profile with independent grants, * for all, :saved for the required IdP report, :entra or :okta for separate files (Enter to cancel):")?;
+                let key = ui.prompt("Profile with independent grants, * for all, :saved for the required IdP report, :entra, :entra-groups or :okta for separate files (Enter to cancel):")?;
                 if key == ":saved" {
                     let profile =
                         ui.prompt("Profile with a direct IdP check (Enter to cancel):")?;
@@ -3163,8 +3179,15 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                         let _ =
                             ownership(ui, &profile, None, None, false, grants::Check::SavedDirect)?;
                     }
-                } else if matches!(key.as_str(), ":entra" | ":okta") {
-                    let prompts = if key == ":entra" {
+                } else if matches!(key.as_str(), ":entra" | ":entra-groups" | ":okta") {
+                    let prompts = if key == ":entra-groups" {
+                        ui.step("Dedicated static Entra groups only. Include all app assignments and direct members. Enter cancels.")?;
+                        [
+                            "Profile key:",
+                            "Reviewed role map TOML:",
+                            "Complete Entra groups JSON:",
+                        ]
+                    } else if key == ":entra" {
                         ui.step("Direct user grants only. Use saved Graph evidence, not Microsoft 365 licenses. Enter cancels.")?;
                         [
                             "Profile key:",
@@ -3180,10 +3203,11 @@ fn home(ui: &mut Terminal<'_>, config: &Path) -> Result<()> {
                         ]
                     };
                     if let Some([profile, map, report]) = handoff::prompt_artifacts(ui, prompts)? {
-                        let check = if key == ":entra" {
-                            grants::Check::Entra(Path::new(&map), Path::new(&report))
-                        } else {
-                            grants::Check::Okta(Path::new(&map), Path::new(&report))
+                        let (map, report) = (Path::new(&map), Path::new(&report));
+                        let check = match key.as_str() {
+                            ":entra" => grants::Check::Entra(map, report),
+                            ":entra-groups" => grants::Check::EntraGroups(map, report),
+                            _ => grants::Check::Okta(map, report),
                         };
                         let _ = ownership(ui, &profile, None, None, false, check)?;
                     }
@@ -4068,7 +4092,21 @@ fn ownership(
             let counts = profile.compare_saved_direct(&grants, inventory, |path, limit| {
                 exports.dependency(path, Some(limit), None)
             })?;
-            return counts.show(ui, &profile, date, json);
+            return grants::Comparison::from(counts).show(ui, &profile, date, json);
+        }
+        grants::Check::EntraGroups(mapping, report) => {
+            if profile.direct_check.is_some() {
+                return Err("a group comparison cannot replace direct_check".into());
+            }
+            let counts = grants.compare_entra_groups(
+                profile.scope(),
+                inventory,
+                policy,
+                date,
+                &super::managed::read_artifact(mapping, "Entra role map", 1)?,
+                &super::managed::read_artifact(report, "Entra groups", 16)?,
+            )?;
+            return grants::Comparison::EntraGroups(counts).show(ui, &profile, date, json);
         }
         grants::Check::Entra(mapping, report) => {
             let mapping = super::managed::read_artifact(mapping, "Entra role map", 1)?;
