@@ -548,6 +548,12 @@ def check_provider_routing(directory, run, today, saved):
     run(*checked, *proof[2:], expected=2)
     run(*checked, "--before-provider", str(saved.relative_to(directory)), "--before-provider-sha256",
         hashlib.sha256(saved.read_bytes()).hexdigest(), expected=1)
+    changed = json.loads(data)
+    changed["pages"][0]["value"][0]["priority"] = 9
+    fresh.write_bytes(json.dumps(changed).encode("ascii"))
+    run(*checked, *proof[:-1], hashlib.sha256(fresh.read_bytes()).hexdigest(), expected=1)
+    if route.exists():
+        raise SystemExit("A changed Okta priority must block routing even with unchanged members")
     first, second = report["users"]["pages"][0]["value"]
     first["externalId"], second["externalId"] = second["externalId"], first["externalId"]
     fresh.write_bytes(json.dumps(report).encode("ascii"))

@@ -101,18 +101,16 @@ impl ProviderInputs {
                 .ok_or("missing directory grants")?,
             &inventory,
             &report,
-            |check| {
-                if fresh
-                    == check
-                        .report_path(day)?
-                        .canonicalize()
-                        .map_err(|_| "cannot locate the original provider report")?
+            |path, kind| {
+                if matches!(kind, DirectoryFile::Report | DirectoryFile::DatedReport)
+                    && fresh
+                        == path
+                            .canonicalize()
+                            .map_err(|_| "cannot locate the original provider report")?
                 {
                     return Err("collect a separate provider report after snapshot capture");
                 }
-                coverage
-                    .grants
-                    .dependency(&check.map, Some(DirectoryFile::Map), None)
+                coverage.grants.dependency(path, Some(kind), None)
             },
         )?;
         Ok(true)

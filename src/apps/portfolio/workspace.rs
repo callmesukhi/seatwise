@@ -423,6 +423,7 @@ impl<'a> Workspace<'a> {
     /// Prepare private group or direct routing after also checking an independently
     /// pinned Okta or Entra report for everyone. Supply the original guarded
     /// workspace, today's pinned directory snapshot and three fresh exports.
+    /// Provider bindings and app-user statuses must still match the original report.
     /// The routing bytes retain the two-export format for replay. Keep the provider
     /// report and its lowercase SHA-256 separately. No access change is authorized.
     pub fn provider_review(
@@ -447,7 +448,7 @@ impl<'a> Workspace<'a> {
             &inputs.grants,
             inputs.inventory,
             before_provider,
-            |check| self.file(&check.map),
+            |path, _| self.file(path),
         )?;
         Ok(match mode {
             DirectoryMode::Groups => {

@@ -6,6 +6,7 @@ mod provider;
 pub use provider::{ProviderEvidence, ProviderOutcomes};
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,8 @@ use super::{Baseline, Coverage, Snapshot, Status};
 use crate::apps::Profile;
 use crate::apps::evidence::{Action, Finding, Owner};
 use crate::apps::grants::{
-    DirectoryCheck, GrantKind, Grants, distinct_ids, schema::DIRECTORY_OWNERS, valid_user_id,
+    DirectoryFile, GrantKind, Grants, ProviderAssignments, distinct_ids, schema::DIRECTORY_OWNERS,
+    valid_user_id,
 };
 use crate::apps::verification::Assignment;
 use crate::hex_digest;
@@ -40,15 +42,14 @@ impl DirectoryMode {
         grants: &Grants,
         inventory: &[u8],
         report: &[u8],
-        read_map: impl FnOnce(&DirectoryCheck) -> Result<B, &'static str>,
+        read: impl FnMut(&Path, DirectoryFile) -> Result<B, &'static str>,
     ) -> Result<(), &'static str> {
         let check = match self {
             Self::Groups => profile.group_check.as_ref(),
             Self::Direct => profile.direct_check.as_ref(),
         }
         .ok_or("the original review must require the matching group_check or direct_check")?;
-        let map = read_map(check)?;
-        check.check_map(map.as_ref())?;
+        let (map, original) = check.inputs(grants.date, read)?;
         let matches = match self {
             Self::Groups => profile
                 .compare_group_report(grants, inventory, map.as_ref(), report)?
@@ -59,6 +60,20 @@ impl DirectoryMode {
         };
         if !matches {
             return Err("pre-change provider report disagrees with the reviewed assignments");
+        }
+        // The roster cannot express Entra group assignment IDs, Okta priorities
+        // or synchronized app-user statuses. Check the reviewed report too.
+        if !ProviderAssignments::compare_reviewed(
+            grants.date,
+            map.as_ref(),
+            original.as_ref(),
+            report,
+        )?
+        .reconciled()
+        {
+            return Err(
+                "provider bindings or status changed since review; reconcile and audit again",
+            );
         }
         Ok(())
     }

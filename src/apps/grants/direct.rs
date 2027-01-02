@@ -193,7 +193,7 @@ impl DirectoryCheck {
         Ok(())
     }
 
-    fn inputs<B: AsRef<[u8]>>(
+    pub(in crate::apps) fn inputs<B: AsRef<[u8]>>(
         &self,
         day: Date,
         mut read: impl FnMut(&Path, DirectoryFile) -> Result<B, &'static str>,

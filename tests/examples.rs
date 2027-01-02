@@ -11278,16 +11278,29 @@ fn replay_provider_downgrade(okta: bool, groups: bool) {
     };
     let original = adapt(&original.to_string());
     let observed = later(&adapt(&directory.to_string()));
-    let routing = host
-        .provider_review(
+    let route = |fresh: &str| {
+        host.provider_review(
             day,
             &parse(day),
             app.as_bytes(),
             original.as_bytes(),
-            before.as_bytes(),
-            &digest(before),
+            fresh.as_bytes(),
+            &digest(fresh),
         )
-        .unwrap();
+    };
+    if groups || okta {
+        let changed = match (okta, groups) {
+            (true, true) => before.replace("\"priority\":1", "\"priority\":2"),
+            (true, false) => before.replace("PROVISIONED", "ACTIVE"),
+            _ => before.replace("link-A", "new-link"),
+        };
+        assert!(
+            route(&changed)
+                .unwrap_err()
+                .contains("changed since review")
+        );
+    }
+    let routing = route(&format!("{before}\n")).unwrap();
     let review_pin = digest(serde_json::to_vec_pretty(&routing).unwrap());
     let replay = |csv: &str| {
         let snapshot = parse(next);
@@ -11356,6 +11369,12 @@ fn replay_provider_downgrade(okta: bool, groups: bool) {
     let check = |report: &str| run(&actual, before, report, &digest(map));
     let success = check(&after).unwrap();
     assert!(success.exact_match());
+    if okta {
+        // A real post-change transition is not a substitute pre-change report.
+        let updated = after.replace("PROVISIONED", "ACTIVE");
+        assert_ne!(updated, after);
+        assert!(check(&updated).unwrap().exact_match());
+    }
     assert_eq!(
         (
             success.before_provider.matched,

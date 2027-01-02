@@ -1653,7 +1653,7 @@ seatwise app direct-review --worklist queue.json --snapshot direct.json \
   --before-provider fresh.json --before-provider-sha256 PROVIDER_PIN --export direct-review.json
 ```
 
-Seatwise checks the original profile's review ID, including the saved map, report and inventory. It compares the new report (up to 16 MiB) with the original grants and roster, including protected people. A wrong pin, changed original inputs or a disagreement stops the export. Investigate instead of dropping the check. Without the two provider flags, routing does not consult the workspace or check provider reports.
+Seatwise checks the original profile's review ID, including the saved map, report and inventory. It compares the new report (up to 16 MiB) with the original grants and roster, including protected people. It also [compares both provider reports](#compare-independent-provider-reports). A replaced Entra group assignment, changed Okta priority or app-user status transition stops the export even if every membership still matches. JSON formatting and order can differ. Reconcile changes and audit again rather than dropping the check. Without the two provider flags, routing does not consult the workspace or check provider reports.
 
 This is an offline check at export time. Group v2 and direct v1 routing still bind only the snapshot and the two normalized observations. **Replay does not prove the provider check ran.** Keep the provider map, report, their pins and the check result separately for [independent replay](#replay-independent-provider-reports). Verify provenance, collection order and current access yourself. Agreement is not approval or permission to change an assignment.
 

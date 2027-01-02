@@ -75,8 +75,19 @@ impl ProviderReference<'_> {
     /// This neither reconciles the application roster nor authorizes changes.
     pub fn compare(&self, date: Date, candidate: &[u8]) -> Result<ProviderOutcomes, &'static str> {
         self.check_inputs(candidate)?;
-        // Select the parser only from pinned inputs. Both complete reports and the
-        // map still go through the same strict readers used for receipt replay.
+        ProviderAssignments::compare_reviewed(date, self.map, self.reference, candidate)
+    }
+}
+
+impl ProviderAssignments {
+    // The caller has bound both original files to independent pins or the
+    // snapshot's review ID. Never use the candidate to determine their scope.
+    pub(in crate::apps) fn compare_reviewed(
+        date: Date,
+        map: &[u8],
+        reference: &[u8],
+        candidate: &[u8],
+    ) -> Result<ProviderOutcomes, &'static str> {
         #[derive(Deserialize)]
         struct Target {
             application: String,
@@ -89,10 +100,9 @@ impl ProviderReference<'_> {
         struct Header {
             kind: String,
         }
-        let target: Target = toml::from_str(
-            std::str::from_utf8(self.map).map_err(|_| "expected a UTF-8 provider map")?,
-        )
-        .map_err(|_| "check the reviewed provider map")?;
+        let target: Target =
+            toml::from_str(std::str::from_utf8(map).map_err(|_| "expected a UTF-8 provider map")?)
+                .map_err(|_| "check the reviewed provider map")?;
         let scope = Scope {
             application: &target.application,
             workspace: &target.workspace,
@@ -101,7 +111,7 @@ impl ProviderReference<'_> {
         if scope.validate()?.collection == crate::apps::Collection::People {
             return Err("use the native Figma People workflow");
         }
-        let header: Header = serde_json::from_slice(self.reference)
+        let header: Header = serde_json::from_slice(reference)
             .map_err(|_| "expected a provider reference report")?;
         let (owner, groups, authority) = match header.kind.as_str() {
             "entra_app_roles" => (Owner::Entra, false, target.tenant_id),
@@ -111,10 +121,8 @@ impl ProviderReference<'_> {
             _ => return Err("expected a direct or group Entra or Okta report"),
         };
         let authority = authority.ok_or("provider reference and map must agree")?;
-        let read = |report| {
-            ProviderAssignments::read(owner, groups, scope, &authority, date, self.map, report)
-        };
-        let original = read(self.reference)?;
+        let read = |report| Self::read(owner, groups, scope, &authority, date, map, report);
+        let original = read(reference)?;
         if original.users.is_empty() {
             return Err("expected a provider reference with at least one principal");
         }
@@ -154,8 +162,8 @@ pub(in crate::apps) struct Entitlement {
     // Only Okta exposes the downstream account. Its direct app user ID
     // identifies the principal, not an immutable assignment.
     pub application_user: Option<String>,
-    // Both ACTIVE and PROVISIONED are valid. Only a same-input comparison
-    // expects identical status; a later receipt checks effective access separately.
+    // Expect the same status until a change. A later receipt checks effective
+    // access separately and can accept either ACTIVE or PROVISIONED.
     pub okta_status: Option<String>,
     pub grant: Option<String>,
 }
