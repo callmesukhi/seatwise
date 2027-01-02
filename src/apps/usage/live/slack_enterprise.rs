@@ -137,7 +137,7 @@ mod tests {
                 response(200, caller.clone()),
                 response(200, profiles.clone()),
                 response(200, first.clone()),
-                response(200, last),
+                response(200, last.clone()),
             ],
             &requests,
         );
@@ -158,6 +158,47 @@ mod tests {
             .unwrap();
         assert_eq!(rows[0].outcome, Outcome::Keep);
         assert_eq!(rows[0].last_active, Some(date));
+        let profile = crate::apps::Profile::parse(
+            "org-chat",
+            "version=1\napplication='slack'\nworkspace='org-chat'\naccount='E77'\n\
+             [policy]\nplan='enterprise-plus'\ncoverage_days=90\nlicenses.seat.inactive='review'\n\
+             signals=['last_read_or_post','last_other_use']",
+        )
+        .unwrap();
+        let mut report = json!({
+            "enterprise_id":"E77", "as_of":"2026-12-20",
+            "metadata":[profiles], "activity":[first, last]
+        });
+        report["metadata"][0]["cursor"] = json!("");
+        let member = report["metadata"][0]["members"][1].as_object_mut().unwrap();
+        member.remove("department");
+        member.remove("workspaces");
+        for (i, cursor) in ["", "opaque="].into_iter().enumerate() {
+            let page = &mut report["activity"][i];
+            page["cursor"] = json!(cursor);
+            page["members"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("reaction_count");
+        }
+        let compare = |report: &serde_json::Value, period| {
+            profile.compare_reader(
+                ROSTER.as_bytes(),
+                report.to_string().as_bytes(),
+                joined.as_bytes(),
+                date,
+                Some(period),
+            )
+        };
+        assert!(compare(&report, 90).unwrap().matches());
+        assert!(compare(&report, 89).is_err());
+        report["activity"][0]["members"][0]["active_day_count"] = json!(0);
+        assert_eq!(
+            compare(&report, 90).unwrap().json()["changed_assignments"],
+            1
+        );
+        report["activity"][1]["cursor"] = json!("wrong");
+        assert!(compare(&report, 90).is_err());
         assert!(
             scope
                 .evaluate(

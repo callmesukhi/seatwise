@@ -1052,12 +1052,71 @@ fn saved_reader_comparison_binds_both_exports_to_the_original_assignments() {
 }
 
 #[test]
+fn native_to_reader_requires_verified_copilot_logins_and_current_assignments() {
+    use seatwise::apps::{
+        ConnectorComparison, NativeReport, Source, SourceKind, portfolio::Workspace,
+    };
+    let profile = b"version=1\napplication='github-copilot'\nworkspace='dev'\naccount='example'\n\
+        inbox='not-opened'\n[policy]\nplan='business'\ncoverage_days=90\n\
+        signals=['last_copilot_activity','last_active']";
+    let host = Workspace::from_files([("seatwise.d/dev.toml", profile.as_slice())]).unwrap();
+    let sources = host.sources("dev").unwrap();
+    let reference = Source::reader_reference(&sources).unwrap();
+    assert_eq!(
+        reference.kind,
+        SourceKind::Native(NativeReport::GithubCopilot)
+    );
+    let fields = "account,user_id,github_login,pending_cancellation,email,license,assigned_on,protected,last_active";
+    let first = "example,101,sample-jo,false,jo@example.com,copilot,2025-01-01,true,";
+    let second = "example,102,sample-lee,false,lee@example.com,copilot,2026-01-03,false,2026-01-20";
+    let roster = format!("{fields}\n{first}\n{second}\n");
+    let report = "report_time,login,last_authenticated_at,last_activity_at,last_surface_used\n\
+        2026-01-31T10:00:00Z,sample-lee,,2026-01-02T09:00:00Z,IDE\n\
+        2026-01-31T10:00:00Z,SAMPLE-JO,,2026-01-30T00:00:00Z,IDE\n";
+    let saved = format!(
+        "{fields},seatwise_app,seatwise_as_of,last_copilot_activity\n\
+        {second},github-copilot,2026-01-31,\n{first},github-copilot,2026-01-31,2026-01-30\n"
+    );
+    let compare = |input: &str, native: &str, reader: &str| {
+        host.compare_native_to_reader(
+            "dev",
+            input.as_bytes(),
+            native.as_bytes(),
+            reader.as_bytes(),
+            "2026-01-31".parse().unwrap(),
+            90,
+        )
+    };
+    assert!(compare(&roster, report, &saved).unwrap().matches());
+    let drift = saved
+        .replace("2026-01-30", "")
+        .replace("01-03,false", "01-03,true");
+    assert!(matches!(
+        compare(&roster, report, &drift).unwrap(),
+        ConnectorComparison::Report {
+            format: "native-to-api",
+            assignments: 2,
+            changed_assignments: 2
+        }
+    ));
+    for flag in ["true", ""] {
+        let change = |s: &str| s.replace("sample-lee,false", &format!("sample-lee,{flag}"));
+        assert!(compare(&change(&roster), report, &change(&saved)).is_err());
+    }
+    assert!(compare(&roster, &report.replace("SAMPLE-JO", "other"), &saved).is_err());
+    assert!(compare(&roster, report, &saved.replace("sample-jo", "other")).is_err());
+    assert!(compare(&roster, report, &saved.replace("2026-01-20", "")).is_err());
+    assert!(compare(&roster, &saved, &saved).is_err());
+}
+
+#[test]
 fn reader_activity_is_shared_across_tiers_but_local_protections_are_not() {
     use seatwise::apps::portfolio::Workspace;
     let profile =
         b"version=1\napplication='google-workspace'\nworkspace='office'\naccount='C123'\n\
         [policy]\nplan='business-standard'\nsignals=['last_login','last_active']";
     let host = Workspace::from_files([("seatwise.d/office.toml", profile.as_slice())]).unwrap();
+    assert!(seatwise::apps::Source::reader_reference(&host.sources("office").unwrap()).is_none());
     let fields = "user_id,email,account,license,protected,assigned_on,last_active";
     let first = "u1,lee@example.com,C123,base,false,2025-01-01,";
     let second = "u1,lee@example.com,C123,extra,false,2025-02-01,";

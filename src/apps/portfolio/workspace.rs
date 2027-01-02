@@ -444,7 +444,24 @@ impl<'a> Workspace<'a> {
         date: Date,
     ) -> Result<ConnectorComparison, &'static str> {
         let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
-        profile.compare_reader(roster, reference, candidate, date)
+        profile.compare_reader(roster, reference, candidate, date, None)
+    }
+
+    /// Compare an independent native report with a saved `app fetch` CSV for
+    /// the same UTC snapshot. Use [`Source::reader_reference`] to select the
+    /// common roster, report format and coverage period. No vendor requests.
+    /// Excludes Workspace service events and pending GitHub Copilot cancellations.
+    pub fn compare_native_to_reader(
+        &self,
+        key: &str,
+        roster: &[u8],
+        report: &[u8],
+        candidate: &[u8],
+        date: Date,
+        period: u32,
+    ) -> Result<ConnectorComparison, &'static str> {
+        let (profile, _) = self.profiles.get(key).ok_or("unknown profile")?;
+        profile.compare_reader(roster, report, candidate, date, Some(period))
     }
 
     /// Compare a trusted `signals-v1` reference against a `signals-v2` candidate

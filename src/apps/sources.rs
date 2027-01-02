@@ -138,6 +138,28 @@ pub struct Source<'a> {
     pub history: ActivityHistory,
 }
 
+impl Source<'_> {
+    /// Native reference for a saved reader comparison, given one profile's
+    /// complete sources. Use this source's roster for both collections.
+    pub fn reader_reference(sources: &[Self]) -> Option<&Self> {
+        let reader = sources.iter().find(|s| s.kind == SourceKind::Api)?;
+        sources.iter().find(|s| {
+            matches!(
+                s.kind,
+                SourceKind::Native(
+                    NativeReport::Outreach
+                        | NativeReport::SlackActivity
+                        | NativeReport::GoogleWorkspace
+                        | NativeReport::GithubCopilot
+                )
+            ) && s.supplied.len() == 1
+                && s.supplied == reader.supplied
+                && s.history == reader.history
+                && s.roster_activity == reader.roster_activity
+        })
+    }
+}
+
 impl Adapter<'_> {
     pub(crate) fn evidence_date(&self) -> EvidenceDate {
         match self {

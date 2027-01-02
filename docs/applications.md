@@ -1743,6 +1743,7 @@ For a rehearsal, copy each reference to the corresponding candidate path and reo
 
 - **Reports:** use `signals-v1`, `signals-v2` or a native file format listed by `app check PROFILE`, its original roster and `--period` as for `app import`. Each output goes through the same checked import. Both v2 reports must match the current specification. `changed_assignments` counts roster rows with any difference in the resulting fields, including blanks and protected users. Native fields and extra users ignored by that importer are **not** compared.
 - **Saved reader output:** use [`api`](#compare-saved-reader-output) for two completed `app fetch` inventories. Omit `--period` and `--licenses`.
+- **Vendor report and saved reader output:** use [`native-to-api`](#compare-a-vendor-report-with-a-saved-reader) with the original report as the reference, the saved `app fetch` CSV as the candidate and `--period` for the report.
 - **Microsoft 365 E3/E5:** use `microsoft-licenses` for two licensing JSONs. To compare two [Graph activity CSVs](#join-microsoft-365-service-activity) instead, use `microsoft-usage` and `--licenses` with one common licensing JSON.
 - **Bound grants:** omit `--period`. Supply two complete `grants-v1` `bound-flat` exports, a profile with an account and a roster with stable application IDs.
 - **Directory grants:** omit `--period`. For a profile configured with [directory exports](#nested-directory-groups), supply two separate folders and a trusted inventory with `authority_id` and `directory_user_id`. Each folder must contain exactly `assignments.csv` and `memberships.csv`, plus `group-links.csv` if configured and `flat.csv` or `bound-flat.csv` if a [second source](#mixed-assignment-sources) is configured. These are the layout keys from `app check PROFILE`, not the paths saved in the profile. Don't include access checks, observations, subfolders, links or other files. Limit each folder to 64 MiB total.
@@ -1769,6 +1770,29 @@ seatwise app compare-connector boards --format api --as-of 2026-01-31 \
 For example, a protected Miro member's `last_miro_activity` moving from January 30 to January 27 can leave both audits at one keep. The comparison still exits **3** with `changed_assignments: 1`. A blank means unknown and differs from a known date. A reader adding protection also counts, at most once per assignment even if the date changed too.
 
 Use the same application, account, profile and frozen vendor evidence. Check the workspace independently: reader files carry the account, application and date but no workspace key. Both files must preserve the original roster columns in order, then append `seatwise_app`, `seatwise_as_of` and the reader's activity column. CSV quoting, line endings and row order can differ. Seatwise matches by `user_id` and license and checks every original field after roster trimming. A reader may add protection only where that adapter allows it. Dropping protection, changing independent activity, omitting a tier or inventing an invalid report date fails even when both files agree. A pinned collector profile cannot use this path.
+
+### Compare a vendor report with a saved reader
+
+Use **31 > Native report vs saved app fetch CSV** to check the reader against a separate vendor export without connecting to the vendor. `seatwise app check PROFILE --json` includes `reader_reference` only when the profile supports a comparable native report. Start with that format's **roster for both collections**, including any extra identity fields. Don't add fields to a previously saved reader file to make it match.
+
+For example, keep the [Outreach](#outreach-unlocked-seats) roster `seats.csv`, counted `users.json` pages and a separate `app fetch` result `current.csv` from the same snapshot. Use the original UTC date and verified coverage, not today's date or the age of the oldest sign-in:
+
+```sh
+seatwise app compare-connector outreach --format native-to-api \
+  --roster seats.csv --reference users.json --candidate current.csv \
+  --as-of 2026-12-20 --period 120 --json
+```
+
+Seatwise runs the native import in memory. The reference must be the **original report**, not the joined `app import` CSV. The candidate must preserve the original roster as for [two saved readers](#compare-saved-reader-output). Omit `--licenses`. Each assignment with a different normalized UTC date, a missing date on just one side or new reader protection counts once, including protected people. In the example, using the previous sign-in for the first user instead of the current one changes the result even if the audit totals stay the same.
+
+| `reader_reference` | Evidence and limits |
+|---|---|
+| [`outreach`](#outreach-unlocked-seats) | Complete unlocked-user pages. Compare `currentSignInAt` by GUID and email, not the previous sign-in. |
+| [`slack-activity`](#slack-enterprise-member-activity) | Slack Enterprise+ organization metadata and activity for the same completed day. Use `--period 90`. A read counts even without a post. |
+| [`github-copilot`](#github-copilot-organization-activity) | Organization activity CSV, `--period 90`. Independently bind `github_login` to the numeric ID. Every `pending_cancellation` must be `false` because pending seats can have different reporting behavior. Don't drop rows to qualify. |
+| [`google-workspace`](#google-workspace-editions) | One paid SKU, independent `licenses_assigned` count, Licensing pages and Directory users. Compare `last_login` only. A report containing `service_events` needs a native-to-native comparison instead. |
+
+A match means the normalized observations and resulting protection agree, not that either source is complete. Two blanks still mean unknown. Confirm the tenant, workspace, identity mapping, coverage and assignment status independently. Directory login alone doesn't establish a paid SKU, and a locally protected row can't show whether the reader also applied protection.
 
 ### Check a collector upgrade
 

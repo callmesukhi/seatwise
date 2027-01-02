@@ -159,12 +159,36 @@ mod tests {
                 .ends_with(",outreach,2026-12-20,2026-12-19")
         );
         assert!(!output.contains("private") && !output.contains("opaque"));
+        let report = format!("{first}\n{last}");
+        let profile = crate::apps::Profile::parse(
+            "reps",
+            "version=1\napplication='outreach'\nworkspace='reps'\naccount='sales'\n\
+             [policy]\nplan='enterprise'\ncoverage_days=120\nlicenses.seat.inactive='review'\n\
+             signals=['last_sign_in','last_outreach_activity']",
+        )
+        .unwrap();
+        let compare = |native: &str| {
+            profile.compare_reader(
+                ROSTER.as_bytes(),
+                native.as_bytes(),
+                output.as_bytes(),
+                day,
+                Some(120),
+            )
+        };
+        assert!(compare(&report).unwrap().matches());
+        assert!(compare(&first.to_string()).is_err());
+        assert!(
+            !compare(&report.replace("23:05:00", "18:05:00"))
+                .unwrap()
+                .matches()
+        );
         let imported = NativeReport::Outreach
             .import(
                 scope,
                 &policy,
                 ROSTER.as_bytes(),
-                format!("{first}\n{last}").as_bytes(),
+                report.as_bytes(),
                 day,
                 120,
             )

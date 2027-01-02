@@ -294,7 +294,13 @@ mod tests {
         )
         .unwrap();
         let compare = |other: &str| {
-            profile.compare_reader(ROSTER.as_bytes(), csv.as_bytes(), other.as_bytes(), DATE)
+            profile.compare_reader(
+                ROSTER.as_bytes(),
+                csv.as_bytes(),
+                other.as_bytes(),
+                DATE,
+                None,
+            )
         };
         assert!(compare(&csv).unwrap().matches());
         assert!(compare(&csv.replacen(",false,", ",true,", 1)).is_err());

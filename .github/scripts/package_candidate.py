@@ -494,6 +494,32 @@ def check_evidence(directory, binary, run):
         with path.open("a", encoding="ascii", newline="") as f:
             csv.DictWriter(f, fieldnames=headers).writerows(rows)
 
+    def check_reader_reference(profile, native, roster, report, period, dates):
+        description = json.loads(run("app", "check", profile, "--json"))
+        if description.get("reader_reference") != native:
+            raise SystemExit(f"Missing reader comparison for {profile}")
+        reader, = (s for s in description["sources"] if s["kind"] == "api")
+        with (directory / roster).open(encoding="ascii", newline="") as f:
+            header, *rows = csv.reader(f)
+        user = header.index("user_id")
+        changed_id = next(key for key, day in dates.items() if day)
+        saved = directory / f"{profile}-reader.csv"
+        command = ("app", "compare-connector", profile, "--format", "native-to-api",
+                   "--roster", roster, "--reference", report, "--candidate", saved.name,
+                   "--as-of", "2026-12-20", "--period", str(period), "--json")
+        for changed in (0, 1):
+            with saved.open("w", encoding="ascii", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow([*header, "seatwise_app", "seatwise_as_of", *reader["supplied"]])
+                for row in reversed(rows):
+                    day = "" if changed and row[user] == changed_id else dates[row[user]]
+                    writer.writerow([*row, description["application"], "2026-12-20", day])
+            result = json.loads(run(*command, expected=3 if changed else 0))
+            if result != {"kind": "connector_comparison", "version": 1, "catalog_version": description["catalog_version"],
+                          "format": "native-to-api", "assignments": len(dates),
+                          "changed_assignments": changed, "matches": not changed}:
+                raise SystemExit(f"Unexpected reader comparison or identity disclosure for {profile}")
+
     plans = json.loads(run("app", "plans", "miro", "--json"))
     selected = json.loads(run("app", "plans", "miro", "--plan", "enterprise-flp", "--json"))
     if selected["plans"] != [row for row in plans["plans"] if row["plan"] == "enterprise-flp"]:
@@ -510,7 +536,7 @@ def check_evidence(directory, binary, run):
     if editions["enterprise-flp"] != json.loads(guide)["capabilities"]:
         raise SystemExit("Profile capabilities differ from the advertised edition")
     reader, = (s for s in json.loads(guide)["sources"] if s["kind"] == "api")
-    if ("987654321" in guide or reader["supplied"] != ["last_miro_activity"]
+    if ("reader_reference" in json.loads(guide) or "987654321" in guide or reader["supplied"] != ["last_miro_activity"]
             or [editions["enterprise-flp"]["api_signal"]] != reader["supplied"]
             or reader["roster_activity"] != ["last_active"]):
         raise SystemExit("Incorrect reader inputs or unexpected account disclosure")
@@ -608,6 +634,8 @@ def check_evidence(directory, binary, run):
     audit = run("audit", "--app", "github-copilot", "copilot.csv", "--as-of", "2026-12-20")
     if "proposals: 1 | reviews: 1 | keeps: 0" not in audit or "@" in audit:
         raise SystemExit("Unexpected GitHub Copilot evidence or disclosure")
+    check_reader_reference("github-copilot", "github-copilot", "billed.csv", "interactions.csv",
+                           90, {"101": "2026-10-10", "102": ""})
 
     guide = (directory / "docs/applications.md").read_text(encoding="utf-8")
     check_directory_groups(directory, run, guide)
@@ -1410,6 +1438,8 @@ def check_evidence(directory, binary, run):
         raise SystemExit("Unexpected output after workspace-scoped Slack analytics")
     report.write_text(members, encoding="ascii")
     run(*check)
+    check_reader_reference("org-chat", "slack-activity", "org-chat.csv", "org-chat.json",
+                           90, {"U71": "2026-12-20", "U72": "2026-12-20", "U73": "2026-11-20", "W74": ""})
     audit = run("audit", "--app", "org-chat", "org-checked.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
     if ("assignments: 4 | proposals: 0 | reviews: 2 | keeps: 2" not in audit
             or "Inactive: 1 |" not in audit or "Record 4: seat | inactive" not in audit
@@ -1654,6 +1684,8 @@ def check_evidence(directory, binary, run):
     (directory / "office.json").write_text(example.split("```json\n", 1)[1].split("```", 1)[0], encoding="ascii")
     run("app", "import", "office", "--format", "google-workspace", "--roster", "office-paid.csv",
         "--report", "office.json", "--as-of", "2026-12-20", "--period", "120", "--out", "office.csv")
+    check_reader_reference("office", "google-workspace", "office-paid.csv", "office.json",
+                           120, {"101": "2026-08-01", "102": "2026-08-02", "103": "2026-12-12", "104": ""})
     audit = run("audit", "--app", "office", "office.csv", "--as-of", "2026-12-20", "--show", "follow-ups")
     with (directory / "office.csv").open(encoding="ascii", newline="") as f:
         dates = [row["last_login"] for row in csv.DictReader(f)]
@@ -1667,6 +1699,10 @@ def check_evidence(directory, binary, run):
     work.update(json.loads(events.split("```json\n", 1)[1].split("```", 1)[0]))
     supplemental = directory / "office-work.json"
     supplemental.write_text(json.dumps(work), encoding="ascii")
+    if run("app", "compare-connector", "office", "--format", "native-to-api",
+           "--roster", "office-paid.csv", "--reference", supplemental.name, "--candidate", "office-reader.csv",
+           "--as-of", "2026-12-20", "--period", "120", "--json", expected=1):
+        raise SystemExit("Workspace service events must not be compared to login-only output")
     join = ("app", "import", "office", "--format", "google-workspace", "--roster", "office-paid.csv",
             "--report", supplemental.name, "--as-of", "2026-12-20", "--period", "120")
     run(*join, "--out", "office-work.csv")
@@ -1741,6 +1777,8 @@ def check_evidence(directory, binary, run):
     (directory / "users.json").write_text(example.split("```json\n", 1)[1].split("```", 1)[0], encoding="ascii")
     run("app", "import", "outreach", "--format", "outreach", "--roster", "outreach-seats.csv",
         "--report", "users.json", "--as-of", "2026-12-20", "--period", "120", "--out", "outreach.csv")
+    check_reader_reference("outreach", "outreach", "outreach-seats.csv", "users.json",
+                           120, {"user-a": "2026-03-01", "user-b": "2026-05-10"})
     audit = run("audit", "--app", "outreach", "outreach.csv", "--as-of", "2026-12-20")
     if ("proposals: 0 | reviews: 1 | keeps: 1" not in audit or "Inactive: 1 |" not in audit
             or "@" in audit or "2026-01-02" in (directory / "outreach.csv").read_text(encoding="ascii")):

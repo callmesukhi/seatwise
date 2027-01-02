@@ -8551,6 +8551,44 @@ fn google_workspace_native_import_binds_each_edition_to_the_licensed_directory_p
         );
         assert_eq!(findings[0].classification, Classification::Inactive);
         assert_eq!(findings[0].outcome, Outcome::Review);
+        let settings = format!(
+            "version=1\napplication='google-workspace'\nworkspace='office'\naccount='C123'\n\
+             [policy]\nplan='{plan}'\nsignals=['last_login','last_active']\ncoverage_days=120\n\
+             signal_days.last_active=120\nlicenses.{plan}.inactive='review'"
+        );
+        let host = workspace(&[("seatwise.d/office.toml", &settings)]).unwrap();
+        let reader = format!(
+            "account,user_id,email,license,assigned_on,protected,licenses_assigned,last_active,seatwise_app,seatwise_as_of,last_login\n\
+             C123,101,lee@example.com,{plan},2025-01-01,false,1,2026-06-01,google-workspace,2026-12-20,2025-12-31\n"
+        );
+        let compare = |native: &[u8], saved: &str| {
+            host.compare_native_to_reader(
+                "office",
+                roster.as_bytes(),
+                native,
+                saved.as_bytes(),
+                date,
+                120,
+            )
+        };
+        assert!(compare(&report, &reader).unwrap().matches());
+        let drift = reader.replace("false", "true").replace("2025-12-31", "");
+        assert_eq!(
+            compare(&report, &drift).unwrap().json()["changed_assignments"],
+            1
+        );
+        let mut wrong_sku = snapshot.clone();
+        wrong_sku["pages"][0]["items"][0]["skuId"] = json!("wrong");
+        assert!(compare(&serde_json::to_vec(&wrong_sku).unwrap(), &reader).is_err());
+        let mut with_events = snapshot;
+        with_events["service_events"] = json!([]);
+        let extra = serde_json::to_vec(&with_events).unwrap();
+        assert!(
+            format
+                .import(scope, &policy, roster.as_bytes(), &extra, date, 120)
+                .is_ok()
+        );
+        assert!(compare(&extra, &reader).is_err());
         let other = if plan == "enterprise-plus" {
             "business-plus"
         } else {

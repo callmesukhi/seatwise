@@ -4,7 +4,10 @@ use super::{
     CATALOG, CheckCollector, CompareConnector, Profile, Result, Terminal, load, matches_query,
     parse_date, roster_key, show_source,
 };
-use crate::apps::{Application, Collection, SourceKind, collector, find, grants::schema, graph};
+use crate::apps::{
+    Application, Collection, ConnectorComparison, NativeReport, Source, SourceKind, collector,
+    find, grants::schema, graph,
+};
 
 const START: &[(&str, &str)] = &[
     ("1", "Connect an application"),
@@ -268,6 +271,13 @@ fn comparison(
             "Saved app fetch CSVs (offline, no vendor connection)",
         ));
     }
+    let reader_reference = Source::reader_reference(&sources);
+    if reader_reference.is_some() {
+        options.push((
+            ConnectorComparison::NATIVE_TO_API,
+            "Native report vs saved app fetch CSV (offline)",
+        ));
+    }
     if options.is_empty() {
         writeln!(
             ui.out,
@@ -275,7 +285,7 @@ fn comparison(
         )?;
         return Ok(None);
     }
-    ui.step("Compare two exports from the same frozen source. No files or licenses will change.")?;
+    ui.step("Compare two exports from the same snapshot. No files or licenses will change.")?;
     for (index, (_, label)) in options.iter().enumerate() {
         writeln!(ui.out, "{}  {label}", index + 1)?;
     }
@@ -291,7 +301,10 @@ fn comparison(
         .ok_or("choose an available connector source")?;
     let folders = format == schema::DIRECTORY;
     let graph_usage = format == graph::SUITE_USAGE;
-    let source = if graph_usage {
+    let native_to_api = format == ConnectorComparison::NATIVE_TO_API;
+    let source = if native_to_api {
+        reader_reference
+    } else if graph_usage {
         suite
     } else if format == collector::UPGRADE {
         sources
@@ -308,8 +321,31 @@ fn comparison(
         super::show_source_fields(ui, reader)?;
         None
     } else if let Some(source) = source {
-        show_source(ui, source)?;
-        let days = ui.prompt("Continuous days covered by both reports (Enter to cancel):")?;
+        let prompt = if native_to_api {
+            writeln!(
+                ui.out,
+                "Use the same {} roster for both sources. Supply the original report, not a joined CSV.",
+                roster_key(source.kind)
+            )?;
+            super::show_source_fields(ui, source)?;
+            match source.kind {
+                SourceKind::Native(NativeReport::GithubCopilot) => {
+                    writeln!(ui.out, "Every pending_cancellation must be false.")?;
+                }
+                SourceKind::Native(NativeReport::GoogleWorkspace) => {
+                    writeln!(
+                        ui.out,
+                        "For this comparison omit service_events. The reader supplies only last_login."
+                    )?;
+                }
+                _ => {}
+            }
+            "Continuous days covered by the native report (Enter to cancel):"
+        } else {
+            show_source(ui, source)?;
+            "Continuous days covered by both reports (Enter to cancel):"
+        };
+        let days = ui.prompt(prompt)?;
         if days.is_empty() {
             return Ok(None);
         }
@@ -356,22 +392,26 @@ fn comparison(
     } else {
         None
     };
-    let kind = if folders {
-        "folder"
+    let (reference_kind, candidate_kind) = if folders {
+        ("folder", "folder")
     } else if graph_usage {
-        "Graph CSV"
+        ("Graph CSV", "Graph CSV")
+    } else if native_to_api {
+        ("native report", "app fetch CSV")
     } else if format == roster_key(SourceKind::Api) {
-        "app fetch CSV"
+        ("app fetch CSV", "app fetch CSV")
     } else {
-        "file"
+        ("file", "file")
     };
     let reference = ui.prompt(&format!(
-        "Independently checked reference {kind} (Enter to cancel):"
+        "Independently checked reference {reference_kind} (Enter to cancel):"
     ))?;
     if reference.is_empty() {
         return Ok(None);
     }
-    let candidate = ui.prompt(&format!("Separate candidate {kind} (Enter to cancel):"))?;
+    let candidate = ui.prompt(&format!(
+        "Separate candidate {candidate_kind} (Enter to cancel):"
+    ))?;
     if candidate.is_empty() {
         return Ok(None);
     }
@@ -593,6 +633,7 @@ mod tests {
         assert_eq!((request.format.as_str(), request.period), ("api", None));
         assert!(screen.contains("last_miro_activity") && screen.contains("last_active"));
         assert!(!screen.contains("Continuous days") && !screen.contains("987654321"));
+        assert!(!screen.contains("Native report vs"));
         assert!(
             choose(miro, "5\n2026-01-31\nroster.csv\nold.csv\n\n")
                 .0
@@ -603,6 +644,26 @@ mod tests {
                 .1
                 .contains("Saved app fetch")
         );
+        let office = "version=1\napplication='google-workspace'\nworkspace='office'\naccount='C123'\n\
+            [policy]\nplan='business-standard'\nsignals=['last_login','last_active']\n\
+            licenses.business-standard.inactive='review'";
+        assert!(choose(office, "7\n\n").0.is_none());
+        let (request, screen) = choose(
+            office,
+            "7\n120\n2026-01-31\npaid.csv\nsku.json\nreader.csv\n",
+        );
+        let request = request.unwrap();
+        assert_eq!(
+            (request.format.as_str(), request.period),
+            ("native-to-api", Some(120))
+        );
+        assert_eq!(request.reference.to_str(), Some("sku.json"));
+        assert!(screen.contains("licenses_assigned") && screen.contains("omit service_events"));
+        assert!(
+            screen.contains("reference native report")
+                && screen.contains("candidate app fetch CSV")
+        );
+        assert!(!screen.contains("Optional service_events") && !screen.contains("C123"));
     }
 
     #[test]

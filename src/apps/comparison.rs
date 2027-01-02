@@ -6,7 +6,7 @@ use jiff::civil::Date;
 use serde_json::{Value, json};
 
 use super::{
-    CATALOG_VERSION, EvidenceDate, Profile, SourceKind, collector, evidence, grants, graph,
+    CATALOG_VERSION, EvidenceDate, Profile, Source, SourceKind, collector, evidence, grants, graph,
     reports::column, usage::Adapter,
 };
 use grants::{Grants, schema};
@@ -31,7 +31,7 @@ pub enum ConnectorInput {
 pub enum ConnectorComparison {
     /// Normalized imports or saved reader results matched to a trusted roster.
     Report {
-        /// Import format key, `api` for saved reader output or [`collector::UPGRADE`].
+        /// Import format key, `api`, [`ConnectorComparison::NATIVE_TO_API`] or [`collector::UPGRADE`].
         format: &'static str,
         /// Assignments including protected and retained rows.
         assignments: usize,
@@ -59,6 +59,9 @@ pub enum ConnectorComparison {
 }
 
 impl ConnectorComparison {
+    /// A native report compared with a saved `app fetch` inventory.
+    pub const NATIVE_TO_API: &str = "native-to-api";
+
     /// Both independently validated inputs have equivalent normalized evidence.
     pub fn matches(&self) -> bool {
         matches!(
@@ -112,13 +115,54 @@ impl ConnectorComparison {
     }
 }
 
+fn reader_date(value: &str, date: Date) -> Result<Option<Date>, &'static str> {
+    if value.is_empty() {
+        Ok(None)
+    } else {
+        evidence::date(value, date)
+            .map(Some)
+            .ok_or("invalid reader activity date")
+    }
+}
+
 impl Profile {
+    fn native_reader_observations(
+        &self,
+        roster: &[u8],
+        report: &[u8],
+        date: Date,
+        period: u32,
+    ) -> Result<Vec<(Option<Date>, bool)>, &'static str> {
+        let sources = self.sources()?;
+        let source = Source::reader_reference(&sources)
+            .ok_or("no comparable native report and reader for this profile")?;
+        let joined = self.import_report(source.kind, roster, report, date, period)?;
+        self.check_import(&joined, date)?;
+        let mut csv = csv::Reader::from_reader(joined.as_slice());
+        let invalid = "invalid normalized report for reader comparison";
+        let headers = csv.headers().map_err(|_| invalid)?;
+        let signal = column(headers, source.supplied[0])?;
+        if signal + 1 != headers.len() {
+            return Err(
+                "Workspace service events have no reader equivalent; compare native reports instead",
+            );
+        }
+        // Native imports preserve roster order and never add protection.
+        csv.records()
+            .map(|row| {
+                let row = row.map_err(|_| invalid)?;
+                Ok((reader_date(&row[signal], date)?, false))
+            })
+            .collect()
+    }
+
     pub(crate) fn compare_reader(
         &self,
         roster: &[u8],
         reference: &[u8],
         candidate: &[u8],
         date: Date,
+        native_period: Option<u32>,
     ) -> Result<ConnectorComparison, &'static str> {
         let policy = self.policy.as_ref().ok_or("use a mapped reader profile")?;
         let adapter = Adapter::for_policy(
@@ -189,16 +233,10 @@ impl Profile {
                     }
                     zoom_caller = true;
                 }
-                let signal = &row[headers.len() + 2];
-                let last = if signal.is_empty() {
-                    None
-                } else {
-                    let day = evidence::date(signal, date).ok_or("invalid reader activity date")?;
-                    if !adapter.includes_activity(day, &row[assigned], date) {
-                        return Err("reader activity is outside the current assignment");
-                    }
-                    Some(day)
-                };
+                let last = reader_date(&row[headers.len() + 2], date)?;
+                if last.is_some_and(|day| !adapter.includes_activity(day, &row[assigned], date)) {
+                    return Err("reader activity is outside the current assignment");
+                }
                 // Readers enrich every tier for one user from a single observation.
                 // An already protected tier reveals nothing about new protection.
                 let (day, protection) = by_user.entry(&before[id]).or_insert((last, None));
@@ -210,12 +248,34 @@ impl Profile {
                     return Err(invalid);
                 }
             }
-            Ok(observed)
+            observed
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .ok_or(invalid)
         };
-        let before = read(reference)?;
+        let (format, before) = if let Some(period) = native_period {
+            if matches!(adapter, Adapter::Copilot(_)) {
+                // Cancellation masks the activity CSV date, but not the seats API date.
+                let pending = column(&headers, "pending_cancellation")?;
+                if rows.iter().any(|row| &row[pending] != "false") {
+                    return Err(
+                        "compare GitHub Copilot sources only with no pending cancellations",
+                    );
+                }
+            }
+            (
+                ConnectorComparison::NATIVE_TO_API,
+                self.native_reader_observations(roster, reference, date, period)?,
+            )
+        } else {
+            ("api", read(reference)?)
+        };
+        if before.len() != rows.len() {
+            return Err(invalid);
+        }
         let after = read(candidate)?;
         Ok(ConnectorComparison::Report {
-            format: "api",
+            format,
             assignments: rows.len(),
             changed_assignments: before.iter().zip(&after).filter(|(a, b)| a != b).count(),
         })

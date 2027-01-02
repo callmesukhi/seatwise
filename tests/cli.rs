@@ -3791,6 +3791,95 @@ fn saved_reader_comparison_finds_evidence_drift_hidden_by_equal_audit_totals() {
 }
 
 #[test]
+fn native_to_api_checks_outreach_pages_and_prints_only_aggregate_differences() {
+    let dir = Workspace::new("native-reader");
+    let run = |args: &[&str]| run_in(&dir.0, args);
+    assert!(
+        run(&[
+            "app",
+            "add",
+            "outreach",
+            "--account",
+            "team-1",
+            "--recommended",
+            "--coverage-days",
+            "120"
+        ])
+        .status
+        .success()
+    );
+    let check = run(&["app", "check", "outreach", "--json"]);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&check.stdout).unwrap()["reader_reference"],
+        "outreach"
+    );
+    let fields = "account,user_id,email,license,protected,assigned_on,last_outreach_activity";
+    let row = "team-1,user-a,lee@example.com,seat,true,2025-01-01,2026-02-10";
+    let report = r#"{"meta":{"count":1,"count_truncated":false},"data":[{"type":"user","id":1,
+        "attributes":{"userGuid":"user-a","email":"lee@example.com","locked":false,
+        "currentSignInAt":"2026-03-01T01:00:00Z","lastSignInAt":"2026-01-02T00:00:00Z"}}]}"#;
+    let saved = format!(
+        "{fields},seatwise_app,seatwise_as_of,last_sign_in\n{row},outreach,2026-12-20,2026-03-01\n"
+    );
+    fs::write(dir.0.join("seats.csv"), format!("{fields}\n{row}\n")).unwrap();
+    fs::write(dir.0.join("users.json"), report).unwrap();
+    fs::write(dir.0.join("reader.csv"), &saved).unwrap();
+    let compare = |extra: &[&str]| {
+        let mut args = vec![
+            "app",
+            "compare-connector",
+            "outreach",
+            "--format",
+            "native-to-api",
+            "--as-of",
+            "2026-12-20",
+            "--roster",
+            "seats.csv",
+            "--reference",
+            "users.json",
+            "--candidate",
+            "reader.csv",
+        ];
+        args.extend_from_slice(extra);
+        run(&args)
+    };
+    let options = ["--period", "120", "--json"];
+    let same = compare(&options);
+    assert!(same.status.success(), "{}", text(&same.stderr));
+    assert_eq!(compare(&[]).status.code(), Some(2));
+    assert_eq!(
+        compare(&["--period", "120", "--licenses", "users.json"])
+            .status
+            .code(),
+        Some(1)
+    );
+    fs::write(
+        dir.0.join("reader.csv"),
+        saved.replace("2026-03-01", "2026-01-02"),
+    )
+    .unwrap();
+    let changed = compare(&options);
+    assert_eq!(changed.status.code(), Some(3));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&changed.stdout).unwrap(),
+        serde_json::json!({"kind":"connector_comparison","version":1,"catalog_version":seatwise::apps::CATALOG_VERSION,
+            "format":"native-to-api","assignments":1,"changed_assignments":1,"matches":false})
+    );
+    let human = compare(&["--period", "120"]);
+    assert!(
+        text(&human.stdout).contains("1 changed between native report and saved reader output")
+    );
+    fs::write(dir.0.join("users.json"), report.replace("user-a", "user-b")).unwrap();
+    let invalid = compare(&options);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(invalid.stdout.is_empty());
+    for private in ["@", "team-1", "user-a", "user-b", ".csv", ".json", "2026-"] {
+        assert!(!text(&invalid.stderr).contains(private) && !text(&human.stdout).contains(private));
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 4);
+}
+
+#[test]
 fn directory_connector_uses_only_explicit_complete_export_folders() {
     let dir = Workspace::new("directory-replay");
     fs::create_dir(dir.0.join("seatwise.d")).unwrap();

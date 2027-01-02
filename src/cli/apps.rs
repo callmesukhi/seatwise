@@ -584,7 +584,7 @@ impl CheckCollector {
 pub struct CompareConnector {
     /// Mapped profile key. Only its settings are read.
     profile: String,
-    /// signals-v1, signals-v2, signals-v1-to-v2 (v1 reference, v2 candidate), a native format from app check, api (saved app fetch CSVs), microsoft-usage, bound-flat or directory.
+    /// signals-v1, signals-v2, signals-v1-to-v2 (v1 reference, v2 candidate), a native format from app check, api (saved app fetch CSVs), native-to-api (vendor report vs saved app fetch CSV), microsoft-usage, bound-flat or directory.
     #[arg(long)]
     format: String,
     /// Original trusted assignment roster, common to both outputs.
@@ -607,8 +607,11 @@ pub struct CompareConnector {
     /// Actual UTC export date for both outputs.
     #[arg(long, value_parser = parse_date)]
     as_of: Date,
-    /// Coverage days for report imports. Omit for grants and saved reader CSVs.
-    #[arg(long)]
+    /// Actual report coverage days, including for native-to-api. Omit for grants and api.
+    #[arg(
+        long,
+        required_if_eq("format", apps::ConnectorComparison::NATIVE_TO_API)
+    )]
     period: Option<u32>,
     /// Print only aggregate comparison JSON.
     #[arg(long)]
@@ -662,6 +665,9 @@ impl CompareConnector {
         if self.period.is_some() && self.format == roster_key(SourceKind::Api) {
             return Err("omit --period for saved reader comparisons".into());
         }
+        if self.period.is_none() && self.format == ConnectorComparison::NATIVE_TO_API {
+            return Err("provide --period for the native report".into());
+        }
         if self.reference.canonicalize()? == self.candidate.canonicalize()? {
             return Err("provide separate reference and candidate paths".into());
         }
@@ -678,12 +684,15 @@ impl CompareConnector {
                 self.period
                     .ok_or("provide --period for report comparisons")?,
             )?
-        } else if self.format == roster_key(SourceKind::Api) {
+        } else if self.format == roster_key(SourceKind::Api)
+            || self.format == ConnectorComparison::NATIVE_TO_API
+        {
             profile.compare_reader(
                 &roster,
-                &read_artifact(&self.reference, "reference reader CSV", 64)?,
+                &read_artifact(&self.reference, "reference export", 64)?,
                 &read_artifact(&self.candidate, "candidate reader CSV", 64)?,
                 self.as_of,
+                self.period,
             )?
         } else if self.format == apps::collector::UPGRADE {
             profile.compare_collector_upgrade(
@@ -714,7 +723,7 @@ impl CompareConnector {
                         matches!(kind, SourceKind::Collector | SourceKind::BoundCollector | SourceKind::Native(_))
                             && roster_key(kind) == self.format
                     })
-                    .ok_or("use directory, bound-flat, api or a file import from `seatwise app check PROFILE`")?;
+                    .ok_or("use directory, bound-flat, api, native-to-api or a file import from `seatwise app check PROFILE`")?;
                 ConnectorInput::Report {
                     kind,
                     period: self
@@ -739,7 +748,9 @@ impl CompareConnector {
                     assignments,
                     changed_assignments,
                 } => {
-                    let context = if format == roster_key(SourceKind::Api) {
+                    let context = if format == ConnectorComparison::NATIVE_TO_API {
+                        "between native report and saved reader output"
+                    } else if format == roster_key(SourceKind::Api) {
                         "in saved reader output"
                     } else {
                         "after import"
@@ -1844,7 +1855,14 @@ fn show_source(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
         EvidenceDate::Today => "today",
     };
     writeln!(ui.out, "{} | UTC {date}", source_label(source.kind))?;
-    show_source_fields(ui, source)
+    show_source_fields(ui, source)?;
+    if source.google_service_events.is_some() {
+        writeln!(
+            ui.out,
+            "  Optional service_events in the JSON: Gmail first replies, primary Drive edits or creations, and internal Meet participation. Keep last_active independent. Missing events do not prove inactivity."
+        )?;
+    }
+    Ok(())
 }
 
 fn show_source_fields(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Result<()> {
@@ -1883,12 +1901,6 @@ fn show_source_fields(ui: &mut Terminal<'_>, source: &apps::Source<'_>) -> Resul
             } => format!("at least {minimum}"),
         };
         writeln!(ui.out, "  --period: {days} days of actual coverage.")?;
-    }
-    if source.google_service_events.is_some() {
-        writeln!(
-            ui.out,
-            "  Optional service_events in the JSON: Gmail first replies, primary Drive edits or creations, and internal Meet participation. Keep last_active independent. Missing events do not prove inactivity."
-        )?;
     }
     if !source.graph_usage_periods.is_empty() {
         let choices = source
@@ -2024,6 +2036,9 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
         if policy.is_some() {
             report["grant_inputs"] = grants::inputs(&profile);
         }
+        if let Some(source) = sources.as_deref().and_then(apps::Source::reader_reference) {
+            report["reader_reference"] = json!(roster_key(source.kind));
+        }
         if let Some(day) = profile.scheduled_day {
             report["scheduled_day"] = json!(day);
         }
@@ -2157,6 +2172,13 @@ fn check(ui: &mut Terminal<'_>, key: &str, json: bool) -> Result<()> {
                 ui.out,
                 "  Starter CSV: seatwise app roster {key} --source {} --out roster.csv",
                 roster_key(source.kind)
+            )?;
+        }
+        if let Some(source) = apps::Source::reader_reference(&sources) {
+            let format = roster_key(source.kind);
+            writeln!(
+                ui.out,
+                "Compare the {format} report with a saved app fetch CSV offline: seatwise app compare-connector {key} --format native-to-api. Use the {format} starter roster for both and supply --period for the report."
             )?;
         }
         if p.collector_spec_sha256.is_some() {
